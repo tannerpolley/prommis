@@ -651,9 +651,7 @@ def build_d2(
     job, *, brine=None, start=None, retained=None, pinned_reference=None, replay=False
 ):
     """Build the fixed extraction and strip start, before any process NLP."""
-    from prommis.lithium_extraction.process import (
-        d2ehdtpa_buphen_whole_process as d2_full_process,
-    )
+    from prommis.lithium_extraction.process import whole_process as full_process
     from prommis.lithium_extraction.extraction import d2ehdtpa_buphen_stage as d2, stage
 
     raw = brines.raw_feed(job["site"])
@@ -748,10 +746,10 @@ def build_d2(
     stage.initialize(model, profiles)
     if recycle:
         d2.decisions(model, organic_recycle=True)
-        d2_full_process.connect_strip(
+        full_process.connect_units(
             model,
-            job["case"],
-            a,
+            case=job["case"],
+            assumptions=a,
             ratio_bounds=job.get("strip_aqueous_to_organic_bounds"),
         )
         stage.initialize(model, profiles)
@@ -762,7 +760,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
     """Run the historical D2 fixed or released design on its declared scope."""
     from pyomo.environ import Var, value
     from prommis.lithium_extraction.process import (
-        d2ehdtpa_buphen_whole_process as d2_full_process,
+        whole_process as full_process,
         optimization,
     )
     from prommis.lithium_extraction.extraction import d2ehdtpa_buphen_stage as d2, stage
@@ -823,7 +821,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
     certified = not fixed_replay
     try:
         try:
-            initial = d2_full_process.accounts(
+            initial = full_process.accounts(
                 d2.strip_accounts(result["accounts"], job["solvent"]),
                 a,
                 raw["mol"]["Li"],
@@ -837,7 +835,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
                 "downstream_admissible": False,
                 "reason": f"no carbonate product: {error}",
             }
-        interval = d2_full_process.carbonation_interval(initial["mother_nacl_mol_kg"])
+        interval = full_process.carbonation_interval(initial["mother_nacl_mol_kg"])
         if interval is None:
             if not certified:
                 result.update(d2.report(model, case=job["case"]))
@@ -848,7 +846,9 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
         extraction_strip_solve = result["solve"]
         if not recycle:
             d2.decisions(model)
-        d2_full_process.connect_units(model, initial, a, interval)
+        full_process.connect_units(
+            model, initial=initial, assumptions=a, selection=interval
+        )
         stopping_point = "solve"
         stage.solve(
             model,
@@ -876,7 +876,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
                     value(model.fs.carbonation.nacl_mol_kg),
                     model._carbonation_interval,
                 )
-                knots = d2_full_process.carbonation_interval
+                knots = full_process.carbonation_interval
                 neighbour = (
                     knots(hi + 1e-12)
                     if abs(salt - hi) <= 1e-9
@@ -893,7 +893,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
                     model._solved_values,
                     [lo, hi],
                 )
-                d2_full_process.set_interval(model, neighbour)
+                full_process.set_interval(model, neighbour)
                 try:
                     stage.solve(
                         model,
@@ -912,14 +912,14 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
                     for v, x in kept[0]:
                         v.set_value(x, skip_validation=True)
                     model._solve, model._solved_values = kept[2], kept[3]
-                    d2_full_process.set_interval(model, kept[4])
+                    full_process.set_interval(model, kept[4])
                     break
             result["carbonation_interval_moves"] = moves
         stopping_point = "reconciliation"
         downstream_result = result | d2.report(model, case=job["case"])
         result = downstream_result
         certified = True
-        reported = d2_full_process.report(model, downstream_result)
+        reported = full_process.report(model, downstream_result)
         return (
             reported
             | ({"extraction_strip_solve": extraction_strip_solve} if recycle else {})
@@ -1279,9 +1279,9 @@ def solve_candidate(job, records, scratch, *, wall_seconds=290):
                     else:
                         full_process.connect_units(
                             model,
-                            job["case"],
-                            reference["full_process"]["assumptions"],
-                            candidate,
+                            case=job["case"],
+                            assumptions=reference["full_process"]["assumptions"],
+                            selection=candidate,
                         )
                         stage.solve(model, directory / "full", wall_seconds=remaining())
                         result.update(opt.report(model, job["scope"], soft))
@@ -1326,10 +1326,10 @@ def solve_candidate(job, records, scratch, *, wall_seconds=290):
                     ):
                         full_process.connect_units(
                             m,
-                            job["case"],
-                            reference["full_process"]["assumptions"],
-                            candidate,
-                            initial_accounts=(
+                            case=job["case"],
+                            assumptions=reference["full_process"]["assumptions"],
+                            selection=candidate,
+                            initial=(
                                 None
                                 if job.get("front_end") == "sorbent"
                                 else (initial or {}).get(

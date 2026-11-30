@@ -65,15 +65,15 @@ D2_PROCESS = {
     "variants": ("fitted",),
     "pretreatment": "none",
     "nominal_acidity_input": False,  # calcium-tolerant: raw water enters extraction
-    "downstream": f"{PACKAGE}.d2_full_process",
+    "downstream": f"{PACKAGE}.full_process",
     "scrub_strip": f"{PACKAGE}.d2ehdtpa_buphen:accounts (Raiguel 2024 strip; no scrub)",
-    "cleanup": f"{PACKAGE}.d2_full_process:cleanup (declared ideal Mg/Ca/Sr removal from strip liquor)",
+    "cleanup": f"{PACKAGE}.full_process:cleanup (declared ideal Mg/Ca/Sr removal from strip liquor)",
     "dissolution_loss": f"{PACKAGE}.d2ehdtpa_buphen:accounts: octanol dissolution, BuPhen dissolution from its "
     f"partition value, and the shared {LOSS} entrainment of octanols, BuPhen, D2EHDTPA and "
     "dodecane on raffinate and strip liquor",
     "active_set": ("BuPhen", "D2EHDTPA"),
     "prices": f"{REGISTER}: BuPhen, D2EHDTPA (both unpriced), 1_octanol, 2_octanol, n_dodecane; {SCREENING}: "
-    f"naoh_price, hcl_price; {PACKAGE}.d2_full_process:accounts soda ash, sludge",
+    f"naoh_price, hcl_price; {PACKAGE}.full_process:accounts soda ash, sludge",
 }
 SOLVENTS = {
     "fresh": {
