@@ -1,6 +1,7 @@
 """#216 P-max and P-min, with independent fixed-design outlet verification."""
 
 import json
+from prommis.lithium_extraction.extraction.solve_budget import EXTRACTION_WALL_SECONDS
 from prommis.lithium_extraction.thermodynamics.reaction_networks import load_constants
 import re
 import signal
@@ -190,7 +191,7 @@ def build(
                 log["steps"].append(step)
                 before = time.monotonic()
                 try:
-                    if before - begun >= 290:
+                    if before - begun >= EXTRACTION_WALL_SECONDS:
                         raise TimeoutError(
                             "eight-step continuation exhausted its total 290 s budget"
                         )
@@ -214,7 +215,7 @@ def build(
                 finally:
                     step["elapsed_s"] = time.monotonic() - before
                     log["elapsed_s"] = time.monotonic() - begun
-                if time.monotonic() - begun > 290:
+                if time.monotonic() - begun > EXTRACTION_WALL_SECONDS:
                     raise TimeoutError(
                         "eight-step continuation exceeded its total 290 s budget"
                     )
@@ -365,7 +366,7 @@ def run(
     if is_des:
         assert target is None, "DES supports P-max only"
         signal.signal(signal.SIGALRM, timeout)
-        signal.alarm(290)
+        signal.alarm(EXTRACTION_WALL_SECONDS)
     for unit in ("0", "14", "held"):
         anchors = STUDY.parent / "amendments_2_4" if unit == "held" else STUDY
         assert json.loads(

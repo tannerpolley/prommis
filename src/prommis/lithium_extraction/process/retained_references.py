@@ -11,7 +11,7 @@ MS2 = "analyses/prototypes/hbta_topo_ms2_prototype/results"
 BRINES = "analyses/prototypes/produced_water_sx_brines/results"
 D2 = "analyses/prototypes/d2ehdtpa_buphen_ms2_prototype/results"
 SOURCES = {
-    "R1": "analyses/v3/hbta_topo_ms2_idaes_optimization/results/live/current/design3/result.json",
+    "R1": "analyses/prototypes/modular_process/results/r1/result.json",
     "R2": "analyses/prototypes/hbta_topo_ms2_saponified/results/design_table.csv",
     "R3": f"{MS2}/full_chain_extraction.json",
     "R4": f"{MS2}/full_chain_results.json",
@@ -200,7 +200,7 @@ def load_reference(reference):
     }
     if reference == "R1":
         result["input_owner"] = (
-            "lithium_extraction.v3.hbta_topo_ms2_extraction.multistage:nominal_ms2_case"
+            "lithium_extraction.prototypes.produced_water_sx_prototype.fresh:reference_feed"
         )
     if reference == "R2":
         identity = "analyses/prototypes/hbta_topo_ms2_saponified/results/identity_ms2_divalents_omitted.json"

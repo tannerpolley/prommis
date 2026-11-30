@@ -16,6 +16,10 @@ import tempfile
 import time
 import traceback
 
+from prommis.lithium_extraction.extraction.solve_budget import EXTRACTION_WALL_SECONDS
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
 from prommis.lithium_extraction.thermodynamics.reaction_networks import load_constants
 from prommis.lithium_extraction.paths import REPO_ROOT
 from prommis.lithium_extraction.process import waters as brines, feeds as records
@@ -163,7 +167,11 @@ def salt_and_recovery_bounds(job, reference, maximum_return_fraction):
     washed = reference["softening"][job["case"]]
     inlet_li = washed["aqueous_mol"]["Li"] / washed["feed_l"]
     b = records.bounds("C", job["end"], job.get("rule", False))
-    capacity = 0.72 * b["organic_to_aqueous_ratio"][1] * b["extractant_mol_l"][1]
+    capacity = (
+        MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION
+        * b["organic_to_aqueous_ratio"][1]
+        * b["extractant_mol_l"][1]
+    )
     transfer = (1 - a["scrub_li_loss"]) * a.get(
         "strip_li_fraction", flowsheet.strip_li_fraction()
     )
@@ -236,7 +244,9 @@ def bound_disposition(job, reference, *, maximum_return_fraction=0.0):
         else raw_feed(job)["mol"]["Li"]
     )
     capacity = (
-        0.72 * bounds["organic_to_aqueous_ratio"][1] * bounds["extractant_mol_l"][1]
+        MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION
+        * bounds["organic_to_aqueous_ratio"][1]
+        * bounds["extractant_mol_l"][1]
     )
     if job.get("objective", {}).get("kind") == "levelized_cost":
         target = job.get("exact_extraction")
@@ -1135,7 +1145,7 @@ def source_identity():
     }
 
 
-def solve_candidate(job, records, scratch, *, wall_seconds=290):
+def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECONDS):
     """Solve one campaign candidate and return its record without saving it.
 
     `records` is the campaign records folder read for parent, neighbour and warm-start records; solver files go to
@@ -1491,7 +1501,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=290):
     return result
 
 
-def solve_in_process(job, records, wall_seconds=290):
+def solve_in_process(job, records, wall_seconds=EXTRACTION_WALL_SECONDS):
     """`solve_candidate` in a fresh Python process, so each candidate keeps its own Engine state, as in the campaign.
 
     At the wall limit the process and every process it started are killed; a failed or killed candidate is returned

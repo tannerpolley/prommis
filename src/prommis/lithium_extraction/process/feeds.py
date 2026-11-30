@@ -9,7 +9,6 @@ from prommis.lithium_extraction.process import waters as brines
 SHARED = "analyses.shared.hbta_topo_configured_reactive_lle.scripts"
 D2 = "analyses.prototypes.d2ehdtpa_buphen_ms2_prototype.scripts"
 SAPONIFIED = "lithium_extraction.prototypes.hbta_topo_ms2_saponified"
-FRESH = "lithium_extraction.v3.hbta_topo_ms2_extraction"
 PACKAGE = "lithium_extraction.prototypes.produced_water_sx_prototype"
 CASES = ("base", "optimistic")
 STAGES = (1, 2, 3, 4, 5)
@@ -77,9 +76,9 @@ D2_PROCESS = {
 }
 SOLVENTS = {
     "fresh": {
-        "owner": FRESH,
-        "feed_owner": f"{FRESH}.live_equilibrium:FEED_MATRIX/FEED_OFFSET",
-        "chemistry_owner": f"{FRESH}.live_equilibrium",
+        "owner": f"{PACKAGE}.fresh",
+        "feed_owner": f"{PACKAGE}.records:extraction_feed",
+        "chemistry_owner": f"{PACKAGE}.fresh:chemistry",
         "conservation_owner": f"{SHARED}.independent_network:_basis_matrix",
         "certificate_owner": f"{SHARED}.independent_network",
         "domain_owner": "data/processed/hbta_topo_ms2_engine_comparison/greenfield_current_v3/loaded_state_surrogate.json",

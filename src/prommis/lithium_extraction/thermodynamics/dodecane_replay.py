@@ -13,7 +13,7 @@ from prommis.lithium_extraction.thermodynamics.reaction_networks import load_con
 ROOT = REPO_ROOT
 TRAINING = (
     ROOT
-    / "analyses/v3/hbta_topo_ms2_idaes_optimization/results/lhs_training_matrix.csv"
+    / "analyses/shared/hbta_topo_configured_reactive_lle/inputs/lhs_training_matrix.csv"
 )
 FIT = (
     ROOT

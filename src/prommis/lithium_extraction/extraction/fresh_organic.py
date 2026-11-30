@@ -9,6 +9,9 @@ from pathlib import Path
 import epcsaft
 from epcsaft import equilibrium as eq
 
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
 from prommis.lithium_extraction.thermodynamics import reaction_networks as network
 from prommis.lithium_extraction.thermodynamics.dodecane_replay import (
     conditions,
@@ -163,31 +166,23 @@ def build_flowsheet(
     )
     if any(not math.isfinite(n) or n <= 0 for n in (ratio, concentration)):
         raise ValueError("O/A and extractant molarity must be finite and positive")
-    feed = (
-        dict(brine)
-        if "physical_feed" in brine
-        else records.extraction_feed(brine, solvent, scope)
+    feed = stage.extraction_feed(
+        brine,
+        solvent,
+        scope,
+        network.AQUEOUS_SUPPORT,
+        "fresh owner cannot represent nonzero species outside its declared support",
     )
-    if "physical_feed" not in brine:
-        feed["raw_brine"] = brine
-    if "unavailable" in feed:
-        raise ValueError(feed["unavailable"])
     declared, diluent = chemistry()
-    carried = {records.SPECIES_LABELS[s] for s in network.AQUEOUS_SUPPORT}
-    if any(n != 0 for s, n in feed["model_feed"].items() if s not in carried):
-        raise ValueError(
-            "fresh owner cannot represent nonzero species outside its declared support"
-        )
     aqueous = {
         s: feed["model_feed"][records.SPECIES_LABELS[s]]
         for s in network.AQUEOUS_SUPPORT
     }
     organic = {s: 0.0 for s in network.ORGANIC_SUPPORT}
     organic.update({"diluent": ratio * diluent, "free-carrier": ratio * concentration})
-    model = stage.build_stages(declared, aqueous, organic, stages)
-    model._physical_feed = feed
-    model._design = dict(scenario)
-    return model
+    return stage.fixed_extraction_stages(
+        declared, aqueous, organic, stages, feed, scenario
+    )
 
 
 def reference_profiles(model):
@@ -227,33 +222,10 @@ def reference_profiles(model):
 
 def report(model, result=None):
     result = stage.report(model) if result is None else result
-    aqueous, organic = model._feeds
-    final = result["outlet_mol_per_raw_l"]
-    extraction = (final["lithium-carrier"] - organic["lithium-carrier"]) / aqueous[
-        "lithium-cation"
-    ]
-    sodium = (final["sodium-carrier"] - organic["sodium-carrier"]) / aqueous[
-        "sodium-cation"
-    ]
-    raffinate = dict(model._physical_feed["model_feed"])
-    raffinate.update(
-        {records.SPECIES_LABELS[s]: final[s] for s in network.AQUEOUS_SUPPORT}
-    )
-    r7 = references.check_r7(
-        model._physical_feed,
-        raffinate,
-        balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
-        strict_certificate=result["strict_certificate"],
-    )
+    extraction, net_na, r7, loadings = stage.outlet_extraction(model, result)
+    sodium = net_na / model._feeds[0]["sodium-cation"]
     costs = extraction_costs(model, extraction)
-    ratio, c = (
-        model._design["organic_to_aqueous_ratio"],
-        model._design["extractant_mol_l"],
-    )
-    loadings = [
-        r["outlet_mol_per_raw_l"]["lithium-carrier"] / (ratio * c)
-        for r in result["stages"]
-    ]
+    c = model._design["extractant_mol_l"]
     domain = records.SOLVENTS["fresh"]["domain_owner"]
     low, high = json.loads((REPO_ROOT / domain).read_text())["input_bounds"][
         "carrier_mol_l_organic"
@@ -278,7 +250,7 @@ def report(model, result=None):
         "target_margins": {
             "Li": extraction - 0.95,
             "Na": 0.02 - sodium,
-            "Li_loading": 0.72 - max(loadings),
+            "Li_loading": MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION - max(loadings),
         },
         "labels": model._physical_feed["labels"]
         + concentration_labels

@@ -4,16 +4,16 @@ import csv
 import math
 from pathlib import Path
 
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
 from prommis.lithium_extraction.thermodynamics import mechanism_candidates as mc
 from prommis.lithium_extraction.paths import REPO_ROOT
 from prommis.lithium_extraction.thermodynamics import (
     saponified_stage_chemistry as owner,
 )
 from prommis.lithium_extraction.extraction import fresh_organic as fresh, stage
-from prommis.lithium_extraction.process import (
-    feeds as records,
-    retained_references as references,
-)
+from prommis.lithium_extraction.process import retained_references as references
 
 R2_CASE = "ms2_divalents_omitted_n4_ropt"
 R2_DIRECTORY = Path(references.SOURCES["R2"]).parent / R2_CASE
@@ -128,21 +128,14 @@ def build_flowsheet(
         raise ValueError(
             "O/A and extractant must be positive; saponification must lie in [0, 1]"
         )
-    feed = (
-        dict(brine)
-        if "physical_feed" in brine
-        else records.extraction_feed(brine, solvent, scope)
-    )
-    if "physical_feed" not in brine:
-        feed["raw_brine"] = brine
-    if "unavailable" in feed:
-        raise ValueError(feed["unavailable"])
     aqueous_support = tuple(s for s in owner.LIVE_SPECIES if s in mc.AQUEOUS)
-    carried = {records.SPECIES_LABELS[s] for s in aqueous_support}
-    if any(n != 0 for s, n in feed["model_feed"].items() if s not in carried):
-        raise ValueError(
-            "set A live species map carries no OH- or other nonzero species outside its support"
-        )
+    feed = stage.extraction_feed(
+        brine,
+        solvent,
+        scope,
+        aqueous_support,
+        "set A live species map carries no OH- or other nonzero species outside its support",
+    )
     anchor = owner.anchor_state(
         feed["model_feed"]["Li"], feed["model_feed"]["Na"], feed["model_feed"]["H"]
     )
@@ -159,9 +152,9 @@ def build_flowsheet(
     aqueous, organic = mc.inventory(state)
     aqueous = {s: aqueous[s] for s in aqueous_support}
     organic = {"diluent": ratio * reference.dodecane_mol_l_organic, **organic}
-    model = stage.build_stages(declared, aqueous, organic, stages)
-    model._physical_feed, model._design = feed, dict(scenario)
-    return model
+    return stage.fixed_extraction_stages(
+        declared, aqueous, organic, stages, feed, scenario
+    )
 
 
 def reference_profiles(model):
@@ -215,32 +208,8 @@ def report(model, result=None):
     result = stage.report(model) if result is None else result
     aqueous, organic = model._feeds
     final = result["outlet_mol_per_raw_l"]
-    extraction = (final["lithium-carrier"] - organic["lithium-carrier"]) / aqueous[
-        "lithium-cation"
-    ]
-    net_na = final["sodium-carrier"] - organic["sodium-carrier"]
-    raffinate = dict(model._physical_feed["model_feed"])
-    raffinate.update(
-        {records.SPECIES_LABELS[s]: final[s] for s in model._chemistry.supports[0]}
-    )
-    r7 = references.check_r7(
-        model._physical_feed,
-        raffinate,
-        balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
-        strict_certificate=result["strict_certificate"],
-    )
-    ratio, c, r = (
-        model._design[k]
-        for k in (
-            "organic_to_aqueous_ratio",
-            "extractant_mol_l",
-            "saponification_ratio",
-        )
-    )
-    loadings = [
-        row["outlet_mol_per_raw_l"]["lithium-carrier"] / (ratio * c)
-        for row in result["stages"]
-    ]
+    extraction, net_na, r7, loadings = stage.outlet_extraction(model, result)
+    c, r = (model._design[k] for k in ("extractant_mol_l", "saponification_ratio"))
     labels = model._physical_feed["labels"] + [
         f"selected HBTA and TOPO = {c:.17g} mol/L organic each: physical calibration coverage unverified; "
         "existing #163 design interval [0.015, 0.030] mol/L organic, not physical calibration coverage",
@@ -274,7 +243,7 @@ def report(model, result=None):
         },
         "saponification_NaOH_mol_per_raw_l": organic["sodium-carrier"],
         "outlet_li_loading_fractions": loadings,
-        "li_loading_margin": 0.72 - max(loadings),
+        "li_loading_margin": MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION - max(loadings),
         "minus_log10_outlet_h_mol_l": [
             -math.log10(row["outlet_mol_per_raw_l"]["hydrogen-cation"])
             for row in result["stages"]

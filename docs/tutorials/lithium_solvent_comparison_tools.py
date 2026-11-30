@@ -16,6 +16,9 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 from pyomo.environ import Block, Constraint, Var, value
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
 from lithium_tutorial_tools import ROOT, log_directory, number, plot_checks, shown
 from prommis.lithium_extraction.extraction import countercurrent
 from prommis.lithium_extraction.extraction import (
@@ -275,7 +278,8 @@ def add_design(m, design, reference):
     organic_in["lithium-carrier"].fix(0.0)
     d.loading = Constraint(
         m.fs.stages,
-        rule=lambda b, k: m.fs.stage[k].outlet["lithium-carrier"] <= 0.72 * ratio * c,
+        rule=lambda b, k: m.fs.stage[k].outlet["lithium-carrier"]
+        <= MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION * ratio * c,
     )
     return pd.Series(
         {DESIGN_NAMES[name]: value(getattr(d, name)) for name in design},

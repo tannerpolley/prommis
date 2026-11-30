@@ -13,6 +13,9 @@ from pyomo.environ import (
     value,
 )
 
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
 from prommis.lithium_extraction.process.screening_costs import (
     load_screening_cost_assumptions,
 )
@@ -223,7 +226,8 @@ def add_optimization(
     )
     b.loading = Constraint(
         fs.stages,
-        rule=lambda _, k: fs.stage[k].outlet["lithium-carrier"] <= 0.72 * ratio * c,
+        rule=lambda _, k: fs.stage[k].outlet["lithium-carrier"]
+        <= MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION * ratio * c,
     )
     if not record["saponified"]:  # net Na extracted against feed Na
         limit = design["sodium_limit"] if sodium_limit is None else sodium_limit
@@ -405,8 +409,13 @@ def target_failures(result, solvent, minimum_li_extraction=None):
     target = target if minimum_li_extraction is None else minimum_li_extraction
     if target is not None and result["li_extraction_fraction"] < target - 1e-9:
         failures.append("Li extraction target not met")
-    if max(result["outlet_li_loading_fractions"], default=0.0) > 0.72 + 1e-9:
-        failures.append("Li loading exceeds 0.72 per pair")
+    if (
+        max(result["outlet_li_loading_fractions"], default=0.0)
+        > MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION + 1e-9
+    ):
+        failures.append(
+            f"Li loading exceeds {MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION} per pair"
+        )
     if sodium is not None and result["na_metric"]["value"] > sodium + 1e-9:
         failures.append(f"Na extraction exceeds {sodium:g} feed Na")
     return failures

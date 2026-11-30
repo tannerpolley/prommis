@@ -57,6 +57,12 @@ from pyomo.opt import check_optimal_termination
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from prommis.solvent_extraction.solvent_extraction import SolventExtraction
 
+from prommis.lithium_extraction.extraction.solve_budget import EXTRACTION_WALL_SECONDS
+from prommis.lithium_extraction.process import (
+    feeds as records,
+    retained_references as references,
+)
+
 
 @dataclass
 class Chemistry:
@@ -194,6 +200,54 @@ class ExtentReactionBlockData(ProcessBlockData):
     def build(self):
         super().build()
         add_object_reference(self, "params", self.config.parameters)
+
+
+def extraction_feed(brine, solvent, scope, aqueous_support, unsupported):
+    """Map the physical feed and verify it fits the declared aqueous species."""
+    if "physical_feed" in brine:
+        feed = dict(brine)
+    else:
+        feed = records.extraction_feed(brine, solvent, scope)
+        feed["raw_brine"] = brine
+    if "unavailable" in feed:
+        raise ValueError(feed["unavailable"])
+    carried = {records.SPECIES_LABELS[s] for s in aqueous_support}
+    if any(n != 0 for s, n in feed["model_feed"].items() if s not in carried):
+        raise ValueError(unsupported)
+    return feed
+
+
+def fixed_extraction_stages(chemistry, aqueous, organic, stages, feed, design):
+    model = build_stages(chemistry, aqueous, organic, stages)
+    model._physical_feed, model._design = feed, dict(design)
+    return model
+
+
+def outlet_extraction(model, result):
+    """Calculate net extraction and loading and check the physical raffinate."""
+    aqueous, organic = model._feeds
+    final = result["outlet_mol_per_raw_l"]
+    lithium = (final["lithium-carrier"] - organic["lithium-carrier"]) / aqueous[
+        "lithium-cation"
+    ]
+    sodium = final["sodium-carrier"] - organic["sodium-carrier"]
+    raffinate = dict(model._physical_feed["model_feed"])
+    raffinate.update(
+        {records.SPECIES_LABELS[s]: final[s] for s in model._chemistry.supports[0]}
+    )
+    r7 = references.check_r7(
+        model._physical_feed,
+        raffinate,
+        balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
+        strict_certificate=result["strict_certificate"],
+    )
+    design = model._design
+    inventory = design["organic_to_aqueous_ratio"] * design["extractant_mol_l"]
+    loadings = [
+        row["outlet_mol_per_raw_l"]["lithium-carrier"] / inventory
+        for row in result["stages"]
+    ]
+    return lithium, sodium, r7, loadings
 
 
 def build_stages(
@@ -568,7 +622,7 @@ def solve(
     model,
     directory,
     *,
-    wall_seconds=290,
+    wall_seconds=EXTRACTION_WALL_SECONDS,
     hessian="exact",
     fixed_replay=False,
     debit=None,

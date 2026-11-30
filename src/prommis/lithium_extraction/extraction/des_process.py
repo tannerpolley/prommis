@@ -8,6 +8,7 @@ import sys
 import time
 
 from pyomo.environ import value
+from prommis.lithium_extraction.extraction.solve_budget import EXTRACTION_WALL_SECONDS
 from prommis.lithium_extraction.extraction import des_stage as adapter, stage
 from prommis.lithium_extraction.thermodynamics import des_chemistry as d
 
@@ -24,7 +25,7 @@ def timeout(signum, frame):
 
 def fixed(candidate, n):
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(290)
+    signal.alarm(EXTRACTION_WALL_SECONDS)
     started = time.monotonic()
     print("fixed", candidate, n, "starting", flush=True)
     record = {

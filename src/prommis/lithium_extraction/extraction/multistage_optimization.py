@@ -13,6 +13,9 @@ from pyomo.environ import Block, Constraint, Expression, Objective, minimize, va
 from pyomo.environ import units as pyunits
 from pyomo.opt import check_optimal_termination
 
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
 from prommis.lithium_extraction.process.screening_costs import (
     load_screening_cost_assumptions,
 )
@@ -32,7 +35,6 @@ DEFAULT_MARGINAL_EXTRACTANT_PRICE_USD_KG = 100.0
 # data of Zhang (2017) do not support. 0.72 is an assumption carried from source conditions, not a limit measured
 # at MS-2 extractant concentration, pH, sodium level or diluent (analyses/v3/hbta_topo_li_capacity_evidence).
 # Designs keep every stage's outlet organic Li at or below 0.72; Li only, sodium not capped.
-MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION = 0.72
 
 register_idaes_currency_units()
 if not hasattr(pyunits, "source_period_nominal_USD"):

@@ -646,7 +646,9 @@ def costs_and_balances(
         raise RuntimeError(f"Chain balances exceed 1e-9 mol/L raw brine: {closure}")
     soda_mass = sum(m for k, m in masses.items() if "Na2CO3" in k)
     breaks = []
-    for lce_price in (17.5, 20.9, 25.0) if retained else ():
+    from prommis.lithium_extraction.process.costing import CARBONATE_USD_KG
+
+    for lce_price in (*CARBONATE_USD_KG.values(), 25.0) if retained else ():
         extractant_mass = masses["HBTA"] + masses["TOPO"]
         revenue = kg_li * lce_factor * lce_price
         other_soda = total - soda_mass * soda

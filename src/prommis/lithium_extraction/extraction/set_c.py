@@ -9,6 +9,7 @@ import numpy as np
 from epcsaft import equilibrium as eq
 from pyomo.environ import Constraint, value
 
+from prommis.lithium_extraction.extraction.solve_budget import EXTRACTION_WALL_SECONDS
 from prommis.lithium_extraction.extraction import countercurrent as cc
 from prommis.lithium_extraction.thermodynamics import mechanism_candidates as mc
 from prommis.lithium_extraction.thermodynamics.hbta_topo_aqueous_packet import (
@@ -437,7 +438,7 @@ def solve(
     directory,
     *,
     started,
-    wall_seconds=290,
+    wall_seconds=EXTRACTION_WALL_SECONDS,
     connect_units=None,
     hessian="exact",
     charge_limit_eq_per_raw_l=None,

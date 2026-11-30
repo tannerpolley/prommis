@@ -1,5 +1,9 @@
 """#216 extraction controls in physical units; fixed until F2 passes."""
 
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
+)
+
 from pyomo.environ import Block, Constraint, Expression, Var
 
 
@@ -72,7 +76,7 @@ def attach(model, arm, *, release=False, target=None):
         b.loading = Constraint(
             fs.stages,
             rule=lambda _, k: fs.stage[k].outlet["lithium-carrier"]
-            <= 0.72 * ratio * concentration,
+            <= MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION * ratio * concentration,
         )
     b.extraction = Expression(
         expr=1
