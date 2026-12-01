@@ -8,7 +8,6 @@ import csv
 import json
 from functools import cache
 
-import ipywidgets as widgets
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -19,7 +18,7 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
     MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION,
 )
-from lithium_tutorial_tools import ROOT, log_directory, number, plot_checks, shown
+from lithium_tutorial_tools import ROOT, log_directory, number, shown
 from prommis.lithium_extraction.extraction import countercurrent
 from prommis.lithium_extraction.extraction import (
     solvent_comparison_optimization as optimization,
@@ -318,6 +317,117 @@ def initialize(m, brine):
     )
 
 
+def batch_distribution_coefficients(brine, design):
+    """D_M, organic over aqueous concentration of Li and Na, after one batch extraction of the feed with fresh organic
+    at the design's O/A and extractant concentration; the Engine solves the batch equilibrium.
+    """
+    batch = countercurrent.countercurrent(
+        stage_chemistry.fitted_ln_k("A"),
+        reaction_set="A",
+        stage_count=1,
+        organic_to_aqueous=design["organic_to_aqueous_ratio"],
+        extractant=design["extractant_mol_l"],
+        saponification_fraction=design["saponification_ratio"],
+        feed_li=brine["lithium-cation"],
+        feed_na=brine["sodium-cation"],
+        feed_acidity=brine["hydrogen-cation"],
+        start=None,
+    )["stages"][0]
+    return {
+        "lithium-cation": batch["li_org_out_mol_l"] / batch["li_out_mol_l"],
+        "sodium-cation": batch["na_org_out_mol_l"] / batch["na_out_mol_l"],
+    }
+
+
+def stage_distribution(m):
+    """D_Li and D_Na in each stage (organic over aqueous concentration of the stage outlets) and the aqueous H+
+    leaving it."""
+    ratio = value(m.fs.design.organic_to_aqueous_ratio)
+    out = {k: m.fs.stage[k].outlet for k in m.fs.stages}
+    return pd.DataFrame(
+        {
+            k: {
+                "$D_{Li}$": value(o["lithium-carrier"])
+                / (ratio * value(o["lithium-cation"])),
+                "$D_{Na}$": value(o["sodium-carrier"])
+                / (ratio * value(o["sodium-cation"])),
+                "aqueous H$^+$ (mol/L)": value(o["hydrogen-cation"]),
+            }
+            for k, o in out.items()
+        }
+    ).T.rename_axis("stage")
+
+
+def plot_stage_distribution(fixed, equilibrium):
+    """D_Li, D_Na and aqueous H+ in each stage: fixed performance against the ePC-SAFT equilibrium."""
+    plt.rcParams.update(
+        {"font.size": 10, "axes.spines.top": False, "axes.spines.right": False}
+    )
+    fig, axes = plt.subplots(1, 3, figsize=(11, 3.4), layout="constrained")
+    for ax, column in zip(axes, fixed):
+        ax.plot(
+            fixed.index,
+            fixed[column],
+            "s--",
+            color="0.45",
+            label="fixed performance (batch $D$)",
+        )
+        ax.plot(
+            equilibrium.index,
+            equilibrium[column],
+            "o-",
+            color=COLORS["acid_A"],
+            label="ePC-SAFT equilibrium",
+        )
+        ax.set(
+            xlabel="Stage (brine enters stage 1)",
+            ylabel=column,
+            xticks=list(fixed.index),
+            ylim=(0, None),
+        )
+    fig.legend(
+        *axes[0].get_legend_handles_labels(),
+        loc="outside lower center",
+        ncols=2,
+        frameon=False,
+    )
+    plt.show()
+
+
+def sweep_organic_to_aqueous(m, brine, ratios):
+    """Re-solve the cascade at each O/A, each solve starting from the last, then return to the design O/A."""
+    d, last = m.fs.design.organic_to_aqueous_ratio, len(m.fs.stages)
+    design_ratio, rows = value(d), []
+    for ratio in [*ratios, design_ratio]:
+        d.fix(ratio)
+        stage.solve(m, log_directory("sweep"))
+        rows.append(
+            {
+                "O/A": ratio,
+                "$E_{Li}$": 1
+                - value(m.fs.stage[last].outlet["lithium-cation"])
+                / brine["lithium-cation"],
+                "$D_{Li}$, stage 1": stage_distribution(m)["$D_{Li}$"][1],
+                "raffinate H$^+$ (mol/L)": value(
+                    m.fs.stage[last].outlet["hydrogen-cation"]
+                ),
+            }
+        )
+    return pd.DataFrame(rows[:-1]).set_index("O/A")
+
+
+def plot_sweep(table):
+    """Lithium recovery and raffinate acidity against O/A."""
+    plt.rcParams.update(
+        {"font.size": 10, "axes.spines.top": False, "axes.spines.right": False}
+    )
+    fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
+    for ax, column in zip(axes, ("$E_{Li}$", "raffinate H$^+$ (mol/L)")):
+        ax.plot(table.index, table[column], "o-", color=COLORS["acid_A"])
+        ax.set(xlabel="Organic-to-aqueous ratio, O/A", ylabel=column, ylim=(0, None))
+    plt.show()
+
+
 def optimum_table(m, brine, starting):
     """The design and lithium recovery from the starting design, the optimizer, and the paper's optimum."""
     d, row = m.fs.design, retained()["acid_A"][0]
@@ -332,14 +442,14 @@ def optimum_table(m, brine, starting):
         {
             "starting design": starting,
             "optimized here": optimized,
-            "paper's optimum": {
+            "study's optimum": {
                 **{names[k]: float(row[k]) for k in names},
                 "$E_{Li}$": float(row["recovery_raw"]),
             },
         }
     )
     table["relative difference"] = (
-        table["optimized here"] / table["paper's optimum"] - 1
+        table["optimized here"] / table["study's optimum"] - 1
     ).abs()
     return table
 
@@ -529,7 +639,7 @@ def plot_profiles(table):
         ax.set(xlabel="Stage (brine enters stage 1)", xticks=[1, 2, 3], xlim=(0.6, 3.4))
     fig.legend(loc="outside lower center", ncols=4, frameon=False)
     fig.suptitle(
-        "Three-stage countercurrent profiles at the paper's maximum-recovery designs (model predictions)",
+        "Three-stage countercurrent profiles at the study's maximum-recovery designs (model predictions)",
         fontsize=10,
     )
     plt.show()
@@ -747,9 +857,10 @@ def headline(solved):
 
 
 def check_against_paper(solved):
-    """Every field of the paper's results row and every stage outlet against the reproduction; stops on any failure.
+    """Every reported quantity of the paper's results rows (not the TEXT labels, settings and multistart records) and
+    every stage outlet against the reproduction; stops on any failure.
 
-    Draws every comparison against its tolerance and returns (summary per system, every comparison).
+    Returns the number of comparisons per system and whether all are within tolerance.
     """
     lines = []
     for arm, (label, _) in SYSTEMS.items():
@@ -770,13 +881,18 @@ def check_against_paper(solved):
     check.loc[check["limit"].eq("equal text"), "kind"] = "text field (equal)"
     failed = check[~check["passed"]]
     assert failed.empty, f"reproduced values differ from the paper's results:\n{failed}"
-    summary = plot_checks(
-        check, "system", f"{len(check)} comparisons with the paper's results"
+    by_system = check.groupby("system", sort=False)
+    return pd.DataFrame(
+        {
+            "comparisons": by_system.size(),
+            "all within tolerance": by_system["passed"]
+            .all()
+            .map({True: "✓", False: "✗"}),
+        }
     )
-    return summary, check.dropna(axis="columns", how="all")
 
 
-# ---------------------------------------------------------------- exploring designs
+# ---------------------------------------------------------------- design bounds
 
 BOUNDS = {  # the study's design bounds (decisions.attach and des_stage.build)
     "acid_A": {
@@ -791,150 +907,3 @@ BOUNDS = {  # the study's design bounds (decisions.attach and des_stage.build)
     "D2Figiel": {"O_A": (0.5, 2.0), "B": (0.25, 1.0), "S": (0.9, 1.5)},
     "DES-S": {"total_N_mol": (8.71e-5, 5.89e-3), "topo_wt_fraction": (0.2, 0.4)},
 }
-SHORT_NAMES = {
-    "organic_to_aqueous_ratio": "O/A",
-    "extractant_mol_l": "c",
-    "saponification_ratio": "r_Na",
-    "O_A": "O/A",
-    "B": "B",
-    "S": "S",
-    "total_N_mol": "N (mol/L)",
-    "topo_wt_fraction": "w_TOPO",
-}
-tried = []  # every design solved in the explorer, in order
-
-
-class DesignOptions(widgets.VBox):
-    """A solvent system, the number of stages and its design variables within the study's bounds.
-
-    The sliders start at the system's retained three-stage maximum-recovery design.
-    """
-
-    def __init__(self):
-        self.system = widgets.Dropdown(
-            options=[(label, arm) for arm, (label, _) in SYSTEMS.items()],
-            description="solvent system",
-            style={"description_width": "200px"},
-            layout=widgets.Layout(width="560px"),
-        )
-        self.stages = widgets.IntSlider(
-            value=STAGES,
-            min=1,
-            max=5,
-            description="extraction stages",
-            style={"description_width": "200px"},
-            layout=widgets.Layout(width="560px"),
-        )
-        self.sliders = widgets.VBox()
-        self.system.observe(lambda _: self._design_sliders(), names="value")
-        self._design_sliders()
-        super().__init__([self.system, self.stages, self.sliders])
-
-    def _design_sliders(self):
-        arm = self.system.value
-        retained_design, sliders = design(arm)[1], []
-        for name, (low, high) in BOUNDS[arm].items():
-            kind = (
-                widgets.FloatLogSlider if name == "total_N_mol" else widgets.FloatSlider
-            )
-            limits = (
-                dict(min=np.log10(low), max=np.log10(high), step=0.01)
-                if name == "total_N_mol"
-                else dict(min=low, max=high, step=(high - low) / 100)
-            )
-            slider = kind(
-                value=min(max(retained_design[name], low), high),
-                description=DESIGN_NAMES[name],
-                readout_format=".3g",
-                continuous_update=False,
-                style={"description_width": "200px"},
-                layout=widgets.Layout(width="560px"),
-                **limits,
-            )
-            slider.name = name
-            sliders.append(slider)
-        self.sliders.children = sliders
-
-    @property
-    def selection(self):
-        return (
-            self.system.value,
-            self.stages.value,
-            {s.name: s.value for s in self.sliders.children},
-        )
-
-
-def run_design(options):
-    """Solve the selected system at the selected design with the study's builder, and add it to the comparison.
-
-    Variables not on a slider (r_Na = 0 for the acid form) keep their retained values. A design that does not solve,
-    or fails a check, is listed with the reason.
-    """
-    arm, stages, chosen = options.selection
-    start, controls = design(arm)
-    controls = controls | chosen
-    row = {
-        "system": SYSTEMS[arm][0],
-        "stages": stages,
-        "design": ", ".join(
-            f"{SHORT_NAMES[k]} = {design_value(arm, k, v)}" for k, v in chosen.items()
-        ),
-    }
-    try:
-        entry = _solve_design(
-            arm,
-            stages,
-            start,
-            controls,
-            log_directory("design") / arm.replace(":", "_"),
-        )
-        quantities = _retained_columns(arm, entry)
-        row |= {HEADLINE[k]: quantities[k] for k in HEADLINE}
-    except Exception as error:
-        row["failure"] = f"{type(error).__name__}: {str(error)[:200]}"
-    tried.append(row)
-    return pd.DataFrame([row])
-
-
-def compare_designs():
-    """Every design solved so far: lithium recovery against the sodium share of the loaded organic, and the table."""
-    table = pd.DataFrame(tried)
-    done = (
-        table.dropna(subset=[HEADLINE["recovery_raw"]])
-        if HEADLINE["recovery_raw"] in table
-        else table.iloc[:0]
-    )
-    if len(done):
-        fig, ax = plt.subplots(figsize=(7, 4))
-        for arm, (label, _) in SYSTEMS.items():
-            rows = done[done["system"] == label]
-            if rows.empty:
-                continue
-            ax.scatter(
-                rows[HEADLINE["loaded_na_fraction"]],
-                rows[HEADLINE["recovery_raw"]],
-                s=60,
-                marker=MARKERS[arm],
-                color=COLORS[arm],
-                label=label,
-            )
-            for _, r in rows.iterrows():
-                ax.annotate(
-                    f"{r['stages']}",
-                    (r[HEADLINE["loaded_na_fraction"]], r[HEADLINE["recovery_raw"]]),
-                    xytext=(5, 3),
-                    textcoords="offset points",
-                    fontsize=8,
-                )
-        ax.set(
-            xlabel="Na / (Li + Na) in the loaded organic, $x_{Na,org}$",
-            ylabel="lithium recovery, $E_{Li}$",
-            xlim=(0, 1.02),
-            ylim=(0, 1.05),
-            title="Designs solved so far (labels: number of stages)",
-        )
-        ax.spines[["top", "right"]].set_visible(False)
-        ax.legend(fontsize=8, frameon=False)
-        plt.tight_layout()
-        plt.show()
-    return table

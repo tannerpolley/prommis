@@ -7,7 +7,6 @@ flowsheet steps if it were written out in the notebook.
 import os
 import sys
 import tempfile
-import textwrap
 from importlib.metadata import version
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from pathlib import Path
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 
-import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from idaes.core import FlowDirection, FlowsheetBlock  # noqa: E402
@@ -272,76 +270,3 @@ def stage_profile(m, species):
             for k in m.fs.stages
         }
     ).rename_axis(columns="stage")
-
-
-# ---------------------------------------------------------------- showing the reproduction check
-
-
-def plot_checks(checks, group, title):
-    """Every comparison as |reproduced - published| / tolerance; a point below 1 is within its tolerance.
-
-    `checks` needs the columns `group`, 'kind', 'difference', 'limit' and 'passed'. Differences of 1e-12 of the
-    tolerance or less, exact agreement included, are drawn at the bottom; text fields compared for equality are
-    counted in the table but not plotted.
-    """
-    floor = 1e-12
-    numeric = (
-        pd.to_numeric(checks["limit"], errors="coerce").notna()
-        & checks["difference"].notna()
-    )
-    difference, limit = checks.loc[numeric, "difference"], checks.loc[
-        numeric, "limit"
-    ].astype(float)
-    ratio = (difference / limit.where(limit > 0)).fillna(
-        pd.Series(np.where(difference > 0, np.inf, 0.0), difference.index)
-    )
-    ratio = ratio.clip(lower=floor)  # a zero limit means exact agreement is required
-    groups, kinds = list(dict.fromkeys(checks[group])), list(
-        dict.fromkeys(checks.loc[numeric, "kind"])
-    )
-    colors = dict(zip(kinds, plt.get_cmap("tab10").colors))
-    rng = np.random.default_rng(0)
-    fig, ax = plt.subplots(figsize=(10, 3.8))
-    for kind in kinds:
-        rows = numeric & (checks["kind"] == kind)
-        x = checks.loc[rows, group].map(groups.index) + rng.uniform(
-            -0.25, 0.25, rows.sum()
-        )
-        ax.scatter(
-            x, ratio[rows[rows].index], s=16, alpha=0.75, color=colors[kind], label=kind
-        )
-    ax.axhline(1, color="#a23b2a", linewidth=1.2)
-    ax.text(
-        -0.45, 1.5, "tolerance", color="#a23b2a", ha="left", va="bottom", fontsize=9
-    )
-    ticks = [floor, *10.0 ** np.arange(-10, 1, 2)]
-    ax.set(
-        yscale="log",
-        ylim=(floor / 3, 30),
-        yticks=ticks,
-        xticks=range(len(groups)),
-        yticklabels=[r"$\leq 10^{-12}$", *(f"$10^{{{e}}}$" for e in range(-10, 1, 2))],
-        xticklabels=[textwrap.fill(g, 16) for g in groups],
-        xlim=(-0.5, len(groups) - 0.5),
-        ylabel="|difference| / tolerance",
-        title=title,
-    )
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1, 1), frameon=False)
-    plt.tight_layout()
-    plt.show()
-    by_group = checks.groupby(group, sort=False)
-    return pd.DataFrame(
-        {
-            "comparisons": by_group.size(),
-            "largest difference / tolerance": ratio.groupby(
-                checks.loc[numeric, group], sort=False
-            )
-            .max()
-            .map(lambda r: f"{r:.1e}"),
-            "all within tolerance": by_group["passed"]
-            .all()
-            .map({True: "✓", False: "✗"}),
-        },
-        index=groups,
-    )

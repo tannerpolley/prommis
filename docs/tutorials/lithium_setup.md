@@ -1,13 +1,11 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction.ipynb` builds lithium solvent-extraction flowsheets with IDAES and PrOMMiS,
-closing every stage with ePC-SAFT phase and chemical equilibrium from the
-[epcsaft](https://github.com/tannerpolley/epcsaft) Engine. It follows the paper it accompanies:
-
-- a three-stage countercurrent extraction of softened Smackover MS-2 brine, comparing four solvent systems;
-- the paper's whole-process comparison on 14 produced waters, including both calibrations of each solvent,
-  annual cost accounts and levelized cost with equipment and initial solvent fill;
-- an optional appendix with a design optimization and widgets for trying other stage designs.
+`lithium_produced_water_solvent_extraction-solution.ipynb` is a PrOMMiS tutorial on lithium recovery from oilfield
+produced water. It builds a three-stage PrOMMiS `SolventExtraction` cascade for softened Smackover MS-2 brine, solves it
+first with fixed distribution coefficients and then with ePC-SAFT phase and chemical equilibrium in every stage from the
+[epcsaft](https://github.com/tannerpolley/epcsaft) Engine, and uses the ePC-SAFT model for a sensitivity analysis and
+an optimization. It then compares four solvent systems and follows lithium through scrubbing, stripping and carbonation
+to lithium carbonate and its levelized cost, read from the retained whole-process results.
 
 The models are in `prommis.lithium_extraction`, with the source data, fitted parameters and retained results they read
 under its `data/` folder. The notebook checks its stage results and annual-cost reconciliations against those retained
@@ -24,7 +22,7 @@ root of this PrOMMiS checkout:
 conda create -n prommis-lithium -c conda-forge -c tannerwpolley/label/legacy python=3.13 epcsaft=1.3.1 reaktoro=2.13.0
 conda env config vars set -n prommis-lithium PYTHONUTF8=1
 conda activate prommis-lithium
-pip install -e . "watertap>=1.8,<1.9" "ipywidgets>=8,<9" jupyterlab
+pip install -e . "watertap>=1.8,<1.9" jupyterlab
 idaes get-extensions
 ```
 
@@ -41,15 +39,11 @@ cd docs/tutorials
 jupyter lab
 ```
 
-Open the notebook and choose *Run All*; it takes about 2 minutes. To run it without opening it:
+Open the notebook and choose *Run All*; it takes under a minute. To run it without opening it:
 
 ```sh
-jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction.ipynb
+jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction-solution.ipynb
 ```
-
-**As an app.** `voila lithium_produced_water_solvent_extraction.ipynb` (after `pip install voila`) serves the
-notebook as a web page that shows only the text, widgets and results, with the code hidden; it runs every cell when the
-page opens.
 
 The helper functions the notebook calls are the `lithium_*_tools.py` files beside it. The public epcsaft 1.3.1
 conda release was built from Engine commit `1b46e57c`.
