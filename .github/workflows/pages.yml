@@ -1,0 +1,44 @@
+# Publish the docs, including the lithium tutorials, to GitHub Pages from the tutorial branch.
+name: pages
+
+on:
+  push:
+    branches: [lithium-extraction-tutorials]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      # Notebooks are published with their saved outputs (execute_notebooks: off), so no solvers are needed.
+      - run: pip install --progress-bar off -e . "jupyter-book==1.0.*" "sphinx_design==0.6.0"
+      - working-directory: docs/
+        run: jupyter-book build .
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/_build/html
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-22.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
