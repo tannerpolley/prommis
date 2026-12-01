@@ -65,16 +65,18 @@ def connect_units(
     scrub, strip, regeneration and carbonation at its selected scrub bound.
     The concentrator package is set later by the plant-costing scenario.
     """
-    solvent = getattr(model, "_solvent", None)
-    if solvent is not None and records.SOLVENTS[solvent]["stage_adapter"] == "d2_stage":
-        if initial is None:
-            _connect_d2_strip(model, case, assumptions, ratio_bounds)
-            return
-        if not hasattr(model.fs, "strip"):
-            _connect_d2_strip(model, initial["case"], None, None)
-        _connect_d2_cleanup(model, initial, assumptions)
-    else:
-        _connect_hbta(model, case, assumptions, selection, initial)
+    adapter = records.SOLVENTS[model.case.solvent]["process_adapter"]
+    connectors = {"hbta": _connect_hbta, "d2": _connect_d2_process}
+    connectors[adapter](model, case, assumptions, selection, initial, ratio_bounds)
+
+
+def _connect_d2_process(model, case, assumptions, _selection, initial, ratio_bounds):
+    if initial is None:
+        _connect_d2_strip(model, case, assumptions, ratio_bounds)
+        return
+    if model.fs.component("strip") is None:
+        _connect_d2_strip(model, initial["case"], None, None)
+    _connect_d2_cleanup(model, initial, assumptions)
 
 
 def _connect_carbonation(fs, concentrate, assumptions, initial, *, scrub_return=None):
@@ -89,9 +91,9 @@ def _connect_carbonation(fs, concentrate, assumptions, initial, *, scrub_return=
 
 def report(model, result, softening=None):
     """Check the connected state against the solvent's independent accounts."""
-    if hasattr(model.fs, "cleanup"):
-        return _report_d2(model, result)
-    return _report_hbta(model, result, softening)
+    adapter = records.SOLVENTS[model.case.solvent]["process_adapter"]
+    reporters = {"hbta": _report_hbta, "d2": _report_d2}
+    return reporters[adapter](model, result, softening)
 
 
 def extraction(model):
@@ -99,7 +101,7 @@ def extraction(model):
     v = (
         value(model.fs.washed_feed_l_per_raw_l)
         if hasattr(model.fs, "mother_liquor_return")
-        else model._washed["feed_l"]
+        else model.case.washed["feed_l"]
     )
     aq = model.fs.stage[len(model.fs.stages)].outlet
     org = model.fs.stage[1].outlet
@@ -118,8 +120,9 @@ def extraction(model):
             ),
         },
         "diluent_mol": value(org["diluent"]) * v,
-        "saponification_mol_per_raw_l": model._feeds[1].get("sodium-carrier", 0.0) * v,
-        "organic_volume_l_per_raw_l": model._design["organic_to_aqueous_ratio"] * v,
+        "saponification_mol_per_raw_l": model.case.feeds[1].get("sodium-carrier", 0.0)
+        * v,
+        "organic_volume_l_per_raw_l": model.case.design["organic_to_aqueous_ratio"] * v,
         "mixed_feed_l_per_raw_l": v,
     } | (
         {
@@ -255,11 +258,13 @@ def strip_ratio_start(loaded, assumptions, organic_to_aqueous_ratio):
     return sum(interval) / 2 if interval else None
 
 
-def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
+def _connect_hbta(model, case, assumptions, candidate, initial_accounts, _ratio_bounds):
     """Write the owner's algebra with an explicit active scrub bound with pure-solid carbonation."""
-    washed, v = model._washed, model._washed["feed_l"]
+    washed, v = model.case.washed, model.case.washed["feed_l"]
     initial = extraction(model)
-    assumptions = dict(assumptions, extractant_mol_l=model._design["extractant_mol_l"])
+    assumptions = dict(
+        assumptions, extractant_mol_l=model.case.design["extractant_mol_l"]
+    )
     owner = (
         flowsheet.costs_and_balances(washed, initial, case, assumptions)
         if initial_accounts is None
@@ -279,12 +284,10 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
             },
             active_mass_kg_per_l={k: masses[k] for k in ("HBTA", "TOPO")},
         )
-    model._full_process = {
-        "case": case,
-        "assumptions": assumptions,
-        "candidate": candidate,
-        "initial_accounts": owner,
-    }
+    model.case.name = case
+    model.case.process_assumptions = assumptions
+    model.case.unit_selection = candidate
+    model.case.initial_accounts = owner
     fs = model.fs
     fs.washed_feed_l_per_raw_l.set_value(v)
     return_scrub = "scrub_return" in assumptions or bool(
@@ -316,9 +319,9 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
     org = fs.stage[1].outlet
     free = "free-carrier" if "free-carrier" in org else "hbta"
     ratio = (
-        model._decisions["organic_to_aqueous_ratio"]
-        if hasattr(model, "_decisions")
-        else model._design["organic_to_aqueous_ratio"]
+        model.case.decisions["organic_to_aqueous_ratio"]
+        if model.case.decisions is not None
+        else model.case.design["organic_to_aqueous_ratio"]
     )
     # Scrub and strip: one PrOMMiS stage each; the source fraction of entering metal-loaded organic is the only transfer closure.
     metals = {"Li": "lithium", "Na": "sodium"}
@@ -380,7 +383,7 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
             )
         strip.aqueous_to_organic = Var(bounds=bounds, initialize=strip_ratio)
         strip.aqueous_to_organic.fix()
-        strip_ratio = model._decisions["strip_aqueous_to_organic"] = (
+        strip_ratio = model.case.decisions["strip_aqueous_to_organic"] = (
             strip.aqueous_to_organic
         )
     strip.gross_water_kg = Expression(expr=ratio * v * strip_ratio)
@@ -546,10 +549,10 @@ def _initialize_units(fs, owner, recycle):
 
 def select_units(model, candidate):
     """Set the active scrub bound after inspecting a converged extraction."""
-    fs, a = model.fs, model._full_process["assumptions"]
+    fs, a = model.fs, model.case.process_assumptions
     source = (
         a["scrub_hcl_mol_l"]
-        * model._decisions["organic_to_aqueous_ratio"]
+        * model.case.decisions["organic_to_aqueous_ratio"]
         * fs.washed_feed_l_per_raw_l
         / 10
     )
@@ -564,24 +567,24 @@ def select_units(model, candidate):
 
 def _report_hbta(model, result, softening):
     """Retain solved unit inventories, historical comparisons, complete physical R7 and costs."""
-    data, fs = model._full_process, model.fs
-    washed, v = model._washed, value(fs.washed_feed_l_per_raw_l)
+    case, fs = model.case, model.fs
+    washed, v = model.case.washed, value(fs.washed_feed_l_per_raw_l)
     assumptions = dict(
-        data["assumptions"], extractant_mol_l=model._design["extractant_mol_l"]
+        case.process_assumptions, extractant_mol_l=model.case.design["extractant_mol_l"]
     )
-    if "strip_aqueous_to_organic" in model._design:
-        assumptions["strip_aqueous_to_organic"] = model._design[
+    if "strip_aqueous_to_organic" in model.case.design:
+        assumptions["strip_aqueous_to_organic"] = model.case.design[
             "strip_aqueous_to_organic"
         ]
     extracted = extraction(model)
-    stoichiometric_scrub = data["candidate"]["scrub_regime"] == "stoichiometric"
+    stoichiometric_scrub = case.unit_selection["scrub_regime"] == "stoichiometric"
     aqueous_return = (
         mother_liquor_return.report(fs, stoichiometric_scrub=stoichiometric_scrub)
         if hasattr(fs, "mother_liquor_return")
         else None
     )
     owner = flowsheet.costs_and_balances(
-        washed, extracted, data["case"], assumptions, mother_return=aqueous_return
+        washed, extracted, case.name, assumptions, mother_return=aqueous_return
     )
     owner["organic_volume_l_per_raw_l"] = extracted["organic_volume_l_per_raw_l"]
     makeup = (
@@ -592,7 +595,7 @@ def _report_hbta(model, result, softening):
     owner["strip_water_recycle_fraction"] = 1 - owner["fresh_water_kg"] / (
         value(fs.strip.gross_water_kg) + makeup
     )
-    if model._design["organic_to_aqueous_ratio"] != 1.0:
+    if model.case.design["organic_to_aqueous_ratio"] != 1.0:
         owner["evaporation_alternative_mj_m3_latent_only"] = None
     feed_li = (
         washed["front_end"]["original_raw_elements_mol"]["Li"]
@@ -680,10 +683,13 @@ def _report_hbta(model, result, softening):
     final = result["outlet_mol_per_nominal_l"]
     raffinate = dict(result["feed"]["model_feed"])
     raffinate.update(
-        {records.SPECIES_LABELS[s]: final[s] * v for s in model._chemistry.supports[0]}
+        {
+            records.SPECIES_LABELS[s]: final[s] * v
+            for s in model.case.chemistry.supports[0]
+        }
     )
     removed_acid = actual["gross_strip_acid_mol"] - actual["fresh_strip_acid_mol"]
-    recovered_acid = removed_acid if data["assumptions"]["acid_recovery"] else 0.0
+    recovered_acid = removed_acid if case.process_assumptions["acid_recovery"] else 0.0
     balances["strip acid recovery"] = removed_acid - recovered_acid
     r7 = references.check_r7(
         result["feed"],
@@ -695,8 +701,8 @@ def _report_hbta(model, result, softening):
     physical = {
         "washed extraction feed": result["feed"]["physical_feed"],
         "physical raffinate": r7["physical_raffinate"],
-        "saponified organic input": {s: n * v for s, n in model._feeds[1].items()},
-        "loaded organic": {s: final[s] * v for s in model._chemistry.supports[1]},
+        "saponified organic input": {s: n * v for s, n in model.case.feeds[1].items()},
+        "loaded organic": {s: final[s] * v for s in model.case.chemistry.supports[1]},
         "saponification NaOH input": {
             "Na": value(fs.saponification.naoh_mol),
             "OH": value(fs.saponification.naoh_mol),
@@ -815,10 +821,10 @@ def _report_hbta(model, result, softening):
                 "Cl": aqueous_return["conditioned"]["HCl31_kg"]
                 / flowsheet.MASS_KG_PER_MOL["HCl31"]
             }
-            fresh = model._physical_feed["model_feed"]
+            fresh = model.case.physical_feed["model_feed"]
             for e in ("Li", "Na", "Cl"):
                 species = next(
-                    s for s in model._feeds[0] if records.SPECIES_LABELS[s] == e
+                    s for s in model.case.feeds[0] if records.SPECIES_LABELS[s] == e
                 )
                 balances[f"conditioning inlet/{e}"] = (
                     v * value(fs.boundary[species])
@@ -832,7 +838,7 @@ def _report_hbta(model, result, softening):
         bleed = aqueous_return["bleed_mol_per_raw_l"]
         balances["external chloride after softening"] = math.fsum(
             (
-                model._physical_feed["physical_feed"]["Cl"],
+                model.case.physical_feed["physical_feed"]["Cl"],
                 actual["scrub_acid_mol"],
                 actual["fresh_strip_acid_mol"],
                 conditioned["HCl31_kg"] / flowsheet.MASS_KG_PER_MOL["HCl31"],
@@ -866,7 +872,7 @@ def _report_hbta(model, result, softening):
         result
         | {
             "softening": softening,
-            "case": data["case"],
+            "case": case.name,
             "full_process": owner | actual,
             "R7": r7,
             "balance_residuals_mol_per_raw_l": balances,
@@ -880,7 +886,7 @@ def _report_hbta(model, result, softening):
             "prepared_organic_max_difference_mol_per_raw_l": prepared,
             "idaes_costing_reconciliation": reconciliation,
             "inequality_margins": margins,
-            "unit_enumeration_selected": data["candidate"],
+            "unit_enumeration_selected": case.unit_selection,
             "labels": [s for s in result["labels"] if "no full-process solve" not in s]
             + [
                 "fixed-design model prediction and numerical replay; no physical validation",
@@ -891,8 +897,8 @@ def _report_hbta(model, result, softening):
                     if "scrub_return" not in assumptions
                     else "scrub liquor and regeneration lithium accounted on the #511 basis"
                 ),
-                data["assumptions"].get("organic_loss_provenance")
-                or data["assumptions"]["entrainment_provenance"],
+                case.process_assumptions.get("organic_loss_provenance")
+                or case.process_assumptions["entrainment_provenance"],
             ],
         },
         fs,
@@ -1379,11 +1385,11 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
     raffinate_loss = getattr(
         fs,
         "raffinate_entrained_organic",
-        dict.fromkeys(model._chemistry.supports[1], 0.0),
+        dict.fromkeys(model.case.chemistry.supports[1], 0.0),
     )
     strip_feed = {
         s: org[s] - (raffinate_loss[s] if n == 1 else 0.0)
-        for s in model._chemistry.supports[1]
+        for s in model.case.chemistry.supports[1]
     }
     inlet = strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp
     strip.loaded = Constraint(
@@ -1426,7 +1432,7 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
             raise ValueError("Initial strip A/O must lie within its positive bounds")
         recycle.strip_aqueous_to_organic = Var(bounds=ratio_bounds, initialize=ratio)
         recycle.strip_aqueous_to_organic.fix()
-        ratio = model._decisions[ratio_name] = recycle.strip_aqueous_to_organic
+        ratio = model.case.decisions[ratio_name] = recycle.strip_aqueous_to_organic
     outlet_l = (
         volume * ratio
         if nominal
@@ -1437,7 +1443,7 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
     recycle.strip_entrained_volume_l = Expression(expr=entrainment * outlet_l)
     strip_l = recycle.strip_entrained_volume_l
     if nominal:
-        model._d2_full_process = recycle_assumptions
+        model.case.process_assumptions = recycle_assumptions
         prepared = strip_preparation(strip.acid_mol, outlet_l)
         strip.preparation = Expression(tuple(prepared), initialize=prepared)
         strip.dilution_nonnegative = Constraint(
@@ -1461,7 +1467,7 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
         recycle.fresh_acid_form_sites = Expression(
             expr=sum(
                 rc.MOIETIES["A"].get(s, 0.0) * fs.boundary[s]
-                for s in model._chemistry.supports[1]
+                for s in model.case.chemistry.supports[1]
             )
             - recycle.returned["ha"]
             - sum(charges[e] * recycle.returned[s] for e, s in complexes.items())
@@ -1483,15 +1489,15 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
 def _connect_d2_cleanup(model, initial, assumptions):
     """Connect ideal cleanup and common carbonation to the D2EHDTPA/BuPhen strip."""
     fs, strip = model.fs, model.fs.strip
-    if model._aqueous_return:
+    if model.case.returns_aqueous:
         mother_liquor_return.mix(
             model,
             assumptions["mother_liquor_return"],
             initial,
             stages_per_nominal_litre=False,
         )
-        if model._raiguel_recipe:
-            ratio = model._decisions["O_A"]
+        if model.case.raiguel_recipe:
+            ratio = model.case.decisions["O_A"]
             ratio.unfix()  # S is the independent control. O/A also follows the mixed Li in fixed replays.
             fs.design.site_concentration.activate()
             calculate_variable_from_constraint(ratio, fs.design.site_concentration)
@@ -1502,7 +1508,8 @@ def _connect_d2_cleanup(model, initial, assumptions):
             calculate_variable_from_constraint(fs.boundary[species], equation)
     fs.cleanup = Block()
     amounts = d2_stage.strip_accounts(
-        {f"strip_{e}_mol_L_feed": n for e, n in strip.metals.items()}, model._solvent
+        {f"strip_{e}_mol_L_feed": n for e, n in strip.metals.items()},
+        model.case.solvent,
     )
     preparation = getattr(strip, "preparation", None)
     cleaned = cleanup(
@@ -1523,7 +1530,7 @@ def _connect_d2_cleanup(model, initial, assumptions):
             if k.endswith("_water_kg") or k == "concentrator_vapor_kg"
         }
         fs.cleanup.water = Expression(tuple(water), initialize=water)
-    model._d2_full_process = assumptions
+    model.case.process_assumptions = assumptions
     _connect_carbonation(
         fs, dict(fs.cleanup.liquor.items(), H=0.0, C=0.0), assumptions, initial
     )
@@ -1538,7 +1545,7 @@ def _connect_d2_cleanup(model, initial, assumptions):
     downstream.initialize(fs, initial, assumptions["mother_recycle"])
     # Design-dependent accounts (#342): the shared entrainment on raffinate and strip liquor, octanol, BuPhen,
     # D2EHDTPA and dodecane losses and the saponification NaOH follow the solved design and stage outlets.
-    d = model._decisions if hasattr(model, "_decisions") else model._design
+    d = model.case.decisions if model.case.decisions is not None else model.case.design
     ratio = fs.design.organic_volume if hasattr(fs, "design") else d["O_A"]
     n = len(fs.stages)
     recycle = getattr(fs, "organic_recycle", None)
@@ -1575,7 +1582,7 @@ def _connect_d2_cleanup(model, initial, assumptions):
             0.0,
             free_b,
             fs.boundary["diluent"] / ratio,
-            site_basis_li_mol_l=model._design["site_basis_li_mol_l"],
+            site_basis_li_mol_l=model.case.design["site_basis_li_mol_l"],
         )
     fs.losses = Expression(tuple(lost), rule=lambda b, k: lost[k])
     live = {
@@ -1594,7 +1601,7 @@ def _connect_d2_cleanup(model, initial, assumptions):
         "carbonation_Na2CO3": fs.carbonation.carbonate_mol
         * flowsheet.MASS_KG_PER_MOL["Na2CO3"],
     }
-    if model._aqueous_return:
+    if model.case.returns_aqueous:
         live["mother_conditioning_HCl31"] = fs.mother_liquor_return.conditioned[
             "HCl31_kg"
         ]
@@ -1841,20 +1848,22 @@ def strip_closure_limits(species, metals, tau):
     return bounds
 
 
-def _report_d2(model, result):
+def _report_d2(model, result, _softening):
     """Recompute cleanup closure, strip ligand inventories and independent operating accounts after solve."""
     fs, rc = model.fs, d2_stage.rc
-    assumptions = model._d2_full_process
-    if "strip_aqueous_to_organic" in model._design:
+    assumptions = model.case.process_assumptions
+    if "strip_aqueous_to_organic" in model.case.design:
         assumptions = dict(
             assumptions,
-            strip_aqueous_to_organic=model._design["strip_aqueous_to_organic"],
+            strip_aqueous_to_organic=model.case.design["strip_aqueous_to_organic"],
         )
-    aqueous_return = mother_liquor_return.report(fs) if model._aqueous_return else None
+    aqueous_return = (
+        mother_liquor_return.report(fs) if model.case.returns_aqueous else None
+    )
     owner = accounts(
-        d2_stage.strip_accounts(result["accounts"], model._solvent),
+        d2_stage.strip_accounts(result["accounts"], model.case.solvent),
         assumptions,
-        model._physical_feed["model_feed"]["Li"],
+        model.case.physical_feed["model_feed"]["Li"],
         aqueous_return=aqueous_return,
     )
     strip = fs.strip

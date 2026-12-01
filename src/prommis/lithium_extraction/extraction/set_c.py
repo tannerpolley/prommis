@@ -387,7 +387,8 @@ def build_flowsheet(
     model = stage.build_stages(
         declarations, aqueous, organic, stages, maximum_stages=maximum_stages
     )
-    model._maximum_stages = maximum_stages
+    model.case.solvent = "C"
+    model.case.maximum_stages = maximum_stages
     model.fs.parameters["extractant_mol_l"].fix(c)
     model.fs.parameters["topo_total_mol"].unfix()
     # Total TOPO = O/A x c at the live O/A (the inlet diluent, as `certify` reads it), not the build-time O/A: a
@@ -399,13 +400,13 @@ def build_flowsheet(
         * model.fs.parameters["extractant_mol_l"]
     )
     model.fs.washed_feed_l_per_raw_l.set_value(washed["feed_l"])
-    model._design, model._washed, model._physical_feed = (
+    model.case.design, model.case.washed, model.case.physical_feed = (
         scenario,
         washed,
         washed_feed(washed) if physical_feed is None else physical_feed,
     )
-    model._chemistry_by_support = cache
-    model._aqueous_packet = aqueous_packet
+    model.case.chemistry_by_support = cache
+    model.case.aqueous_packet = aqueous_packet
     profiles = [
         {s: sum(p.get(s, 0.0) for p in amounts) for s in SPECIES}
         for amounts in direct_cascade["start"]["guesses"]
@@ -413,12 +414,12 @@ def build_flowsheet(
     stage.initialize(model, profiles)
 
     def mapped_nonnegative(_, k, species):
-        chemistry = model._chemistries[k - 1]
+        chemistry = model.case.chemistries[k - 1]
         j = chemistry.record_species.index(species)
         return (
             chemistry.feed_offset[j]
             + sum(
-                a * model._incoming(k, c)
+                a * model.case.incoming(k, c)
                 for a, c in zip(
                     chemistry.feed_matrix[j], chemistry.control_species, strict=True
                 )
@@ -498,8 +499,8 @@ def solve(
         for row, direct in zip(result["stages"], selected, strict=True):
             state = state_from_inlet(
                 row["inlet_mol_per_nominal_l"],
-                model._design["organic_to_aqueous_ratio"],
-                model._design["extractant_mol_l"],
+                model.case.design["organic_to_aqueous_ratio"],
+                model.case.design["extractant_mol_l"],
             )
             rows.append(
                 {
@@ -517,31 +518,33 @@ def solve(
                 }
             )
             guesses.append(direct["phase_amounts_mol"])
-        flags = {
-            name: getattr(model, name)
-            for name in ("_case", "_end", "_rule")
-            if hasattr(model, name)
-        }
+        case = model.case
         model = build_flowsheet(
-            model._washed,
+            model.case.washed,
             stages=len(rows),
-            scenario=model._design,
-            maximum_stages=model._maximum_stages,
+            scenario=model.case.design,
+            maximum_stages=model.case.maximum_stages,
             direct_cascade={"stages": rows, "start": {"guesses": guesses}},
-            chemistry_by_support=model._chemistry_by_support,
-            physical_feed=model._physical_feed,
-            aqueous_packet=model._aqueous_packet,
+            chemistry_by_support=model.case.chemistry_by_support,
+            physical_feed=model.case.physical_feed,
+            aqueous_packet=model.case.aqueous_packet,
         )
-        model.__dict__.update(flags)
+        model.case.name, model.case.fit, model.case.rule = (
+            case.name,
+            case.fit,
+            case.rule,
+        )
     raise AssertionError("unreachable support loop")
 
 
 def report(model, result=None, *, charge_limit_eq_per_raw_l=None):
     from prommis.lithium_extraction.process import mother_liquor_return
 
-    if hasattr(model, "_decisions"):
-        model._design.update({k: float(v.value) for k, v in model._decisions.items()})
-    model._design["extractant_mol_l"] = float(
+    if model.case.decisions is not None:
+        model.case.design.update(
+            {k: float(v.value) for k, v in model.case.decisions.items()}
+        )
+    model.case.design["extractant_mol_l"] = float(
         model.fs.parameters["extractant_mol_l"].value
     )
     result = stage.report(model) if result is None else result
@@ -661,14 +664,14 @@ def report(model, result=None, *, charge_limit_eq_per_raw_l=None):
         "feed": feed,
         "R7": r7,
         "charge_diagnostics": diagnostics,
-        "fixed_design": model._design,
+        "fixed_design": model.case.design,
         "labels": feed["labels"],
         "conserved_quantity_names": CONSERVED,
         "li_extraction_fraction": 1
-        - final["lithium-cation"] / model._feeds[0]["lithium-cation"],
+        - final["lithium-cation"] / model.case.feeds[0]["lithium-cation"],
         "hbta_lost_fraction": final["bta-anion"]
         / (
-            model._design["extractant_mol_l"]
-            * model._design["organic_to_aqueous_ratio"]
+            model.case.design["extractant_mol_l"]
+            * model.case.design["organic_to_aqueous_ratio"]
         ),
     }

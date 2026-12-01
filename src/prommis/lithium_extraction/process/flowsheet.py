@@ -6,6 +6,16 @@ import json
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from prommis.lithium_extraction.process.divalent_softening import (
+    HCL_KG_MOL as HCL_MOLAR_MASS_KG,
+)
+from prommis.lithium_extraction.process.divalent_softening import (
+    NA2CO3_KG_MOL,
+    NAOH_KG_MOL,
+)
+from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    LI_MOLAR_MASS_G_MOL,
+)
 from prommis.lithium_extraction.paths import ENGINE_CONDA_RELEASES, REPO_ROOT
 from prommis.lithium_extraction.process import strip_and_carbonation as downstream
 
@@ -20,9 +30,6 @@ ENGINE_COMMITS = {
 }
 
 
-HCL_MOLAR_MASS_KG = 0.036461
-
-
 def hcl_stock_fraction():
     return float(
         _row(
@@ -34,8 +41,8 @@ def hcl_stock_fraction():
 
 
 MASS_KG_PER_MOL = {
-    "NaOH": 0.039997,
-    "Na2CO3": 0.105988,
+    "NaOH": NAOH_KG_MOL,
+    "Na2CO3": NA2CO3_KG_MOL,
     "HCl31": HCL_MOLAR_MASS_KG / 0.31,
     "HBTA": 0.216157,
     "TOPO": 0.38663,
@@ -593,9 +600,8 @@ def costs_and_balances(
             front_water="PrOMMiS water; USD_2021/L at 1 kg/L fresh water; face value",
         )
     breakdown = {k: masses[k] * prices[k] for k in masses}
-    kg_li = 2 * product * 0.00694
+    kg_li = 2 * product * (LI_MOLAR_MASS_G_MOL / 1000)
     total = sum(breakdown.values())
-    lce_factor = 0.07389 / (2 * 0.00694)
     outputs = {
         "Li": feed["cake_mol"]["Li"]
         + feed["solid_mol"]["Li"]
@@ -653,11 +659,14 @@ def costs_and_balances(
         raise RuntimeError(f"Chain balances exceed 1e-9 mol/L raw brine: {closure}")
     soda_mass = sum(m for k, m in masses.items() if "Na2CO3" in k)
     breaks = []
-    from prommis.lithium_extraction.process.costing import CARBONATE_USD_KG
+    from prommis.lithium_extraction.process.costing import (
+        CARBONATE_USD_KG,
+        LI2CO3_PER_LI,
+    )
 
     for lce_price in (*CARBONATE_USD_KG.values(), 25.0) if retained else ():
         extractant_mass = masses["HBTA"] + masses["TOPO"]
-        revenue = kg_li * lce_factor * lce_price
+        revenue = kg_li * LI2CO3_PER_LI * lce_price
         other_soda = total - soda_mass * soda
         other_extractant = total - breakdown["HBTA"] - breakdown["TOPO"]
         breaks.append(
@@ -710,7 +719,7 @@ def costs_and_balances(
         "operating_usd_kg_li": total / kg_li if kg_li else None,
         "li_product_kg_m3": kg_li * 1000,
         "raw_li_recovery": 2 * product / original_li,
-        "break_even_lce_usd_kg": total / kg_li / lce_factor if kg_li else None,
+        "break_even_lce_usd_kg": total / kg_li / LI2CO3_PER_LI if kg_li else None,
         "break_even_li_usd_kg": total / kg_li if kg_li else None,
         "price_break_evens": breaks,
         **({} if retained else rule_accounts(case, active, total, kg_li)),

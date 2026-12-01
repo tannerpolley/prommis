@@ -67,9 +67,9 @@ def build(
             des.feed() if feed is None else feed,
         )
         if initialization_log is not None:
-            initialization_log.update(cascade=model._initialization)
-        model._design = design
-        model._decisions = dict(
+            initialization_log.update(cascade=model.case.des_initialization)
+        model.case.design = design
+        model.case.decisions = dict(
             total_N_mol=model.fs.des.total_N,
             topo_wt_fraction=model.fs.des.topo_fraction,
         )
@@ -110,11 +110,11 @@ def build(
             design["B"],
             design["ln_K_Li_Mg_Ca"],
             organic_to_aqueous=design["O_A"],
-            packet_id=model._packet_id,
+            packet_id=model.case.packet_id,
         )
         profile = {
             s: sum(p.get(s, 0) for p in initial["amounts_mol"])
-            for s in model._chemistry.species
+            for s in model.case.chemistry.species
         }
         stage.initialize(model, [profile] * n)
     else:
@@ -266,7 +266,7 @@ def build(
                 [
                     {
                         s: sum(p.get(s, 0) for p in amounts)
-                        for s in model._chemistry.species
+                        for s in model.case.chemistry.species
                     }
                     for amounts in direct["start"]["guesses"]
                 ],
@@ -302,7 +302,7 @@ def solve(model, arm, directory, target, release, hessian="exact"):
         attach(m, arm, release=release, target=target if release else None)
         if release:
             m.feasibility.deactivate()
-            ratio = next(iter(m._decisions.values()))
+            ratio = next(iter(m.case.decisions.values()))
             m.optimum = Objective(
                 expr=ratio if target is not None else -m.fs.paper1.extraction,
                 sense=minimize,
@@ -315,7 +315,7 @@ def solve(model, arm, directory, target, release, hessian="exact"):
             started=time.monotonic(),
             connect_units=connect,
             hessian=hessian,
-            charge_limit_eq_per_raw_l=set_c.charge_limit(model._washed["feed_l"]),
+            charge_limit_eq_per_raw_l=set_c.charge_limit(model.case.washed["feed_l"]),
         )
     connect(model)
     stage.solve(model, directory, hessian=hessian)
@@ -333,18 +333,18 @@ def physical_check(model, result, arm):
             ),
         )
     out = result.get("outlet_mol_per_nominal_l", result.get("outlet_mol_per_raw_l"))
-    raffinate = model._physical_feed["model_feed"] | {
-        records.SPECIES_LABELS[s]: out[s] for s in model._chemistry.supports[0]
+    raffinate = model.case.physical_feed["model_feed"] | {
+        records.SPECIES_LABELS[s]: out[s] for s in model.case.chemistry.supports[0]
     }
     return references.check_r7(
-        model._physical_feed,
+        model.case.physical_feed,
         raffinate,
         balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
         strict_certificate=result["strict_certificate"],
         charge_limit_eq_per_raw_l=(
             None
             if arm == "acid_A" or arm.startswith("D2")
-            else set_c.charge_limit(model._washed["feed_l"])
+            else set_c.charge_limit(model.case.washed["feed_l"])
         ),
     )
 
@@ -394,7 +394,7 @@ def run(
             target,
             release,
         )
-        design = {k: value(v) for k, v in model._decisions.items()}
+        design = {k: value(v) for k, v in model.case.decisions.items()}
         if not is_des:
             ratio, concentration, preparation = design.values()
         out = result.get("outlet_mol_per_nominal_l", result.get("outlet_mol_per_raw_l"))
@@ -402,7 +402,7 @@ def run(
         complex_li, complex_na = (
             ("lib2a", "naa") if d2 else ("lithium-carrier", "sodium-carrier")
         )
-        extraction = 1 - out["lithium-cation"] / model._feeds[0]["lithium-cation"]
+        extraction = 1 - out["lithium-cation"] / model.case.feeds[0]["lithium-cation"]
         residuals = result["balance_residuals_mol_per_raw_l"]
         moieties = (
             des.d.chemistry(arm[-1])[1]
@@ -434,7 +434,7 @@ def run(
             }
         result["named_global_conservation_mol"] = {
             name: sum(
-                w * (out.get(s, 0) - sum(p.get(s, 0) for p in model._feeds))
+                w * (out.get(s, 0) - sum(p.get(s, 0) for p in model.case.feeds))
                 for s, w in coefficients.items()
             )
             for name, coefficients in moieties.items()
@@ -491,7 +491,7 @@ def run(
         if is_des:
             quantities = des.metrics(model, result)
         else:
-            inlet = model._feeds[1]
+            inlet = model.case.feeds[1]
             loaded_li, loaded_na = out[complex_li], out[complex_na]
             first = result["stages"][0]
             first_out = first.get(
@@ -507,13 +507,13 @@ def run(
                 net_na_to_organic_mol=loaded_na - inlet[complex_na],
                 extractant_circulation_mol_m3=1000
                 * (
-                    preparation * model._design["site_basis_li_mol_l"]
+                    preparation * model.case.design["site_basis_li_mol_l"]
                     if d2
                     else ratio * concentration
                 ),
                 initial_naoh_mol_m3=1000
                 * (
-                    preparation * model._design["site_basis_li_mol_l"]
+                    preparation * model.case.design["site_basis_li_mol_l"]
                     if d2
                     else ratio * concentration * preparation
                 ),
@@ -530,7 +530,7 @@ def run(
                 ),
                 formal_naoh_mol_m3=1000
                 * (
-                    preparation * model._design["site_basis_li_mol_l"]
+                    preparation * model.case.design["site_basis_li_mol_l"]
                     if d2
                     else ratio * concentration * preparation
                 ),
@@ -564,7 +564,7 @@ def run(
                             if not d2
                             else None
                         ),
-                        "initial_R": model._design.get("initial_R"),
+                        "initial_R": model.case.design.get("initial_R"),
                         "metric": "nearest R at fixed O/A and c; root xtol 1e-14, inward offset 1e-12",
                     }
                 ),
@@ -614,7 +614,7 @@ def run(
                 error=repr(error),
                 result=locals().get("result"),
                 initialization_correction=locals().get("initialization_log"),
-                initial_design=getattr(locals().get("model"), "_design", None),
+                initial_design=model.case.design if "model" in locals() else None,
                 wall_seconds=time.monotonic() - started,
                 accepted=False,
             ),

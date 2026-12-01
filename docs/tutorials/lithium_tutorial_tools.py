@@ -34,6 +34,7 @@ from pyomo.environ import RangeSet, Reference, Var  # noqa: E402
 
 
 from prommis.lithium_extraction.paths import REPO_ROOT as ROOT
+from prommis.lithium_extraction.process.feeds import Case
 from prommis.lithium_extraction.extraction import stage
 from prommis.lithium_extraction.process.flowsheet import installed_engine
 from prommis.lithium_extraction.extraction.stage import (
@@ -209,7 +210,7 @@ def add_stage_equilibrium(m, chemistries):
             ),
         )
     m.feasibility = Objective(expr=0.0)  # a square simulation: a constant objective
-    m._chemistry, m._chemistries, m._incoming = first, tuple(chemistries), incoming
+    m.case = Case(chemistry=first, chemistries=tuple(chemistries), incoming=incoming)
 
 
 def extraction_flowsheet(chemistries, feed_l_per_raw_l=1.0):

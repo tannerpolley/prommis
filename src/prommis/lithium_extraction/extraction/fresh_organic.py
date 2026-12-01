@@ -181,7 +181,7 @@ def build_flowsheet(
     organic = {s: 0.0 for s in network.ORGANIC_SUPPORT}
     organic.update({"diluent": ratio * diluent, "free-carrier": ratio * concentration})
     return stage.fixed_extraction_stages(
-        declared, aqueous, organic, stages, feed, scenario
+        declared, aqueous, organic, stages, feed, scenario, solvent
     )
 
 
@@ -190,8 +190,8 @@ def reference_profiles(model):
     with (REPO_ROOT / R1_PROFILES).open() as stream:
         rows = list(csv.DictReader(stream))
     ratio, c = (
-        model._design["organic_to_aqueous_ratio"],
-        model._design["extractant_mol_l"],
+        model.case.design["organic_to_aqueous_ratio"],
+        model.case.design["extractant_mol_l"],
     )
     if len(rows) != len(model.fs.stages) or ratio != float(
         rows[0]["organic_to_aqueous_ratio"]
@@ -199,7 +199,7 @@ def reference_profiles(model):
         raise ValueError("R1 profiles apply only to their retained three-stage O/A")
     profiles = []
     for row in rows:
-        aq, org = model._feeds
+        aq, org = model.case.feeds
         amounts = dict(aq, **org)
         for name, field in (
             ("lithium-cation", "li"),
@@ -223,9 +223,9 @@ def reference_profiles(model):
 def report(model, result=None):
     result = stage.report(model) if result is None else result
     extraction, net_na, r7, loadings = stage.outlet_extraction(model, result)
-    sodium = net_na / model._feeds[0]["sodium-cation"]
+    sodium = net_na / model.case.feeds[0]["sodium-cation"]
     costs = extraction_costs(model, extraction)
-    c = model._design["extractant_mol_l"]
+    c = model.case.design["extractant_mol_l"]
     domain = records.SOLVENTS["fresh"]["domain_owner"]
     low, high = json.loads((REPO_ROOT / domain).read_text())["input_bounds"][
         "carrier_mol_l_organic"
@@ -240,8 +240,8 @@ def report(model, result=None):
     ]
     return {
         **result,
-        "fixed_design": model._design,
-        "feed": model._physical_feed,
+        "fixed_design": model.case.design,
+        "feed": model.case.physical_feed,
         "R7": r7,
         "costs": costs,
         "li_extraction_fraction": extraction,
@@ -252,7 +252,7 @@ def report(model, result=None):
             "Na": 0.02 - sodium,
             "Li_loading": MAXIMUM_ORGANIC_LITHIUM_LOADING_FRACTION - max(loadings),
         },
-        "labels": model._physical_feed["labels"]
+        "labels": model.case.physical_feed["labels"]
         + concentration_labels
         + [
             "fixed-design numerical replay; not a new optimum",
@@ -264,12 +264,12 @@ def report(model, result=None):
 def extraction_costs(model, extraction, naoh_mol_per_raw_l=0.0):
     """R1/R2 extraction and saponification costs at the original 1000 L/h basis; an independent formula
     from `costing.add_extraction`, reading the same named constants."""
-    aqueous, _ = model._feeds
+    aqueous, _ = model.case.feeds
     # Source-period nominal accounting shared by R1/R2, from the common register.
     assumptions = load_screening_cost_assumptions()
     ratio, c = (
-        model._design["organic_to_aqueous_ratio"],
-        model._design["extractant_mol_l"],
+        model.case.design["organic_to_aqueous_ratio"],
+        model.case.design["extractant_mol_l"],
     )
     annual_feed_m3 = assumptions.annual_operating_hours  # frozen 1000 L/h aqueous feed
     makeup_l = (

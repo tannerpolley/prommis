@@ -37,6 +37,7 @@ from prommis.lithium_extraction.process.screening_costs import (
     load_screening_cost_assumptions,
 )
 from prommis.lithium_extraction.thermodynamics.hbta_topo_constants import (
+    LI_MOLAR_MASS_G_MOL,
     NA_MOLAR_MASS_G_MOL,
 )
 from prommis.lithium_extraction.paths import REPO_ROOT
@@ -53,7 +54,7 @@ MOLAR_MASS_G_MOL = {
     "Sr": 87.62,
     "Ba": 137.327,
     "Cl": 35.453,
-    "Li": 6.94,
+    "Li": LI_MOLAR_MASS_G_MOL,
 }
 # Wang et al. (2024) Montney well composite, Table 1 -> Table 4 (mg/L); Ba takes Sr's fraction (not reported).
 WANG_2024_BEFORE_AFTER_MG_L = {

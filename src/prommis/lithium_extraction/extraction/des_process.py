@@ -38,7 +38,7 @@ def fixed(candidate, n):
     try:
         total_n = adapter.preparation(10.0, adapter.feed())["total_N_mol"]
         model = adapter.build(candidate, n, total_n, 0.3, adapter.feed())
-        record["initialization"] = model._initialization
+        record["initialization"] = model.case.des_initialization
         stage.solve(model, Path("build/issue216/des2") / f"{candidate}_fixed{n}")
         result = stage.report(model)
         record["result"] = result
@@ -58,7 +58,7 @@ def fixed(candidate, n):
             topo_wt_pct=30.0,
             preparation_pH=10.0,
             E_Li=value(model.fs.des.extraction),
-            fixed_direct=model._initial,
+            fixed_direct=model.case.des_initial,
             accepted=True,
         )
     except Exception as error:
@@ -69,10 +69,10 @@ def fixed(candidate, n):
                 for k in model.fs.stages
             ]
             record["actual_stage_inlets"] = [
-                {s: value(model._incoming(k, s)) for s in d.IDS}
+                {s: value(model.case.incoming(k, s)) for s in d.IDS}
                 for k in model.fs.stages
             ]
-            record["solve"] = getattr(model, "_solve", None)
+            record["solve"] = model.case.solution
     finally:
         signal.alarm(0)
         record["seconds"] = time.monotonic() - started

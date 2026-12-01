@@ -13,7 +13,7 @@ from idaes.core import (
     declare_process_block_class,
     register_idaes_currency_units,
 )
-from pyomo.environ import Block, Constraint, Expression, units as pyunits, value
+from pyomo.environ import Block, Constraint, Expression, Param, units as pyunits, value
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from prommis.lithium_extraction.process.screening_costs import (
@@ -99,10 +99,18 @@ def usd_per(unit):
     return pyunits.source_period_nominal_USD / unit
 
 
-CARBONATE_USD_KG = {
-    "base": 17.5,
-    "optimistic": 20.9,
-}  # case Li2CO3 price P (#339 decision 1)
+CARBONATE_PRICE_REGISTER = (
+    "analyses/prototypes/modular_process/ligand_prices/revision_prices.csv"
+)
+_carbonate = flowsheet._row(CARBONATE_PRICE_REGISTER, "component", "Li2CO3")
+CARBONATE_USD_T = tuple(
+    int(_carbonate[k]) for k in ("nominal", "scenario_17500", "scenario_20900")
+)
+CARBONATE_USD_KG = dict(
+    zip(("base", "optimistic"), (p / 1000 for p in CARBONATE_USD_T[1:]), strict=True)
+)
+CARBONATE_KG_MOL = 0.07389  # Li₂CO₃ product mass basis of the retained plant accounts
+LI2CO3_PER_LI = CARBONATE_KG_MOL / (2 * (LI_MOLAR_MASS_G_MOL / 1000))
 PRICE_REGISTER = "data/reference/tea/extractant_price_register.csv"
 
 
@@ -305,7 +313,7 @@ def reconcile(costing, owner_usd_m3, owner_usd_kg_li, owner_li_kg_m3, owner_kg_l
 def add_extraction(model):
     """The extraction and saponification accounts of `fresh.extraction_costs` on the released decisions."""
     a = load_screening_cost_assumptions()
-    fs, d = model.fs, model._decisions
+    fs, d = model.fs, model.case.decisions
     ratio, c = d["organic_to_aqueous_ratio"], d["extractant_mol_l"]
     count, total_m3_h = len(fs.stages), 1 + ratio
     makeup_l_h = (
@@ -330,7 +338,7 @@ def add_extraction(model):
     )
     naoh = (
         fs.boundary["sodium-carrier"]
-        if records.SOLVENTS[model._solvent]["saponified"]
+        if records.SOLVENTS[model.case.solvent]["saponified"]
         else 0.0
     )
     kg_h = pyunits.kg / pyunits.hr
@@ -358,7 +366,7 @@ def add_extraction(model):
         ),
     }
     li = (
-        model._feeds[0]["lithium-cation"]
+        model.case.feeds[0]["lithium-cation"]
         * fs.design.li_extraction
         * LI_MOLAR_MASS_G_MOL
         / 1000
@@ -456,10 +464,9 @@ EXCLUDED = {  # agreed no-tax finance scenario
     "UKy property taxes and insurance": "1% of total plant cost per year, removed from fixed operating cost",
     "income tax, royalties and production credits": "QGESS taxes and credits not enabled",
 }
-LI2CO3_PER_LI = 0.07389 / (
-    2 * 0.00694
-)  # kg Li2CO3 per kg Li: flowsheet.costs_and_balances lce_factor masses
-LI2CO3_SALE_USD_KG = 20.9  # upper retained base revenue (flowsheet.costs_and_balances); enters only the 0.5% sales cost
+LI2CO3_SALE_USD_KG = CARBONATE_USD_KG[
+    "optimistic"
+]  # upper retained base revenue (flowsheet.costs_and_balances); enters only the 0.5% sales cost
 
 
 def _initialize_plant_om(plant):
@@ -506,7 +513,7 @@ def add_plant_costing(model, capacity_m3_h, *, levelized=None):
         CEPCI_year="2023", has_fixed_OM=True, has_variable_OM=True
     )
     plant = fs.plant_costing
-    model._plant_capacity_m3_h = q
+    plant.raw_water_m3_h = Param(initialize=q)
     year_h = value(pyunits.convert(1 * pyunits.year, pyunits.hr))
     a1 = fs.costing
     kg_h = pyunits.kg / pyunits.hr
@@ -514,7 +521,7 @@ def add_plant_costing(model, capacity_m3_h, *, levelized=None):
         hours = a.annual_operating_hours
         flows = contacts(
             fs.washed_feed_l_per_raw_l,
-            model._decisions["organic_to_aqueous_ratio"],
+            model.case.decisions["organic_to_aqueous_ratio"],
             len(fs.stages),
             "full_process",
         )
@@ -670,7 +677,7 @@ def plant_report(model):
         + value(plant.total_fixed_OM_cost)
         + value(plant.total_variable_OM_cost[0]) * cf
     )
-    q = model._plant_capacity_m3_h
+    q = value(plant.raw_water_m3_h)
     a1_usd_y = sum(a1.aggregate_flow_costs[f].value for f in a1.used_flows) * q * year_h
     checks = {
         "resources_minus_a1_lines_musd_y": sum(

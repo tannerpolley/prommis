@@ -187,8 +187,8 @@ def build(candidate, n, total_n, topo_fraction, feed_record):
         pressure_pa=problem.P,
     )
     model = stage.build_stages(chemistry, aqueous, organic, n)
-    model._candidate, model._initial = candidate, initial
-    model._physical_feed = feed_record
+    model.case.des_candidate, model.case.des_initial = candidate, initial
+    model.case.physical_feed = feed_record
 
     def solve_stage(k, aq, org, guess):
         try:
@@ -205,12 +205,14 @@ def build(candidate, n, total_n, topo_fraction, feed_record):
             amounts,
         )
 
-    model._initialization = cascade.sweep_stages(n, aqueous, organic, solve_stage)
+    model.case.des_initialization = cascade.sweep_stages(
+        n, aqueous, organic, solve_stage
+    )
     stage.initialize(
         model,
         [
             {s: sum(p[s] for p in amounts) for s in d.IDS}
-            for amounts in model._initialization["start"]["guesses"]
+            for amounts in model.case.des_initialization["start"]["guesses"]
         ],
     )
     model.fs.des = Block()
@@ -244,8 +246,8 @@ def release(model):
 
 def charge_bound(model, result):
     """DES-0 F4 with the declared charge-neutral Engine map; actual flows decide F4."""
-    c = np.array(model._chemistry.conservation)
-    z = np.array(model._chemistry.charges)
+    c = np.array(model.case.chemistry.conservation)
+    z = np.array(model.case.chemistry.charges)
     pivots = []
     for j in range(len(z)):
         if np.linalg.matrix_rank(c[:, [*pivots, j]]) > len(pivots):
@@ -260,7 +262,7 @@ def charge_bound(model, result):
     def roundoff(k, terms):
         return k * u / (1 - k * u) * math.fsum(map(abs, terms))
 
-    f = model._physical_feed["physical_feed"]
+    f = model.case.physical_feed["physical_feed"]
     inlet = {s: value(model.fs.boundary[s]) for s in d.IDS}
     # Preparation adds neutral NH3; two additions form model Cl, three form physical Cl.
     fp = {
@@ -269,8 +271,8 @@ def charge_bound(model, result):
     }
     qfeed = abs(math.fsum(z[i] * inlet[s] for i, s in enumerate(d.IDS)))
     omitted_terms = []
-    if "physical_component_charge" in model._physical_feed:
-        charges = model._physical_feed["physical_component_charge"]
+    if "physical_component_charge" in model.case.physical_feed:
+        charges = model.case.physical_feed["physical_component_charge"]
         omitted_terms = [
             charges[s] * n
             for s, n in f.items()
@@ -395,7 +397,7 @@ def injected_ion_check(model, limit):
     before = value(actual)
     actual.set_value(before + 1e-10)
     try:
-        physical = model._physical_feed["physical_feed"]
+        physical = model.case.physical_feed["physical_feed"]
         out = model.fs.stage[k].outlet
         cl = physical["Cl"] + (
             value(out["chloride-anion"]) - value(model.fs.boundary["chloride-anion"])
@@ -426,8 +428,8 @@ def metrics(model, result):
     """Physical quantities per raw litre; source priors and prohibited-phase losses stay explicit."""
     from scipy.optimize import brentq
 
-    feed_record = model._physical_feed
-    aqueous, organic = model._feeds
+    feed_record = model.case.physical_feed
+    aqueous, organic = model.case.feeds
     total_n = value(model.fs.des.total_N)
     ph = brentq(
         lambda ph: preparation(ph, feed_record)["total_N_mol"] - total_n,
@@ -438,12 +440,12 @@ def metrics(model, result):
     prepared = preparation(ph, feed_record)["amounts"]
     initial_aq_volume = (
         sum(prepared.values())
-        / d.phase_state(d.model(T, model._candidate), T, prepared).molar_density
+        / d.phase_state(d.model(T, model.case.des_candidate), T, prepared).molar_density
         * 1000
     )
     initial_org_volume = (
         sum(organic.values())
-        / d.phase_state(d.model(T, model._candidate), T, organic).molar_density
+        / d.phase_state(d.model(T, model.case.des_candidate), T, organic).molar_density
         * 1000
     )
     out = result["outlet_mol_per_raw_l"]
@@ -475,10 +477,10 @@ def metrics(model, result):
         "organic_circulation_F_mol": organic["des"] / 3,
         "organic_circulation_TOPO_mol": organic["topo"],
         "formal_protons_regeneration_mol": (
-            net_li + net_na if model._candidate == "X" else 0.0
+            net_li + net_na if model.case.des_candidate == "X" else 0.0
         ),
         "formal_chloride_cotransfer_mol": (
-            net_li + net_na if model._candidate == "S" else 0.0
+            net_li + net_na if model.case.des_candidate == "S" else 0.0
         ),
         "modelled_losses_mol": {
             "DES_to_aqueous": 0.0,

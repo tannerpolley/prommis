@@ -8,7 +8,7 @@ from pyomo.environ import Block, Constraint, Expression, Var
 
 
 def attach(model, arm, *, release=False, target=None):
-    fs, design = model.fs, model._design
+    fs, design = model.fs, model.case.design
     fs.paper1 = Block()
     b = fs.paper1
     d2 = arm.startswith("D2")
@@ -26,19 +26,20 @@ def attach(model, arm, *, release=False, target=None):
             (0.0, 0.0) if "acid" in arm else (0.5, 1.0),
         )
     )
-    model._decisions = {}
+    model.case.decisions = {}
     for name, limits in zip(names, bounds):
         b.add_component(name, Var(initialize=design[name], bounds=limits))
         variable = getattr(b, name)
         variable.fix(design[name])
         if release and limits[0] != limits[1]:
             variable.unfix()
-        model._decisions[name] = variable
-    ratio, concentration, preparation = (model._decisions[n] for n in names)
+        model.case.decisions[name] = variable
+    ratio, concentration, preparation = (model.case.decisions[n] for n in names)
     inlet = fs.boundary
     inlet["diluent"].unfix()
     b.diluent = Constraint(
-        expr=inlet["diluent"] == ratio * model._feeds[1]["diluent"] / design[names[0]]
+        expr=inlet["diluent"]
+        == ratio * model.case.feeds[1]["diluent"] / design[names[0]]
     )
     if d2:
         for species, expression in (
@@ -81,7 +82,7 @@ def attach(model, arm, *, release=False, target=None):
     b.extraction = Expression(
         expr=1
         - fs.stage[len(fs.stages)].outlet["lithium-cation"]
-        / model._feeds[0]["lithium-cation"]
+        / model.case.feeds[0]["lithium-cation"]
     )
     if target is not None:
         b.target = Constraint(expr=b.extraction >= target)

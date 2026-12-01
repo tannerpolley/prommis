@@ -36,24 +36,24 @@ def decisions(model, solvent):
     b = fs.design
     record = records.SOLVENTS[solvent]
     values = dict(
-        model._design,
-        saponification_ratio=model._design.get("saponification_ratio", 0.0),
+        model.case.design,
+        saponification_ratio=model.case.design.get("saponification_ratio", 0.0),
     )
     names = ("organic_to_aqueous_ratio", "extractant_mol_l", "saponification_ratio")
-    model._decisions = {}
+    model.case.decisions = {}
     for name, bounds in records.bounds(
-        solvent, getattr(model, "_end", None), getattr(model, "_rule", False)
+        solvent, model.case.fit, model.case.rule
     ).items():
         variable = Var(bounds=bounds, initialize=values[name])
         b.add_component(name, variable)
         variable.fix(values[name])
-        model._decisions[name] = variable
-    ratio, c, sap = (model._decisions[n] for n in names)
+        model.case.decisions[name] = variable
+    ratio, c, sap = (model.case.decisions[n] for n in names)
     inlet = fs.boundary
-    initial_ratio = model._design["organic_to_aqueous_ratio"]
+    initial_ratio = model.case.design["organic_to_aqueous_ratio"]
     inlet["diluent"].unfix()
     b.diluent = Constraint(
-        expr=inlet["diluent"] == ratio * model._feeds[1]["diluent"] / initial_ratio
+        expr=inlet["diluent"] == ratio * model.case.feeds[1]["diluent"] / initial_ratio
     )
     free = record["free_extractant"]
     inlet[free].unfix()
@@ -75,7 +75,7 @@ def decisions(model, solvent):
         - fs.stage[len(fs.stages)].outlet["lithium-cation"]
         / fs.boundary["lithium-cation"]
     )
-    model._solvent = solvent
+    model.case.solvent = solvent
     costing.add_extraction(
         model
     )  # full_process.connect_units replaces it with the full-process accounts
@@ -146,13 +146,13 @@ def add_rule(model, objective):
         )
     else:
         raise ValueError(f"unknown objective {kind}")
-    model._objective = dict(objective)
+    model.case.objective = dict(objective)
 
 
 def carbonate_price(model, objective):
     if objective and objective["kind"] == "priced_margin":
         return objective["carbonate_price_usd_t_lce"] / 1000
-    return costing.CARBONATE_USD_KG[model._case]
+    return costing.CARBONATE_USD_KG[model.case.name]
 
 
 def evaporated_water(fs):
@@ -177,7 +177,7 @@ def rule_values(model, objective=None):
     fs = model.fs
     q = value(fs.costing.li_kg_h) * costing.LI2CO3_PER_LI
     cost, loss = value(fs.costing.operating_cost), value(fs.costing.active_loss_kg_h)
-    price = carbonate_price(model, objective or getattr(model, "_objective", None))
+    price = carbonate_price(model, objective or model.case.objective)
     return {
         "carbonate_kg_m3": q,
         "cost_outside_active_usd_m3": cost,
@@ -205,16 +205,12 @@ def add_optimization(
     """The extraction target remains on extraction, including in the full-process scope. `objective` selects a
     #342 rule objective (`add_rule`); without it the scope cost per kg Li is minimized. Decisions named in `hold`
     stay at their current values (the held optimum of #342 check 8)."""
-    record, b, fs = records.SOLVENTS[model._solvent], model.fs.design, model.fs
+    record, b, fs = records.SOLVENTS[model.case.solvent], model.fs.design, model.fs
     design = record["design"]
-    for name, variable in model._decisions.items():
+    for name, variable in model.case.decisions.items():
         if variable.lb != variable.ub and name not in hold:
             variable.unfix()
-    if (
-        getattr(model, "_full_process", {})
-        .get("assumptions", {})
-        .get("optimize_mother_liquor_return")
-    ):
+    if (model.case.process_assumptions or {}).get("optimize_mother_liquor_return"):
         fs.mother_liquor_return.fraction.unfix()
     target = (
         design["li_target"] if minimum_li_extraction is None else minimum_li_extraction
@@ -222,7 +218,8 @@ def add_optimization(
     if target is not None:
         b.li_target = Constraint(expr=b.li_extraction >= target)
     ratio, c = (
-        model._decisions[n] for n in ("organic_to_aqueous_ratio", "extractant_mol_l")
+        model.case.decisions[n]
+        for n in ("organic_to_aqueous_ratio", "extractant_mol_l")
     )
     b.loading = Constraint(
         fs.stages,
@@ -233,19 +230,19 @@ def add_optimization(
         limit = design["sodium_limit"] if sodium_limit is None else sodium_limit
         b.sodium = Constraint(
             expr=fs.stage[1].outlet["sodium-carrier"]
-            <= limit * model._feeds[0]["sodium-cation"]
+            <= limit * model.case.feeds[0]["sodium-cation"]
         )
     elif sodium_limit is not None:
         li, na = (fs.stage[1].outlet[s] for s in ("lithium-carrier", "sodium-carrier"))
         if scope == "full_process":
             li, na = (fs.strip.metals[s] for s in ("Li", "Na"))
         b.sodium = Constraint(expr=na <= sodium_limit * (li + na))
-    feed = model._physical_feed
+    feed = model.case.physical_feed
     volume = fs.washed_feed_l_per_raw_l if scope == "full_process" else 1.0
     deficits = {
         s: feed["model_feed"][records.SPECIES_LABELS[s]]
         - feed["physical_feed"].get(records.SPECIES_LABELS[s], 0.0)
-        for s in model._chemistry.supports[0]
+        for s in model.case.chemistry.supports[0]
     }
     b.physical_raffinate = Constraint(
         tuple(s for s, n in deficits.items() if n > 0),
@@ -260,9 +257,9 @@ def add_optimization(
 
 def synchronize(model):
     """Report the solved boundaries and decision values, never the initialization design."""
-    model._design.update({k: value(v) for k, v in model._decisions.items()})
-    model._feeds = tuple(
-        {s: value(model.fs.boundary[s]) for s in feed} for feed in model._feeds
+    model.case.design.update({k: value(v) for k, v in model.case.decisions.items()})
+    model.case.feeds = tuple(
+        {s: value(model.fs.boundary[s]) for s in feed} for feed in model.case.feeds
     )
 
 
@@ -292,7 +289,7 @@ def nominal_to_raw_litre(result, v):
 
 def report(model, scope, softening=None, *, stages=None):
     synchronize(model)
-    solvent = model._solvent
+    solvent = model.case.solvent
     record = records.SOLVENTS[solvent]
     result = (
         records.stage_adapter(record["stage_adapter"]).report(model)
@@ -302,7 +299,7 @@ def report(model, scope, softening=None, *, stages=None):
     if (
         scope == "full_process" and "outlet_mol_per_raw_l" in result
     ):  # an adapter reporting the nominal washed litre
-        nominal_to_raw_litre(result, model._washed["feed_l"])
+        nominal_to_raw_litre(result, model.case.washed["feed_l"])
     result["solvent"] = solvent
     if scope == "full_process":
         result = full_process.report(model, result, softening)
@@ -311,7 +308,7 @@ def report(model, scope, softening=None, *, stages=None):
             result["costs"] = fresh.extraction_costs(
                 model,
                 result["li_extraction_fraction"],
-                model._feeds[1]["sodium-carrier"],
+                model.case.feeds[1]["sodium-carrier"],
             )
         owner = result["costs"]
         hours = (
@@ -340,7 +337,7 @@ def report(model, scope, softening=None, *, stages=None):
             )
         ]
     ratio, c = (
-        model._design[n] for n in ("organic_to_aqueous_ratio", "extractant_mol_l")
+        model.case.design[n] for n in ("organic_to_aqueous_ratio", "extractant_mol_l")
     )
     result["outlet_li_loading_fractions"] = [
         value(model.fs.stage[k].outlet["lithium-carrier"]) / (ratio * c)
@@ -361,7 +358,7 @@ def report(model, scope, softening=None, *, stages=None):
             )
         ),
         "value": (
-            na / model._feeds[0]["sodium-cation"]
+            na / model.case.feeds[0]["sodium-cation"]
             if not record["saponified"]
             else (
                 result["full_process"]["strip_na_fraction"]
@@ -388,9 +385,7 @@ def report(model, scope, softening=None, *, stages=None):
         result["full_process"]["raw_li_recovery"] if scope == "full_process" else None
     )
     if hasattr(model.fs.costing, "active_loss_kg_h"):
-        result["rule"] = rule_values(model) | {
-            "objective": getattr(model, "_objective", None)
-        }
+        result["rule"] = rule_values(model) | {"objective": model.case.objective}
     result["labels"] = [
         s
         for s in result["labels"]

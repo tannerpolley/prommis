@@ -1,5 +1,7 @@
 """#201 records and feed quantities only; no equilibrium or process model is built."""
 
+from collections.abc import Callable
+from dataclasses import dataclass
 import json
 import math
 
@@ -17,6 +19,45 @@ SCREENING = "data/reference/tea/hbta_topo_screening_cost_assumptions.csv"
 LOSS = "data/reference/tea/solvent_entrainment.csv"
 
 
+@dataclass
+class Case:
+    """Model inputs, decision variables, and attained state for one extraction case."""
+
+    solvent: str | None = None
+    name: str | None = None
+    fit: str | None = None
+    rule: bool = False
+    physical_feed: dict | None = None
+    washed: dict | None = None
+    design: dict | None = None
+    design_range: dict | None = None
+    feeds: tuple[dict, dict] | None = None
+    chemistry: object = None
+    chemistries: tuple = ()
+    chemistry_by_support: dict | None = None
+    incoming: Callable | None = None
+    maximum_stages: int = 5
+    aqueous_packet: str | None = None
+    packet_id: str | None = None
+    conserved_names: tuple = ()
+    omitted_moieties: tuple = ()
+    des_candidate: str | None = None
+    des_initial: dict | None = None
+    des_initialization: dict | None = None
+    returns_aqueous: bool = False
+    raiguel_recipe: bool = False
+    process_assumptions: dict | None = None
+    unit_selection: dict | None = None
+    initial_accounts: dict | None = None
+    decisions: dict | None = None
+    objective: dict | None = None
+    plant_inputs: dict | None = None
+    installed_concentrator: tuple | None = None
+    start_at_bound: bool = False
+    solution: dict | None = None
+    solved_values: dict | None = None
+
+
 def stage_adapter(name):
     from prommis.lithium_extraction.extraction import (
         d2ehdtpa_buphen_stage as d2_stage,
@@ -32,6 +73,7 @@ def stage_adapter(name):
 # scrub/strip/cleanup data, dissolution loss, price rows and labels. `candidate.jobs` and `candidate.build` read these
 # instead of solvent names. Values are those the owners already use; locator strings name the owner of each value.
 HBTA_TOPO_PROCESS = {
+    "process_adapter": "hbta",
     "pretreatment": "whole-water softening",  # flowsheet.washed_feed; extraction-only removes divalents at no cost
     "downstream": f"{PACKAGE}.full_process",
     "scrub_strip": "case assumptions scrub_hcl_mol_l, scrub_li_loss, scrub_na_efficiency, acid_recovery; "
@@ -46,6 +88,7 @@ HBTA_TOPO_PROCESS = {
     "data/reference/tea/pretreatment_cost_assumptions.csv: soda ash, sludge (flowsheet.costs_and_balances)",
 }
 D2_PROCESS = {
+    "process_adapter": "d2",
     "stage_adapter": "d2_stage",
     # The #341 campaign keeps the fixed five-stage design; the #342 rule releases `bounds` at every rule stage count.
     "design": {

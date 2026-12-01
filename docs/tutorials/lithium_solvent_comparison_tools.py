@@ -307,7 +307,7 @@ def initialize(m, brine):
         feed_acidity=brine["hydrogen-cation"],
         start=None,
     )
-    species = m._chemistry.species
+    species = m.case.chemistry.species
     stage.initialize(
         m,
         [
@@ -460,7 +460,7 @@ def largest_outlet_difference(m, solved):
     difference = max(
         abs(m.fs.stage[k].outlet[s].value - study[k - 1][s])
         for k in m.fs.stages
-        for s in m._chemistry.species
+        for s in m.case.chemistry.species
     )
     assert difference <= AMOUNT_LIMIT, difference
     return difference
@@ -520,28 +520,30 @@ def _quantities(arm, entry):
     model, result = entry["model"], entry["result"]
     if arm.startswith("DES"):
         return des_stage.metrics(model, result)
-    ratio, concentration, preparation = (value(v) for v in model._decisions.values())
+    ratio, concentration, preparation = (
+        value(v) for v in model.case.decisions.values()
+    )
     d2 = arm.startswith("D2")
     li_complex, na_complex = (
         ("lib2a", "naa") if d2 else ("lithium-carrier", "sodium-carrier")
     )
-    out, first, inlet = outlet(result), outlet(result["stages"][0]), model._feeds[1]
+    out, first, inlet = outlet(result), outlet(result["stages"][0]), model.case.feeds[1]
     loaded_li, loaded_na = out[li_complex], out[na_complex]
     naoh = (
-        preparation * model._design["site_basis_li_mol_l"]
+        preparation * model.case.design["site_basis_li_mol_l"]
         if d2
         else ratio * concentration * preparation
     )
     return dict(
         extraction_fraction=1
-        - out["lithium-cation"] / model._feeds[0]["lithium-cation"],
+        - out["lithium-cation"] / model.case.feeds[0]["lithium-cation"],
         stage1_li_na_selectivity=(first[li_complex] / first["lithium-cation"])
         / (first[na_complex] / first["sodium-cation"]),
         loaded_organic_na_fraction=loaded_na / (loaded_li + loaded_na),
         net_na_to_organic_mol=loaded_na - inlet[na_complex],
         extractant_circulation_mol_m3=1000
         * (
-            preparation * model._design["site_basis_li_mol_l"]
+            preparation * model.case.design["site_basis_li_mol_l"]
             if d2
             else ratio * concentration
         ),
@@ -693,7 +695,7 @@ def _retained_columns(arm, entry):
     row["recovery_class"] = SATURATED if saturated else "resolved below unity"
     row["recovery_pct"] = 100.0 if saturated else 100 * row["recovery_raw"]
     row["recovery_display"] = SATURATED if saturated else row["recovery_raw"]
-    row.update({k: value(v) for k, v in model._decisions.items()})
+    row.update({k: value(v) for k, v in model.case.decisions.items()})
     transfers = {
         ("net_Na_transfer_mol" if des else "net_na_to_organic_mol"): "net_na_mol_m3"
     }

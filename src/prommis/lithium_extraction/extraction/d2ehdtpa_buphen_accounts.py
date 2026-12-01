@@ -5,7 +5,12 @@ import json
 
 from prommis.lithium_extraction.thermodynamics import d2ehdtpa_buphen_reactions as rc
 from prommis.lithium_extraction.extraction.cascade import sweep_stages
+from prommis.lithium_extraction.process import costing
 from prommis.lithium_extraction.process.flowsheet import _row
+from prommis.lithium_extraction.process.divalent_softening import (
+    HCL_KG_MOL,
+    NAOH_KG_MOL,
+)
 from prommis.lithium_extraction.paths import REPO_ROOT
 
 ANALYSIS = REPO_ROOT / "analyses/prototypes/d2ehdtpa_buphen_ms2_prototype"
@@ -414,8 +419,8 @@ def accounts(
             ).items()
         }
     costs = {
-        "naoh": naoh * 0.039997 * 1000 * prices["naoh"],
-        "hcl31": acid * 0.036461 / 0.31 * 1000 * prices["hcl"],
+        "naoh": naoh * NAOH_KG_MOL * 1000 * prices["naoh"],
+        "hcl31": acid * HCL_KG_MOL / 0.31 * 1000 * prices["hcl"],
         "octanol_dissolution": lost["octanol_dissolution"] * octanol_price,
         "octanol_entrainment": lost["octanol_entrainment"] * octanol_price,
     }
@@ -434,7 +439,7 @@ def accounts(
         - sum(rc.ION[e][2] * n for e, n in strip.items()),
         "NaOH_mol_L_feed": naoh,
         "li_recovered_kg_m3": li_kg,
-        "lce_recovered_kg_m3": strip["Li"] * 0.07389 / 2 * 1000,
+        "lce_recovered_kg_m3": strip["Li"] * costing.CARBONATE_KG_MOL / 2 * 1000,
         "entrained_organic_l_per_raw_l": entrained,
         "strip_na_fraction": strip["Na"] / (strip["Li"] + strip["Na"]),
         "strip_closure_mol": strip_closure,
@@ -492,7 +497,7 @@ def accounts(
     for label, value in (
         ("low", 15.65 * value_scale),
         ("high", 18.69 * value_scale),
-        ("screening_25", feed_li * 0.07389 / 2 * 1000 * 25),
+        ("screening_25", feed_li * costing.CARBONATE_KG_MOL / 2 * 1000 * 25),
     ):
         result.update(
             {

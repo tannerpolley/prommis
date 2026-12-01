@@ -153,7 +153,7 @@ def build_flowsheet(
     aqueous = {s: aqueous[s] for s in aqueous_support}
     organic = {"diluent": ratio * reference.dodecane_mol_l_organic, **organic}
     return stage.fixed_extraction_stages(
-        declared, aqueous, organic, stages, feed, scenario
+        declared, aqueous, organic, stages, feed, scenario, solvent
     )
 
 
@@ -162,7 +162,7 @@ def reference_profiles(model):
     with (REPO_ROOT / R2_DIRECTORY / "stage_rows.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     ratio, c, r = (
-        model._design[k]
+        model.case.design[k]
         for k in (
             "organic_to_aqueous_ratio",
             "extractant_mol_l",
@@ -182,7 +182,7 @@ def reference_profiles(model):
         )
     profiles = []
     for row in rows:
-        aqueous, organic = model._feeds
+        aqueous, organic = model.case.feeds
         amounts = dict(aqueous, **organic)
         for s, name in (
             ("lithium-cation", "li"),
@@ -206,11 +206,11 @@ def reference_profiles(model):
 def report(model, result=None):
     """Complete sodium, physical-stream and extraction-plus-saponification accounting."""
     result = stage.report(model) if result is None else result
-    aqueous, organic = model._feeds
+    aqueous, organic = model.case.feeds
     final = result["outlet_mol_per_raw_l"]
     extraction, net_na, r7, loadings = stage.outlet_extraction(model, result)
-    c, r = (model._design[k] for k in ("extractant_mol_l", "saponification_ratio"))
-    labels = model._physical_feed["labels"] + [
+    c, r = (model.case.design[k] for k in ("extractant_mol_l", "saponification_ratio"))
+    labels = model.case.physical_feed["labels"] + [
         f"selected HBTA and TOPO = {c:.17g} mol/L organic each: physical calibration coverage unverified; "
         "existing #163 design interval [0.015, 0.030] mol/L organic, not physical calibration coverage",
         f"selected saponification = {r:.17g}: existing #163 design interval [0.70, 0.95], not physical calibration coverage",
@@ -222,8 +222,8 @@ def report(model, result=None):
     ]
     return {
         **result,
-        "fixed_design": model._design,
-        "feed": model._physical_feed,
+        "fixed_design": model.case.design,
+        "feed": model.case.physical_feed,
         "R7": r7,
         "aqueous_inlet_mol_per_raw_l": aqueous,
         "organic_inlet_mol_per_raw_l": organic,

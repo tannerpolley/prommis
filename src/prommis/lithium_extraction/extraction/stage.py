@@ -224,31 +224,35 @@ def extraction_feed(brine, solvent, scope, aqueous_support, unsupported):
     return feed
 
 
-def fixed_extraction_stages(chemistry, aqueous, organic, stages, feed, design):
+def fixed_extraction_stages(chemistry, aqueous, organic, stages, feed, design, solvent):
     model = build_stages(chemistry, aqueous, organic, stages)
-    model._physical_feed, model._design = feed, dict(design)
+    model.case.physical_feed, model.case.design, model.case.solvent = (
+        feed,
+        dict(design),
+        solvent,
+    )
     return model
 
 
 def outlet_extraction(model, result):
     """Calculate net extraction and loading and check the physical raffinate."""
-    aqueous, organic = model._feeds
+    aqueous, organic = model.case.feeds
     final = result["outlet_mol_per_raw_l"]
     lithium = (final["lithium-carrier"] - organic["lithium-carrier"]) / aqueous[
         "lithium-cation"
     ]
     sodium = final["sodium-carrier"] - organic["sodium-carrier"]
-    raffinate = dict(model._physical_feed["model_feed"])
+    raffinate = dict(model.case.physical_feed["model_feed"])
     raffinate.update(
-        {records.SPECIES_LABELS[s]: final[s] for s in model._chemistry.supports[0]}
+        {records.SPECIES_LABELS[s]: final[s] for s in model.case.chemistry.supports[0]}
     )
     r7 = references.check_r7(
-        model._physical_feed,
+        model.case.physical_feed,
         raffinate,
         balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
         strict_certificate=result["strict_certificate"],
     )
-    design = model._design
+    design = model.case.design
     inventory = design["organic_to_aqueous_ratio"] * design["extractant_mol_l"]
     loadings = [
         row["outlet_mol_per_raw_l"]["lithium-carrier"] / inventory
@@ -318,6 +322,7 @@ def build_stages(
     if any(not np.isfinite(n) or n < 0 for n in inlet.values()):
         raise ValueError("owner feed must be finite and nonnegative")
     model = ConcreteModel()
+    model.case = records.Case()
     model.fs = FlowsheetBlock(dynamic=False)
     fs = model.fs
     names = ("aqueous", "organic")
@@ -381,9 +386,9 @@ def build_stages(
             library=str(chemistry.library),
             function=function + "_first_order" if first_order else function,
         )
-    model._chemistry = chemistry
-    model._chemistries = chemistries
-    model._feeds = (dict(aqueous_feed), dict(organic_feed))
+    model.case.chemistry = chemistry
+    model.case.chemistries = chemistries
+    model.case.feeds = (dict(aqueous_feed), dict(organic_feed))
 
     if raffinate_diluent_loss:
         scale = (
@@ -417,7 +422,7 @@ def build_stages(
             return flows[other, s] - fs.raffinate_entrained_organic[s]
         return flows[other, s] if other in fs.stages else feeds[s]
 
-    model._incoming = incoming
+    model.case.incoming = incoming
     # Engine arguments are the entering flows themselves: a metal-free boundary feed is a fixed constant,
     # never a zero-bounded copy held by an equality, so the square model stays regular (version 1.0 fix).
     for k in fs.stages:
@@ -453,7 +458,7 @@ def initialize(model, profiles):
     if len(profiles) != len(model.fs.stages):
         raise ValueError("one retained profile is required per stage")
     for k, amounts in zip(model.fs.stages, profiles, strict=True):
-        if set(amounts) != set(model._chemistry.species):
+        if set(amounts) != set(model.case.chemistry.species):
             raise ValueError(
                 "retained profile must contain the complete declared species"
             )
@@ -463,7 +468,7 @@ def initialize(model, profiles):
             model.fs.stage[k].outlet[s].set_value(n)
     unit = model.fs.extraction.mscontactor
     for (_, k, r), extent in unit.heterogeneous_reaction_extent.items():
-        extent.set_value(value(model.fs.stage[k].outlet[r] - model._incoming(k, r)))
+        extent.set_value(value(model.fs.stage[k].outlet[r] - model.case.incoming(k, r)))
     for name in ("aqueous", "organic"):
         generation = getattr(unit, name + "_heterogeneous_reactions_generation")
         for index, constraint in getattr(
@@ -661,15 +666,15 @@ def solve(
         "mu_init": 1e-6,
         "max_cpu_time": float(wall_seconds),
     }
-    if getattr(model, "_start_at_bound", False):
+    if model.case.start_at_bound:
         # IPOPT shifts a point at a bound before solving. The fixed replay
         # starts at an attained state, so keep this shift at primal precision.
         options["bound_push"] = options["bound_frac"] = options["constr_viol_tol"]
     if len(model.fs.stages) == 1:
         options["expect_infeasible_problem"] = "yes"
     if (
-        getattr(model, "_start_at_bound", False)
-        and hasattr(model, "_full_process")
+        model.case.start_at_bound
+        and model.case.initial_accounts is not None
         and hasattr(model.fs, "plant_sizing")
         and not (hasattr(model, "rule") and model.rule.active)
     ):
@@ -687,7 +692,7 @@ def solve(
     for name in ("dual", "ipopt_zL_out", "ipopt_zU_out"):
         if not hasattr(model, name):
             setattr(model, name, Suffix(direction=Suffix.IMPORT))
-    model._solved_values = None
+    model.case.solved_values = None
     if debit is not None:
         started = time.monotonic()
         start = [(v, v.value) for v in model.component_data_objects(Var)]
@@ -769,8 +774,8 @@ def solve(
         for k, v in KKT_LIMITS.items()
     ):
         raise RuntimeError(f"KKT limits failed: {diagnostics}")
-    model._solved_values = solved_values(model)
-    model._solve = {
+    model.case.solved_values = solved_values(model)
+    model.case.solution = {
         "termination": str(result.solver.termination_condition),
         "kkt": diagnostics,
         "attempt": attempt,
@@ -778,7 +783,7 @@ def solve(
         "options": options,
         "attempts": attempts,
     }
-    return model._solve
+    return model.case.solution
 
 
 def configure_asl():
@@ -816,7 +821,7 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
 
     def retain_primal(primals, amounts, *, source):
         variables, constraints = nlp.get_pyomo_variables(), nlp.get_pyomo_constraints()
-        model._solve.update(
+        model.case.solution.update(
             last_state={
                 v.name: float(x)
                 for v, x in zip(variables, primals, strict=True)
@@ -837,7 +842,7 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
             get_constraint_transform_applied_scaling_factor,
         )
 
-        model._solve["largest_constraint_violations"] = {
+        model.case.solution["largest_constraint_violations"] = {
             constraints[i].name: float(violations[i]) for i in worst
         }
         residuals = []
@@ -856,7 +861,7 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
                     units=str(units.get_units(c.body)),
                 )
             )
-        model._solve["constraint_residuals"] = residuals
+        model.case.solution["constraint_residuals"] = residuals
 
     class CountedNLP(PyomoNLP):
         evaluations = 0
@@ -921,7 +926,7 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
         problem = UnscaledCyIpoptNLP(nlp, halt_on_evaluation_error=False)
         x, info = CyIpoptSolver(problem, options | {"output_file": str(log)}).solve()
     except (RuntimeError, PyNumeroEvaluationError) as error:
-        model._solve = {
+        model.case.solution = {
             "termination": "unresolved",
             "attempt": name,
             "full_nlp_evaluations": nlp.evaluations,
@@ -931,8 +936,8 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
             "evaluation_errors": nlp.evaluation_errors,
             "last_evaluation_error": nlp.last_evaluation_error,
         }
-        if hasattr(model, "_plant_inputs"):
-            model._solve.update(progress())
+        if model.case.plant_inputs is not None:
+            model.case.solution.update(progress())
             point = nlp.last_constraints or (nlp.get_primals(), None)
             retain_primal(*point, source="last completed constraint evaluation")
         raise
@@ -947,7 +952,7 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
     for constraint, dual in zip(constraints, info["mult_g"], strict=True):
         model.dual[constraint] = -float(dual)
     attempt = _attempt(name, Exception(info["status_msg"].decode()), directory)
-    model._solve = {
+    model.case.solution = {
         "termination": "optimal" if info["status"] == 0 else "unresolved",
         "attempt": name,
         "solve_and_kkt_s": time.monotonic() - started,
@@ -961,9 +966,11 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
         "washed_feed_l_per_raw_l": value(model.fs.washed_feed_l_per_raw_l),
     }
     diagnostics = None
-    if info["status"] == 0 or (info["status"] == 1 and hasattr(model, "_plant_inputs")):
+    if info["status"] == 0 or (
+        info["status"] == 1 and model.case.plant_inputs is not None
+    ):
         diagnostics = _kkt(model, log)
-        model._solve["kkt"] = diagnostics
+        model.case.solution["kkt"] = diagnostics
     passes = diagnostics is not None and all(
         np.isfinite(diagnostics[k]) and diagnostics[k] <= v
         for k, v in KKT_LIMITS.items()
@@ -971,8 +978,8 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
     # The existing plant KKT limits and independent certificates determine
     # whether an IPOPT acceptable point has adequate numerical closure.
     if not passes:
-        if hasattr(model, "_plant_inputs"):
-            model._solve.update(progress())
+        if model.case.plant_inputs is not None:
+            model.case.solution.update(progress())
             # IPOPT can return a zero-filled constraint vector on a CPU stop.
             # Re-evaluate its returned primal for diagnosis outside the solver budget.
             nlp.set_primals(x)
@@ -980,27 +987,29 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
                 amount = PyomoNLP.evaluate_constraints(nlp)
             except PyNumeroEvaluationError as error:
                 amount = None
-                model._solve["returned_constraint_evaluation"] = str(error)
+                model.case.solution["returned_constraint_evaluation"] = str(error)
             retain_primal(x, amount, source="IPOPT returned primal")
         if info["status"] != 0:
             raise RuntimeError(
                 f"IPOPT unresolved: {attempt}; {nlp.evaluations} NLP evaluations"
             )
         raise RuntimeError(f"KKT limits failed: {diagnostics}")
-    model._solve["termination"] = "optimal"
+    model.case.solution["termination"] = "optimal"
     nlp.set_primals(x)
     try:
-        model._solve.update(outlet_jacobian(model, nlp, options["constr_viol_tol"]))
+        model.case.solution.update(
+            outlet_jacobian(model, nlp, options["constr_viol_tol"])
+        )
     except PyNumeroEvaluationError:
-        model._solve.update(
+        model.case.solution.update(
             termination="unresolved",
             evaluation_errors=nlp.evaluation_errors,
             last_evaluation_error=nlp.last_evaluation_error,
         )
         raise
-    model._solve["full_nlp_evaluations"] = nlp.evaluations
-    model._solved_values = solved_values(model)
-    return model._solve
+    model.case.solution["full_nlp_evaluations"] = nlp.evaluations
+    model.case.solved_values = solved_values(model)
+    return model.case.solution
 
 
 def outlet_jacobian(model, nlp, constraint_tolerance):
@@ -1010,11 +1019,11 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
     equality = nlp.constraints_lb() == nlp.constraints_ub()
     variables = nlp.get_pyomo_variables()
     included = np.ones(len(variables), dtype=bool)
-    if hasattr(model, "_plant_inputs") and hasattr(model, "rule"):
+    if model.case.plant_inputs is not None and hasattr(model, "rule"):
         # Evaluate state sensitivity conditional on the attained operating settings.
-        controls = {id(v) for v in model._decisions.values()}
+        controls = {id(v) for v in model.case.decisions.values()}
         controls.add(id(model.fs.mother_liquor_return.fraction))
-        inputs = model._plant_inputs
+        inputs = model.case.plant_inputs
         if not (inputs["mvr_configuration"] or inputs.get("three_effect")) and hasattr(
             model.fs, "concentration"
         ):
@@ -1046,7 +1055,7 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
                         propagation[f"{k}/{name}"] = (
                             gain * constraint_tolerance * factor
                         )
-            if hasattr(model, "_plant_inputs"):
+            if model.case.plant_inputs is not None:
                 # At fixed settings J dx = dr. For each cost line propagate its own
                 # absolute residual bound using the transposed equality system.
                 from pyomo.core.expr.calculus.derivatives import differentiate
@@ -1066,8 +1075,8 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
                     }
                 )
                 product = (
-                    model._plant_inputs["dry_kg_h"]
-                    * model._plant_inputs["operating_hours"]
+                    model.case.plant_inputs["dry_kg_h"]
+                    * model.case.plant_inputs["operating_hours"]
                     / 1000
                 )
 
@@ -1092,7 +1101,7 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
                     name: bound(expr)
                     for name, expr in (terms | {"product_t_y": product}).items()
                 }
-                if hasattr(model, "_full_process"):
+                if model.case.initial_accounts is not None:
                     from prommis.lithium_extraction.process import waters as brines
 
                     fs = model.fs
@@ -1104,7 +1113,7 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
                         - fs.concentration.net_water_kg
                     )
                     strip_water_gap_bound = bound(gap)
-                inputs = model._plant_inputs
+                inputs = model.case.plant_inputs
                 if "required_equipment" in inputs:
                     mvr = inputs["mvr_configuration"]
                     n_dryer = inputs["dryer_configuration"][0]
@@ -1146,7 +1155,7 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
                 "plant_line_jacobian_bounds": cost_bounds,
                 "plant_duty_jacobian_bounds": duty_bounds,
             }
-            if hasattr(model, "_plant_inputs")
+            if model.case.plant_inputs is not None
             else {}
         ),
         **(
@@ -1162,16 +1171,18 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
 
 def report(model, *, certify=True):
     """Recompute conservation and owner strict certificates from the solved connected streams."""
-    if not hasattr(model, "_solve"):
+    if model.case.solution is None:
         raise ValueError("report requires a solved model")
-    chemistry, rows, residuals = model._chemistry, [], {}
-    model._feeds = tuple(
-        {s: value(model.fs.boundary[s]) for s in feed} for feed in model._feeds
+    chemistry, rows, residuals = model.case.chemistry, [], {}
+    model.case.feeds = tuple(
+        {s: value(model.fs.boundary[s]) for s in feed} for feed in model.case.feeds
     )
     for k in model.fs.stages:
-        chemistry = model._chemistries[k - 1]
-        inlet = {s: float(value(model._incoming(k, s))) for s in chemistry.species}
-        inlet.update({s: value(model._incoming(k, s)) for s, _ in chemistry.parameters})
+        chemistry = model.case.chemistries[k - 1]
+        inlet = {s: float(value(model.case.incoming(k, s))) for s in chemistry.species}
+        inlet.update(
+            {s: value(model.case.incoming(k, s)) for s, _ in chemistry.parameters}
+        )
         outlet = {
             s: float(value(model.fs.stage[k].outlet[s])) for s in chemistry.species
         }
@@ -1233,7 +1244,7 @@ def report(model, *, certify=True):
         for s in chemistry.species
     }
     inlet = {
-        s: sum(feed.get(s, 0.0) for feed in model._feeds) for s in chemistry.species
+        s: sum(feed.get(s, 0.0) for feed in model.case.feeds) for s in chemistry.species
     }
     entrained = (
         {s: value(n) for s, n in model.fs.raffinate_entrained_organic.items()}
@@ -1252,7 +1263,7 @@ def report(model, *, certify=True):
     return {
         "stages": rows,
         "outlet_mol_per_raw_l": final,
-        "solve": model._solve,
+        "solve": model.case.solution,
         "balance_residuals_mol_per_raw_l": residuals,
         "strict_certificate": all(
             r["certificate"]["status"] == "evaluated"

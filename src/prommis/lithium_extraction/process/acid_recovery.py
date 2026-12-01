@@ -238,7 +238,7 @@ def organic(fs, model, assumptions, v, free, strip_ratio, strip_li_fraction):
             or not 0 <= sodium <= 1
         ):
             raise ValueError("Invalid HBTA/TOPO acid wash specification")
-        wash_water = v * model._decisions["organic_to_aqueous_ratio"] / oa
+        wash_water = v * model.case.decisions["organic_to_aqueous_ratio"] / oa
         acid = concentration * wash_water
         li_target = removal * remaining_li
         t.wash_li_mol = Var(
@@ -306,9 +306,9 @@ def organic(fs, model, assumptions, v, free, strip_ratio, strip_li_fraction):
             loss.split_fraction[0, "loss", j].fix(assumptions["organic_loss"])
     else:  # #342: shared entrainment on raffinate, scrub and strip liquors (O/A 10 each) per circulated organic litre
         ratio = (
-            model._decisions["organic_to_aqueous_ratio"]
-            if hasattr(model, "_decisions")
-            else model._design["organic_to_aqueous_ratio"]
+            model.case.decisions["organic_to_aqueous_ratio"]
+            if model.case.decisions is not None
+            else model.case.design["organic_to_aqueous_ratio"]
         )
         loss.entrainment = Constraint(
             fs.organic_total_properties.component_list,
@@ -349,7 +349,7 @@ def organic(fs, model, assumptions, v, free, strip_ratio, strip_li_fraction):
     totals = t.properties_in[0].flow_mol_comp
     prepared = {s: totals[j] for s, j in labels.items()}
     if retain_li:
-        if free != "hbta" or not hasattr(model, "_decisions"):
+        if free != "hbta" or model.case.decisions is None:
             raise ValueError(
                 "Lithium-bearing organic return requires the connected HBTA/TOPO decisions"
             )

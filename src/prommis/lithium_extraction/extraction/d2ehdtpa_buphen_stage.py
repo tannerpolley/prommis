@@ -260,12 +260,16 @@ def build_flowsheet(
     model.fs.aqueous_volume = Expression(
         expr=model.fs.boundary["water"] / aqueous["water"] if aqueous_return else 1.0
     )
-    model._packet_id = packet_id
-    model._aqueous_return = aqueous_return
-    model._design_range = design_range
-    model._raiguel_recipe = raiguel_recipe
-    model._physical_feed, model._design, model._solvent = feed, dict(scenario), solvent
-    model._conserved_names, model._omitted_moieties = conserved, omitted
+    model.case.packet_id = packet_id
+    model.case.returns_aqueous = aqueous_return
+    model.case.design_range = design_range
+    model.case.raiguel_recipe = raiguel_recipe
+    model.case.physical_feed, model.case.design, model.case.solvent = (
+        feed,
+        dict(scenario),
+        solvent,
+    )
+    model.case.conserved_names, model.case.omitted_moieties = conserved, omitted
     return model
 
 
@@ -281,18 +285,18 @@ def strip_accounts(accounts, solvent):
 
 def reference_profiles(model):
     """Complete phase amounts from the exact accepted fixed-design cascade, without refitting."""
-    _, retained = reference_record(model._solvent)
+    _, retained = reference_record(model.case.solvent)
     case = retained["case"]
     if len(model.fs.stages) != case["N"] or any(
-        model._design[k] != case[k] for k in ("B", "S", "O_A", "Sr_decade")
+        model.case.design[k] != case[k] for k in ("B", "S", "O_A", "Sr_decade")
     ):
         raise ValueError("retained profiles apply only to the original fixed design")
-    if model._design["ln_K_Li_Mg_Ca"] != retained["ln_K_Li_Mg_Ca"]:
+    if model.case.design["ln_K_Li_Mg_Ca"] != retained["ln_K_Li_Mg_Ca"]:
         raise ValueError("retained profiles require their original source coordinates")
     return [
         {
             s: sum(p.get(s, 0) for p in row["amounts_mol"])
-            for s in model._chemistry.species
+            for s in model.case.chemistry.species
         }
         for row in retained["extraction"]["stages"]
     ]
@@ -302,23 +306,29 @@ def decisions(model, *, organic_recycle=False):
     """Release the record's #188 design range (#342): BuPhen B (M), site ratio S (sites per feed Li) and O/A set the
     organic inlet and the Engine's ligand totals; organic site concentration S*basis/(O/A) stays in its range.
     Starts fixed at the built design; `release` frees them."""
-    fs, record, d = model.fs, records.SOLVENTS[model._solvent]["design"], model._design
-    record = record | (model._design_range or {})
+    fs, record, d = (
+        model.fs,
+        records.SOLVENTS[model.case.solvent]["design"],
+        model.case.design,
+    )
+    record = record | (model.case.design_range or {})
     fs.design = Block()
-    b, model._decisions = fs.design, {}
+    b, model.case.decisions = fs.design, {}
     for name, bounds in record["bounds"].items():
-        if name == "B" and model._raiguel_recipe:
+        if name == "B" and model.case.raiguel_recipe:
             bounds = (owner.RAIGUEL_BUPHEN_MOL_L,) * 2
         variable = Var(bounds=bounds, initialize=d[name])
         b.add_component(name, variable)
         variable.fix(d[name])
-        model._decisions[name] = variable
-    B, S, ratio = (model._decisions[k] for k in ("B", "S", "O_A"))
+        model.case.decisions[name] = variable
+    B, S, ratio = (model.case.decisions[k] for k in ("B", "S", "O_A"))
     b.organic_volume = Expression(expr=ratio * fs.aqueous_volume)
     organic_volume = b.organic_volume
     li = rc.ION["Li"][0]
-    sites = S * (fs.boundary[li] if model._aqueous_return else d["site_basis_li_mol_l"])
-    diluent = model._feeds[1]["diluent"] / d["O_A"]
+    sites = S * (
+        fs.boundary[li] if model.case.returns_aqueous else d["site_basis_li_mol_l"]
+    )
+    diluent = model.case.feeds[1]["diluent"] / d["O_A"]
     links = {
         "buphen": B * organic_volume,
         "naa": sites,
@@ -346,7 +356,7 @@ def decisions(model, *, organic_recycle=False):
     )
     fixed_sites = (
         owner.RAIGUEL_SITES_MOL_L
-        if model._raiguel_recipe
+        if model.case.raiguel_recipe
         else record.get("fixed_sites_mol_l")
     )
     if fixed_sites is not None:
@@ -366,16 +376,16 @@ def release(model, objective, *, minimum_li_extraction=None):
     from prommis.lithium_extraction.process import optimization
 
     target = (
-        records.SOLVENTS[model._solvent]["design"]["li_target"]
+        records.SOLVENTS[model.case.solvent]["design"]["li_target"]
         if minimum_li_extraction is None
         else minimum_li_extraction
     )
-    for variable in model._decisions.values():
+    for variable in model.case.decisions.values():
         if variable.lb != variable.ub:
             variable.unfix()
     if hasattr(model.fs.design, "site_concentration"):
         model.fs.design.site_concentration.activate()
-    if getattr(model, "_d2_full_process", {}).get("optimize_mother_liquor_return"):
+    if (model.case.process_assumptions or {}).get("optimize_mother_liquor_return"):
         model.fs.mother_liquor_return.fraction.unfix()
     if hasattr(model.fs.design, "li_target"):
         model.fs.design.del_component("li_target")
@@ -386,10 +396,10 @@ def release(model, objective, *, minimum_li_extraction=None):
 
 def synchronize(model):
     """The solved decisions and boundaries replace the build design, so reports price the solved design."""
-    if hasattr(model, "_decisions"):
-        model._design.update({k: value(v) for k, v in model._decisions.items()})
-    model._feeds = tuple(
-        {s: value(model.fs.boundary[s]) for s in feed} for feed in model._feeds
+    if model.case.decisions is not None:
+        model.case.design.update({k: value(v) for k, v in model.case.decisions.items()})
+    model.case.feeds = tuple(
+        {s: value(model.fs.boundary[s]) for s in feed} for feed in model.case.feeds
     )
 
 
@@ -420,7 +430,7 @@ def report(model, result=None, *, case="base", reference_accounting=False):
     """Source moiety, physical raffinate and strip/loss evidence at the solved design."""
     synchronize(model)
     result = stage.report(model) if result is None else result
-    species = model._chemistry.species
+    species = model.case.chemistry.species
     residuals = dict(result["balance_residuals_mol_per_raw_l"])
     for row in result["stages"]:
         inlet, outlet = row["inlet_mol_per_raw_l"], row["outlet_mol_per_raw_l"]
@@ -440,15 +450,15 @@ def report(model, result=None, *, case="base", reference_accounting=False):
             * (
                 final[s]
                 + (entrained.get(s, 0.0) if stage_count > 1 else 0.0)
-                - sum(p.get(s, 0) for p in model._feeds)
+                - sum(p.get(s, 0) for p in model.case.feeds)
             )
             for s in species
         )
     volume = value(model.fs.aqueous_volume)
-    ratio = model._design["O_A"] * volume
-    li_feed = model._feeds[0][rc.ION["Li"][0]]
+    ratio = model.case.design["O_A"] * volume
+    li_feed = model.case.feeds[0][rc.ION["Li"][0]]
     raffinate = {
-        records.SPECIES_LABELS[s]: final[s] for s in model._chemistry.supports[0]
+        records.SPECIES_LABELS[s]: final[s] for s in model.case.chemistry.supports[0]
     }
     feed = mother_liquor_return.mixed_feed(model, stages_per_nominal_litre=False)
     r7 = references.check_r7(
@@ -468,7 +478,7 @@ def report(model, result=None, *, case="base", reference_accounting=False):
                 "free_B_mol_L": row["outlet_mol_per_raw_l"]["buphen"] / ratio,
                 "amounts_mol": [
                     {s: row["outlet_mol_per_raw_l"][s] for s in support}
-                    for support in model._chemistry.supports
+                    for support in model.case.chemistry.supports
                 ],
             }
             for row in result["stages"]
@@ -479,25 +489,27 @@ def report(model, result=None, *, case="base", reference_accounting=False):
     assumptions = (
         None
         if reference_accounting
-        else (getattr(model, "_d2_full_process", None) or case_assumptions(case, True))
+        else (model.case.process_assumptions or case_assumptions(case, True))
     )
-    if assumptions is not None and "strip_aqueous_to_organic" in model._design:
+    if assumptions is not None and "strip_aqueous_to_organic" in model.case.design:
         assumptions = dict(
             assumptions,
-            strip_aqueous_to_organic=model._design["strip_aqueous_to_organic"],
+            strip_aqueous_to_organic=model.case.design["strip_aqueous_to_organic"],
         )
     recycle = hasattr(model.fs, "organic_recycle")
     strip_volume = (
         ratio - volume * assumptions["entrainment_l_per_l"] if recycle else None
     )
     sites_li_basis = (
-        li_feed if model._aqueous_return else model._design["site_basis_li_mol_l"]
+        li_feed
+        if model.case.returns_aqueous
+        else model.case.design["site_basis_li_mol_l"]
     )
     accounts = owner.accounts(
         extraction,
-        model._design["S"],
+        model.case.design["S"],
         ratio,
-        model._design["B"],
+        model.case.design["B"],
         case,
         0.0,
         case_assumptions=assumptions,
@@ -514,19 +526,19 @@ def report(model, result=None, *, case="base", reference_accounting=False):
         completeness="partial: " + accounts["missing_accounts"],
     )
     sodium = sodium_report(
-        *model._feeds,
+        *model.case.feeds,
         final,
         entrained.get("naa", 0.0) if recycle else None,
         stage_count,
     )
-    organic = model._feeds[1]
+    organic = model.case.feeds[1]
     sites_mol_l = (
         math.fsum(rc.MOIETIES["A"].get(s, 0.0) * n for s, n in organic.items()) / ratio
-        if model._aqueous_return or model._raiguel_recipe
-        else model._design["S"] * sites_li_basis / ratio
+        if model.case.returns_aqueous or model.case.raiguel_recipe
+        else model.case.design["S"] * sites_li_basis / ratio
     )
     recipe = {}
-    if model._raiguel_recipe:
+    if model.case.raiguel_recipe:
         recipe = {
             "organic_volume_l_per_raw_l": ratio,
             "mixed_feed_l_per_raw_l": volume,
@@ -543,18 +555,18 @@ def report(model, result=None, *, case="base", reference_accounting=False):
         "balance_residuals_mol_per_raw_l": residuals,
         "R7": r7,
         "feed": feed,
-        "fixed_design": model._design,
-        "solvent": model._solvent,
-        "conserved_quantity_names": model._conserved_names,
-        "omitted_moieties": model._omitted_moieties,
-        "aqueous_inlet_mol_per_raw_l": model._feeds[0],
-        "organic_inlet_mol_per_raw_l": model._feeds[1],
+        "fixed_design": model.case.design,
+        "solvent": model.case.solvent,
+        "conserved_quantity_names": model.case.conserved_names,
+        "omitted_moieties": model.case.omitted_moieties,
+        "aqueous_inlet_mol_per_raw_l": model.case.feeds[0],
+        "organic_inlet_mol_per_raw_l": model.case.feeds[1],
         "li_extraction_fraction": extraction["li_extraction_fraction"],
         "accounts": accounts,
         "sites_mol_l_organic": sites_mol_l,
         **({"raiguel_recipe": recipe} if recipe else {}),
         **sodium,
-        "labels": model._physical_feed["labels"]
+        "labels": model.case.physical_feed["labels"]
         + [label for label in owner.LABELS.values() if isinstance(label, str)]
         + [
             "fixed-design numerical verification, not physical MS-2 validation; no optimizer or full process"

@@ -484,7 +484,7 @@ def build(
             **kwargs,
         )
         if scope == "extraction_only":
-            model._physical_feed = feed
+            model.case.physical_feed = feed
     else:
         source = json.loads((STUDY / record["starting_record"]).read_text())
         design = dict(source["fixed_design"])
@@ -500,7 +500,7 @@ def build(
             model = adapter.build_flowsheet(
                 nominal, stages=job["stages"], scenario=design
             )
-            model._washed, model._physical_feed = washed, feed
+            model.case.washed, model.case.physical_feed = washed, feed
         else:
             model = adapter.build_flowsheet(feed, stages=job["stages"], scenario=design)
         profiles = []
@@ -511,12 +511,12 @@ def build(
             )
             if not fixed:
                 original = source["stages"][0]["inlet_mol_per_raw_l"]
-                for s in model._chemistry.supports[0]:
+                for s in model.case.chemistry.supports[0]:
                     if original.get(s, 0):
-                        profile[s] *= model._feeds[0].get(s, 0) / original[s]
+                        profile[s] *= model.case.feeds[0].get(s, 0) / original[s]
             profiles.append(profile)
         stage.initialize(model, profiles)
-    model._case, model._end, model._rule = (
+    model.case.name, model.case.fit, model.case.rule = (
         job["case"],
         job["end"],
         job.get("rule", False),
@@ -720,13 +720,15 @@ def build_d2(
         aqueous_return=a is not None and "mother_liquor_return" in a,
         first_order=job.get("d2_first_order", False),
     )
-    model._case = job["case"]
+    model.case.name = job["case"]
     if anchor is not design:
-        model._design["site_basis_li_mol_l"] = design["site_basis_li_mol_l"]
+        model.case.design["site_basis_li_mol_l"] = design["site_basis_li_mol_l"]
     if start is not None:
         profiles = start
     elif pinned_reference is not None:
-        profiles = [model._feeds[0] | model._feeds[1] for _ in range(job["stages"])]
+        profiles = [
+            model.case.feeds[0] | model.case.feeds[1] for _ in range(job["stages"])
+        ]
     else:  # the retained cascade, scaled to this feed and design and taken at this stage count
         profiles = []
         reference_sites = d2.owner.BASIS["site_basis_li_mol_L"] * old["case"]["S"]
@@ -735,13 +737,13 @@ def build_d2(
         for oldrow in interpolated(old["extraction"]["stages"], job["stages"]):
             profile = {
                 s: sum(p.get(s, 0.0) for p in oldrow["amounts_mol"])
-                for s in model._chemistry.species
+                for s in model.case.chemistry.species
             }
-            for s in model._chemistry.supports[0]:
+            for s in model.case.chemistry.supports[0]:
                 name = d2.records.SPECIES_LABELS[s]
                 if reference_feed.get(name, 0.0):
-                    profile[s] *= model._feeds[0][s] / reference_feed[name]
-            for s in model._chemistry.supports[1]:
+                    profile[s] *= model.case.feeds[0][s] / reference_feed[name]
+            for s in model.case.chemistry.supports[1]:
                 if s not in ("diluent", "buphen"):
                     profile[s] *= total_sites / reference_sites
             profile["diluent"] *= ratio
@@ -851,7 +853,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
             fixed_replay=fixed_replay,
         )
         starting = optimization.rule_values(model) | {
-            "design": {k: value(v) for k, v in model._decisions.items()}
+            "design": {k: value(v) for k, v in model.case.decisions.items()}
         }
         if job["phase"] == "selected":
             stopping_point = "optimization"
@@ -872,7 +874,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
             | {
                 "starting_design_rule": starting,
                 "rule": optimization.rule_values(model)
-                | {"objective": getattr(model, "_objective", None)},
+                | {"objective": model.case.objective},
             }
         )
     except Exception as error:
@@ -1127,7 +1129,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
         if (reason := unavailable(job["site"])) is not None:
             result.update(status="unavailable", reason=reason)
         elif (
-            record["stage_adapter"] == "d2_stage"
+            record["process_adapter"] == "d2"
         ):  # the adapter's own cell: start, connect and release in one process
             from prommis.lithium_extraction.process import optimization as opt
 
@@ -1192,7 +1194,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                         directory / "extraction",
                         started=started,
                         wall_seconds=wall_seconds,
-                        connect_units=lambda m: hasattr(m, "_decisions")
+                        connect_units=lambda m: m.case.decisions is not None
                         or opt.decisions(m, job["solvent"]),
                     )
                 else:
@@ -1205,16 +1207,16 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                     else:
                         result.update(
                             opt.nominal_to_raw_litre(
-                                stage.report(model), model._washed["feed_l"]
+                                stage.report(model), model.case.washed["feed_l"]
                             ),
-                            fixed_design=dict(model._design),
+                            fixed_design=dict(model.case.design),
                         )
                     extracted = full_process.extraction(model)
                     enumeration = full_process.enumerate_units(
-                        model._washed,
+                        model.case.washed,
                         extracted["loaded_organic"],
                         reference["full_process"]["assumptions"],
-                        organic_to_aqueous_ratio=model._design[
+                        organic_to_aqueous_ratio=model.case.design[
                             "organic_to_aqueous_ratio"
                         ],
                     )
@@ -1238,10 +1240,10 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                 candidate = job.get("unit")
                 if job["scope"] == "full_process" and candidate is None:
                     enumeration = full_process.enumerate_units(
-                        model._washed,
+                        model.case.washed,
                         full_process.extraction(model)["loaded_organic"],
                         reference["full_process"]["assumptions"],
-                        organic_to_aqueous_ratio=model._design[
+                        organic_to_aqueous_ratio=model.case.design[
                             "organic_to_aqueous_ratio"
                         ],
                     )
@@ -1260,15 +1262,16 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                 selections = []
 
                 def connect(m):
-                    m._case, m._end, m._rule = (
+                    m.case.name, m.case.fit, m.case.rule = (
                         job["case"],
                         job["end"],
                         job.get("rule", False),
                     )
-                    if not hasattr(m, "_decisions"):
+                    if m.case.decisions is None:
                         opt.decisions(m, job["solvent"])
-                    if job["scope"] == "full_process" and not hasattr(
-                        m, "_full_process"
+                    if (
+                        job["scope"] == "full_process"
+                        and m.case.initial_accounts is None
                     ):
                         full_process.connect_units(
                             m,
@@ -1315,10 +1318,10 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                     if not provisional:
                         break
                     enumeration = full_process.enumerate_units(
-                        model._washed,
+                        model.case.washed,
                         full_process.extraction(model)["loaded_organic"],
                         reference["full_process"]["assumptions"],
-                        organic_to_aqueous_ratio=model._design[
+                        organic_to_aqueous_ratio=model.case.design[
                             "organic_to_aqueous_ratio"
                         ],
                     )
@@ -1330,7 +1333,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                     selections.append(selected)
                     consistent = selected["scrub_regime"] == candidate["scrub_regime"]
                     candidate = selected
-                    model._full_process["candidate"] = candidate
+                    model.case.unit_selection = candidate
                     full_process.select_units(model, candidate)
                     if consistent:
                         break
@@ -1382,7 +1385,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                 for k in model.fs.stages
             ]
             result["last_decision_values"] = {
-                k: value(v) for k, v in model._decisions.items()
+                k: value(v) for k, v in model.case.decisions.items()
             }
             result["last_li_extraction_fraction"] = value(model.fs.design.li_extraction)
             if hasattr(model.fs, "carbonation"):

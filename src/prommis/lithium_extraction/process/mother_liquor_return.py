@@ -92,7 +92,7 @@ def mix(model, fraction, initial, *, stages_per_nominal_litre=True, return_scrub
     else:
         pretreated = condition(loop.returned)
     loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
-    feed = model._feeds[0]
+    feed = model.case.feeds[0]
     if stages_per_nominal_litre:
         fresh_v = value(fs.washed_feed_l_per_raw_l)
         fs.del_component("washed_feed_l_per_raw_l")
@@ -233,7 +233,7 @@ def report(fs, *, stoichiometric_scrub=False):
 def mixed_feed(model, *, stages_per_nominal_litre=True):
     """Reconstruct the raw-litre physical and model inventories from both inlet streams."""
     fs = model.fs
-    fresh = model._physical_feed
+    fresh = model.case.physical_feed
     if not hasattr(fs, "mother_liquor_return"):
         return fresh
     loop = report(fs)
@@ -246,7 +246,8 @@ def mixed_feed(model, *, stages_per_nominal_litre=True):
     elemental["water"] = fresh["physical_feed"].get("water", 0.0) + conditioned["H2O"]
     physical = fresh["physical_feed"] | elemental
     projected = {
-        records.SPECIES_LABELS[s]: v * value(fs.boundary[s]) for s in model._feeds[0]
+        records.SPECIES_LABELS[s]: v * value(fs.boundary[s])
+        for s in model.case.feeds[0]
     }
     adjustments = {
         e: projected.get(e, 0.0) - physical.get(e, 0.0)

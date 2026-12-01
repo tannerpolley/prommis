@@ -1,46 +1,11 @@
 """Display the retained five-water whole-process comparison in the tutorial."""
 
-import csv
-import json
-import tarfile
-
 import pandas as pd
 
 from prommis.lithium_extraction.paths import REPO_ROOT
+from prommis.lithium_extraction.process.levelized_designs import FITS, selected_plants
 
-RESULTS = (
-    REPO_ROOT
-    / "analyses/prototypes/modular_process/results/levelized_cost/second_draft/five_water"
-)
-FITS = {
-    "all_data": "D2EHDTPA/BuPhen (all-data fit)",
-    "low": "HBTA/TOPO (single-stage fit)",
-    "high": "HBTA/TOPO (cascade fit)",
-}
 WATERS = {"MS2": "MS-2", "MarsHill": "Mars Hill", "BR2": "BR-2"}
-
-
-def selected_plants():
-    """Read the selection table and the corresponding archived plant records."""
-    with (RESULTS / "base_cost_table.csv").open(encoding="utf-8", newline="") as stream:
-        selections = list(csv.DictReader(stream))
-    checks = json.loads((RESULTS / "result_checks.json").read_text(encoding="utf-8"))
-    folders = {p["record"]: p["result_folder"] for p in checks["selected_plants"]}
-    members = {
-        f"{folders[row['record']]}/records/{row['record']}.json": row
-        for row in selections
-    }
-    with tarfile.open(RESULTS / "attempt_records.tar.gz") as archive:
-        # Read wanted members in archive order to decompress the campaign only once.
-        plants = {
-            member.name: json.load(archive.extractfile(member))
-            for member in archive
-            if member.name in members
-        }
-    return {
-        (row["water"], row["fit"]): (row, plants[member])
-        for member, row in members.items()
-    }
 
 
 def reported_cost(usd_t):
