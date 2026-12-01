@@ -10,7 +10,8 @@ to lithium carbonate and its levelized cost, read from the retained whole-proces
 The models are in `prommis.lithium_extraction`, with the source data, fitted parameters and retained results they read
 under its `data/` folder. The notebook checks its stage results and annual-cost reconciliations against those retained
 results, which come from the [Lithium_Extraction](https://github.com/tannerpolley/Lithium_Extraction) project,
-and stops with an error if one is outside its limit. That project owns the models and data; this copy is written by its
+and stops with an error if one is outside its limit. The exported five-water campaign archive keeps the selected
+records’ stream quantities and annual cost and production accounts. That project owns the models and data; this copy is written by its
 `scripts/export_prommis.py`.
 
 ## Environment (64-bit Windows or Linux)

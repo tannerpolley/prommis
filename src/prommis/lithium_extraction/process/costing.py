@@ -610,6 +610,14 @@ def add_plant_costing(model, capacity_m3_h, *, levelized=None):
             == 0.0275 * plant.total_TPC / pyunits.year
         )
     calculate_variable_from_constraint(plant.total_BEC, plant.total_BEC_eq)
+    if levelized is not None and levelized.get("capital_factor", 1.0) != 1.0:
+        # Preserve the catalog equation and scale the total installed capital only.
+        from pyomo.core.expr.visitor import replace_expressions
+
+        rhs = replace_expressions(plant.total_TPC_eq.body, {id(plant.total_TPC): 0.0})
+        plant.total_TPC_eq.set_value(
+            plant.total_TPC == -levelized["capital_factor"] * rhs
+        )
     calculate_variable_from_constraint(plant.total_TPC, plant.total_TPC_eq)
     _initialize_plant_om(plant)
     if levelized is not None:

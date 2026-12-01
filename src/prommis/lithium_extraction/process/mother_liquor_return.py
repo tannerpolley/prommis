@@ -1,8 +1,8 @@
-"""External Ge mother-liquor return with stoichiometric chloride conditioning."""
+"""External carbonation mother-liquor return with stoichiometric chloride conditioning."""
 
 import math
 
-from pyomo.environ import Block, Constraint, Expression, Var, value
+from pyomo.environ import Block, Constraint, Expression, Expr_if, Var, value
 
 from prommis.lithium_extraction.process import (
     waters as brines,
@@ -14,8 +14,28 @@ from prommis.lithium_extraction.process import (
 REACTION = "CO3^2- + 2 HCl → CO2 + H2O + 2 Cl^-"
 
 
-def condition(stream):
-    """Per raw litre. Ge represents the dissolved carbon as carbonate equivalents."""
+def condition(stream, acid_liquor=None, *, acid=None, caustic=None):
+    """Per raw litre. Dissolved carbon is reported as carbonate equivalents."""
+    if acid_liquor is not None:
+        deficit = 2 * stream["C"] - acid_liquor["H"]
+        if acid is None:
+            acid = max(0.0, deficit)
+            caustic = acid - deficit
+        carrier = (1 - flowsheet.hcl_stock_fraction()) / brines.WATER_MOLAR_MASS_KG
+        stock_kg = acid * flowsheet.MASS_KG_PER_MOL["HCl31"]
+        return {
+            "Li": stream["Li"] + acid_liquor["Li"],
+            "Na": stream["Na"] + acid_liquor["Na"] + caustic,
+            "Cl": stream["Cl"] + acid + acid_liquor["Cl"],
+            "H2O": stream["H2O"]
+            + acid_liquor["H2O"]
+            + stream["C"]
+            + caustic
+            + carrier * stock_kg,
+            "CO2": stream["C"],
+            "HCl31_kg": stock_kg,
+            "NaOH_mol": caustic,
+        }
     acid = 2 * stream["C"]
     stock_kg = acid * flowsheet.HCL_MOLAR_MASS_KG / flowsheet.hcl_stock_fraction()
     water = (
@@ -33,8 +53,8 @@ def condition(stream):
     }
 
 
-def mix(model, fraction, initial, *, stages_per_nominal_litre=True):
-    """Compose the mixed nominal feed before attaching the Ge residual splitter."""
+def mix(model, fraction, initial, *, stages_per_nominal_litre=True, return_scrub=False):
+    """Compose the mixed nominal feed before attaching the carbonation splitter."""
     if not 0 <= fraction <= 1:
         raise ValueError("Mother-liquor return fraction must lie in [0, 1]")
     fs = model.fs
@@ -50,7 +70,27 @@ def mix(model, fraction, initial, *, stages_per_nominal_litre=True):
         bounds=(0.0, None),
         initialize={e: fraction * n for e, n in purge.items()},
     )
-    pretreated = condition(loop.returned)
+    if return_scrub:
+        loop.acid_liquor = Var(
+            ("Li", "Na", "Cl", "H", "H2O"), bounds=(0.0, None), initialize=0.0
+        )
+        deficit = 2 * loop.returned["C"] - loop.acid_liquor["H"]
+        loop.acid_mol = Var(bounds=(0.0, None), initialize=value(deficit))
+        loop.caustic_mol = Var(bounds=(0.0, None), initialize=0.0)
+        loop.conditioning_dose = Constraint(
+            expr=loop.acid_mol - loop.caustic_mol == deficit
+        )
+        loop.fresh_acid = Constraint(
+            expr=loop.acid_mol == Expr_if(IF=deficit >= 0.0, THEN=deficit, ELSE=0.0)
+        )
+        pretreated = condition(
+            loop.returned,
+            loop.acid_liquor,
+            acid=loop.acid_mol,
+            caustic=loop.caustic_mol,
+        )
+    else:
+        pretreated = condition(loop.returned)
     loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
     feed = model._feeds[0]
     if stages_per_nominal_litre:
@@ -81,16 +121,37 @@ def mix(model, fraction, initial, *, stages_per_nominal_litre=True):
         fs.boundary[s].set_value(value(amount) / value(volume))
 
 
-def split(fs):
+def split(fs, scrub_return=None, scrub_hcl_mol_l=None):
     loop = fs.mother_liquor_return
     purge = fs.carbonation.splitter.purge_state[0].flow_mol_comp
     loop.split = Constraint(
         downstream.LIQUOR,
         rule=lambda _, e: loop.returned[e] == loop.fraction * purge[e],
     )
+    if scrub_return is not None:
+        scrub = fs.scrub
+        full_scrub = {e: scrub.waste[e] for e in ("Li", "Na")} | {
+            "Cl": scrub.acid_mol,
+            "H": scrub.acid_mol - sum(scrub.waste.values()),
+            "H2O": scrub.acid_mol / (scrub_hcl_mol_l * brines.WATER_MOLAR_MASS_KG),
+        }
+        wash = getattr(fs, "regeneration_wash", {})
+        loop.returned_scrub = Expression(
+            tuple(full_scrub),
+            initialize={e: scrub_return * n for e, n in full_scrub.items()},
+        )
+        loop.scrub_waste = Expression(
+            tuple(full_scrub),
+            initialize={e: (1 - scrub_return) * n for e, n in full_scrub.items()},
+        )
+        loop.acid_liquor_balance = Constraint(
+            tuple(full_scrub),
+            rule=lambda b, e: b.acid_liquor[e]
+            == b.returned_scrub[e] + (wash[e] if e in wash else 0.0),
+        )
 
 
-def report(fs):
+def report(fs, *, stoichiometric_scrub=False):
     loop = fs.mother_liquor_return
     f = value(loop.fraction)
     purge = {
@@ -99,7 +160,23 @@ def report(fs):
     }
     returned = {e: f * n for e, n in purge.items()}
     bleed = {e: n - returned[e] for e, n in purge.items()}
-    conditioned = condition(returned)
+    extra = {}
+    liquor = None
+    if hasattr(loop, "acid_liquor"):
+        scrub = {e: value(n) for e, n in loop.returned_scrub.items()}
+        if stoichiometric_scrub:
+            # Acid equals demand on this branch, so there is no free proton.
+            scrub["H"] = 0.0
+        wash = (
+            {e: value(fs.regeneration_wash[e]) for e in scrub}
+            if hasattr(fs, "regeneration_wash")
+            else {}
+        )
+        liquor = {e: n + wash.get(e, 0.0) for e, n in scrub.items()}
+        extra.update(
+            scrub_returned_mol_per_raw_l=scrub, wash_returned_mol_per_raw_l=wash
+        )
+    conditioned = condition(returned, liquor)
     residuals = {f"split/{e}": value(loop.returned[e]) - returned[e] for e in purge}
     residuals["returned charge"] = math.fsum(
         (returned["Na"], returned["Li"], -returned["Cl"], -2 * returned["C"])
@@ -119,6 +196,26 @@ def report(fs):
             / brines.WATER_MOLAR_MASS_KG
         )
     )
+    if liquor is not None:
+        residuals.update(
+            {
+                f"acid liquor/{e}": value(loop.acid_liquor[e]) - n
+                for e, n in liquor.items()
+            }
+        )
+        acid = conditioned["HCl31_kg"] / flowsheet.MASS_KG_PER_MOL["HCl31"]
+        caustic = conditioned["NaOH_mol"]
+        residuals["acid liquor charge"] = math.fsum(
+            (liquor["Li"], liquor["Na"], liquor["H"], -liquor["Cl"])
+        )
+        residuals["chloride"] = conditioned["Cl"] - returned["Cl"] - liquor["Cl"] - acid
+        residuals["water"] -= liquor["H2O"] + caustic
+        for e in ("Li", "Na", "Cl", "H2O", "CO2", "NaOH_mol"):
+            residuals[f"conditioning/{e}"] = value(loop.conditioned[e]) - conditioned[e]
+        residuals["conditioning/HCl"] = (
+            value(loop.conditioned["HCl31_kg"]) / flowsheet.MASS_KG_PER_MOL["HCl31"]
+            - acid
+        )
     for s, equation in loop.mixer.items():
         residuals[f"mix/{s}"] = value(equation.body - equation.lower)
     return {
@@ -130,7 +227,7 @@ def report(fs):
         "residuals_mol_per_raw_l": residuals,
         "conditioning_reaction": REACTION,
         "volume_basis": "1 kg water/L nominal return volume",
-    }
+    } | extra
 
 
 def mixed_feed(model, *, stages_per_nominal_litre=True):

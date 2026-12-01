@@ -5,9 +5,6 @@ permittivity and corrected Born Eq. 7. The #188 organic prior, reaction topology
 certificate are unchanged. The packets have no Sr2+, so MS-2 Sr is lumped into Ca on equal moles and charge
 (#188 already sets ln K_Sr = ln K_Ca); a Held 2008 control with the same lumping isolates the packet effect.
 Retained #188 values are read from Lithium commit RETAINED; only OUT, the packet's own folder, is written.
-
-The packet basis sets reaction_coordinates.HELD_BASIS = False, so its Held-only check (Born zero, constant
-permittivity 78.09) applies to the Held control only.
 """
 
 import argparse
@@ -51,14 +48,17 @@ PACKETS = {
         "Mg/Ca-water and Mg/Ca-chloride k_ij at bounds (not identified); no Sr2+ parameters (Sr lumped into Ca)",
     ),
 }
+FIGIEL_PACKET = next(iter(PACKETS))
+MIXTURE_PACKET = "figiel-2025-chloride-mixture-refit/4"
+MIXTURE_PATH = aqa.REPO_ROOT / "data/reference/hbta_topo_aqueous" / MIXTURE_PACKET
+MIXTURE_FINGERPRINT = "d9bfd04a60d2ba644710d672de098a582072f4e30a26d32533bab6a4c5cd9875"
 D2_AQUEOUS = ("water", *(aqa.ION[e][0] for e in ("Li", "Na", "K", "Mg", "Ca", "Cl")))
 LABEL = {
     "held": f"Held 2008 control, Sr lumped into Ca where present; {rc.ERROR_LABEL}"
 }
 CASE = {"B": 1.0, "S": 1.2, "O_A": 1.0, "N": 5, "Sr_decade": 0}
 RETAINED_CASCADE = {"fig7_exchange": "ms2_0908.json", "table1": "ms2_1948.json"}
-HELD, MS2_FEED, COMPLEX = rc.payload, fs.ms2_feed, rc.COMPLEX
-HELD_LABELS = rc.ERROR_LABEL, cs.LABELS, fs.LABELS
+MS2_FEED = fs.ms2_feed
 
 
 def retained(name):
@@ -88,13 +88,32 @@ def fingerprint(root):
     return digest.hexdigest()
 
 
-@lru_cache(maxsize=1)
-def packet_payload():
-    """Packet water, ions, pairs and model families; #188 organic records and zero organic pairs unchanged."""
-    if PACKET_ID != SHARED_AQUEOUS_PACKET and fingerprint(PACKET) != FINGERPRINT:
+def packet_payload(packet_id=None):
+    return _packet_payload(PACKET_ID if packet_id is None else packet_id)
+
+
+@lru_cache(maxsize=None)
+def _packet_payload(packet_id):
+    if packet_id == SHARED_AQUEOUS_PACKET:
+        return assemble_packet(
+            packet_directory(packet_id), None, "lithium-d2ehdtpa-buphen-option-1"
+        )
+    if packet_id == MIXTURE_PACKET:
+        return assemble_packet(
+            MIXTURE_PATH,
+            MIXTURE_FINGERPRINT,
+            "raiguel-d2ehdtpa-buphen-figiel-chloride-mixture-refit-4",
+        )
+    _, expected, _, document_id, _ = PACKETS[packet_id]
+    return assemble_packet(packet_directory(packet_id), expected, document_id)
+
+
+def assemble_packet(path, expected_fingerprint, document_id):
+    """Project the aqueous packet onto D2 species and retain the #188 organic parameters."""
+    if expected_fingerprint is not None and fingerprint(path) != expected_fingerprint:
         raise RuntimeError("Packet copy differs from the Engine lock fingerprint")
-    packet = json.loads((PACKET / "parameters/parameters.json").read_text())
-    held = HELD()
+    packet = json.loads((path / "parameters/parameters.json").read_text())
+    held = rc.payload()
     aqueous = set(D2_AQUEOUS)
     held_aqueous = {"water", *(name for name, _, _ in aqa.ION.values())}
     document = deepcopy(packet)
@@ -137,7 +156,9 @@ def packet_payload():
     ]
     if "cation_mixing" in document:
         document["cation_mixing"] = [
-            r for r in packet["cation_mixing"] if set(r["cations"]) <= aqueous
+            r
+            for r in packet["cation_mixing"]
+            if {r["solvent"], r["anion"], *r["cations"]} <= aqueous
         ]
     document["topology"]["sites"] = [
         s for s in packet["topology"]["sites"] if s["component_id"] in aqueous
@@ -153,7 +174,7 @@ def packet_payload():
         document[key] += [
             r for r in held[key] if r[field] not in present and f'"{r[field]}"' in used
         ]
-    document["document_id"] = DOCUMENT_ID
+    document["document_id"] = document_id
     return document
 
 
@@ -181,23 +202,21 @@ def packet_directory(packet_id):
 
 def select(packet_id):
     """Point the packet basis, its labels and OUT at one named Engine packet."""
-    global PACKET_ID, PACKET_COMMIT, FINGERPRINT, OUT, PACKET, DOCUMENT_ID, LIMITS
+    global PACKET_ID, PACKET_COMMIT, FINGERPRINT, OUT, PACKET, LIMITS
     PACKET_ID = packet_id
     PACKET = packet_directory(packet_id)
     if packet_id == SHARED_AQUEOUS_PACKET:
         PACKET_COMMIT = None  # The shared packet is owned by this repository.
         FINGERPRINT = packet_fingerprint(packet_id)
-        DOCUMENT_ID = "lithium-d2ehdtpa-buphen-option-1"
         LIMITS = "fixed D aqueous subset; Sr lumped into Ca"
         OUT = aqa.RESULTS / "conditional_figiel_packet"
     else:
-        PACKET_COMMIT, FINGERPRINT, _, DOCUMENT_ID, LIMITS = PACKETS[packet_id]
+        PACKET_COMMIT, FINGERPRINT, _, _, LIMITS = PACKETS[packet_id]
         OUT = PACKET.parent
     LABEL["packet"] = f"CONDITIONAL on {PACKET_ID}: {LIMITS}"
-    packet_payload.cache_clear()
 
 
-select(next(iter(PACKETS)))
+select(FIGIEL_PACKET)
 
 
 def lumped_feed(feed=None):
@@ -207,41 +226,17 @@ def lumped_feed(feed=None):
     return feed
 
 
-def use(basis):
-    """Select the packet, Sr-lumped Held control, or original explicit-Sr Held basis."""
-    explicit_sr = basis == "held_explicit_sr"
-    rc.payload = packet_payload if basis == "packet" else HELD
-    rc.HELD_BASIS = basis != "packet"
-    rc.model.cache_clear()
-    rc.ERROR_LABEL = HELD_LABELS[0] if explicit_sr else LABEL[basis]
-    rc.COMPLEX = (
-        COMPLEX if explicit_sr else {e: c for e, c in COMPLEX.items() if e != "Sr"}
-    )
-    fs.ms2_feed = MS2_FEED if explicit_sr else lumped_feed
-    cs.LABELS = (
-        HELD_LABELS[1]
-        if explicit_sr
-        else {
-            **HELD_LABELS[1],
-            "activity_error_label": LABEL[basis],
-            "aqueous_basis": basis,
-        }
-    )
-    fs.LABELS = (
-        HELD_LABELS[2]
-        if explicit_sr
-        else {
-            **HELD_LABELS[2],
-            "activity_error_label": LABEL[basis],
-            "aqueous_basis": basis,
-            "sr_treatment": "MS-2 Sr lumped into Ca",
-        }
-    )
+def packet_label(packet_id):
+    if packet_id == SHARED_AQUEOUS_PACKET:
+        return f"CONDITIONAL on {packet_id}: fixed D aqueous subset; Sr lumped into Ca"
+    if packet_id == MIXTURE_PACKET:
+        return f"CONDITIONAL on {packet_id}: Sr lumped into Ca"
+    return f"CONDITIONAL on {packet_id}: {PACKETS[packet_id][4]}"
 
 
-def log10_activities(names, amounts):
+def log10_activities(names, amounts, *, packet_id=None):
     """Molal infinite-dilution activities with the #188 offsets of rc.model."""
-    mixture, offsets, _ = rc.model(names)
+    mixture, offsets, _ = rc.model(names, packet_id=packet_id)
     total = math.fsum(amounts.values())
     x = [amounts.get(s, 0.0) / total for s in names]
     state = mixture.state(rc.T, P=rc.P, x=x, phase="liquid")
@@ -270,7 +265,7 @@ def f0():
     }
     rows = []
     for basis, lump in (("held", False), ("held", True), ("packet", True)):
-        use(basis)
+        packet_id = PACKET_ID if basis == "packet" else None
         names = (
             "water",
             *(aqa.ION[e][0] for e in aqa.ION if not (lump and e == "Sr")),
@@ -287,6 +282,7 @@ def f0():
                     names,
                     {aqa.ION[e][0]: n for e, n in mol.items()}
                     | {"water": float(row["water_mol"])},
+                    packet_id=packet_id,
                 )
             )
         for target in ("table1", "ms2"):
@@ -314,8 +310,8 @@ def f0():
                         "label": LABEL[basis],
                     }
                 )
-    aqa.write_csv("f0.csv", rows)
-    mixture = rc.model(names)[0]  # packet basis, from the last loop pass
+    aqa.write_csv("f0.csv", rows, out_dir=OUT)
+    mixture = rc.model(names, packet_id=PACKET_ID)[0]
     solvent = [float(s == "water") for s in names]
     binary = []
     for r in csv.DictReader(io.StringIO(retained("pure_salt_f0_molalities.csv"))):
@@ -345,11 +341,14 @@ def f0():
                 "label": LABEL["packet"],
             }
         )
-    aqa.write_csv("f0_binary_gamma.csv", binary)
+    aqa.write_csv("f0_binary_gamma.csv", binary, out_dir=OUT)
 
 
 def fit(calibration, start):
-    use("packet")
+    labels = cs.LABELS | {
+        "activity_error_label": LABEL["packet"],
+        "aqueous_basis": "packet",
+    }
     reused = OUT / f"{calibration}_retained_coordinates.json"
     if start == 0 and not reused.exists():
         q = json.loads(retained(f"{calibration}_start0.json"))["ln_K_Li_Mg_Ca"]
@@ -357,19 +356,24 @@ def fit(calibration, start):
             json.dumps(
                 {
                     "ln_K_Li_Mg_Ca": q,
-                    "residual_decade": cs.residual(np.array(q), calibration).tolist(),
+                    "residual_decade": cs.residual(
+                        np.array(q), calibration, packet_id=PACKET_ID
+                    ).tolist(),
                     "meaning": "retained Held-basis coordinates evaluated on the packet basis",
-                    **cs.LABELS,
+                    **labels,
                 },
                 indent=2,
             )
             + "\n"
         )
-    cs.fit(calibration, start)
+    cs.fit(calibration, start, packet_id=PACKET_ID, out_dir=OUT, labels=labels)
 
 
 def score():
-    use("packet")
+    labels = cs.LABELS | {
+        "activity_error_label": LABEL["packet"],
+        "aqueous_basis": "packet",
+    }
     for calibration in ("fig7_exchange", "table1"):
         q = [
             json.loads((OUT / f"{calibration}_start{i}.json").read_text())[
@@ -379,12 +383,17 @@ def score():
         ]
         if np.max(np.ptp(q, axis=0)) > 1e-6:
             raise RuntimeError(f"{calibration} start spread exceeds 1e-6 ln K")
-    cs.score()
+    cs.score(packet_id=PACKET_ID, out_dir=OUT, labels=labels)
 
 
 def cascade(basis, calibration):
     """Strict MS-2 reference cascade; warm-started from the retained Held profile, resumable after timeout."""
-    use(basis)
+    packet_id = PACKET_ID if basis == "packet" else None
+    labels = fs.LABELS | {
+        "activity_error_label": LABEL[basis],
+        "aqueous_basis": basis,
+        "sr_treatment": "MS-2 Sr lumped into Ca",
+    }
     path, checkpoint = (
         OUT / f"reference_{basis}_{calibration}.json",
         OUT / f"reference_{basis}_{calibration}_progress.json",
@@ -438,6 +447,9 @@ def cascade(basis, calibration):
         start=prior["start"],
         progress=progress,
         resume_sweeps=prior["completed_sweeps"],
+        feed=lumped_feed(),
+        packet_id=packet_id,
+        labels=labels,
     )
     result.pop("start")
     accounts = [
@@ -459,7 +471,7 @@ def cascade(basis, calibration):
                 "warm_start": "retained Held reference-case organic profile, Sr loading moved to Ca",
                 "engine_commit": engine["source_commit"],
                 "engine_sha256": engine["sha256"],
-                **fs.LABELS,
+                **labels,
             },
             indent=2,
         )
@@ -583,7 +595,7 @@ def summary():
             f"Reference records name different Engines: {sorted(generated_by)}"
         )
     ((commit, sha256),) = generated_by
-    aqa.write_csv("reference_case.csv", reference)
+    aqa.write_csv("reference_case.csv", reference, out_dir=OUT)
     calibration = json.loads((OUT / "calibration_summary.json").read_text())
     document = {
         "label": LABEL["packet"],
@@ -633,9 +645,6 @@ def main():
     parser.add_argument("--basis", choices=("packet", "held"), default="packet")
     args = parser.parse_args()
     aqa.installed_engine()
-    cs.RESULTS = aqa.RESULTS = (
-        OUT  # every reused writer goes to OUT; retained #188 results are never written
-    )
     started = time.perf_counter()
     {
         "f0": f0,

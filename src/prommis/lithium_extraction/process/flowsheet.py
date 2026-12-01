@@ -414,16 +414,9 @@ def strip_li_fraction():
 
 
 def costs_and_balances(
-    feed,
-    extraction,
-    case,
-    assumptions,
-    scrub_na=None,
-    *,
-    nacl_coordinate=None,
-    mother_return=None,
+    feed, extraction, case, assumptions, scrub_na=None, *, mother_return=None
 ):
-    """Labelled mass balances. Carbonation uses Ge measurements after the failed Pitzer falsifier.
+    """Labelled mass balances. Carbonation uses the Wang–Zhou pure-solid ePC-SAFT fit.
 
     Basis: one L raw brine. Strip water recycle and unused-acid recovery are separate declared operations.
     Mother liquor recycles at fixed composition; its external purge closes steady-state salt/carbonate flows.
@@ -476,7 +469,6 @@ def costs_and_balances(
             "H": free_acid,
         },
         assumptions,
-        nacl_coordinate=nacl_coordinate,
     )
     net_water, water, nacl, s, mother, purge, product, carbonate = (
         carbon[k]
@@ -484,7 +476,7 @@ def costs_and_balances(
             "fresh_water_kg",
             "reactor_water_kg",
             "mother_nacl_mol_kg",
-            "ge_li2co3_mol_kg",
+            "li2co3_solubility_mol_kg",
             "mother_liquor_mol",
             "mother_purge_mol",
             "product_li2co3_mol",
@@ -517,7 +509,16 @@ def costs_and_balances(
         * MASS_KG_PER_MOL["diluent"],
     }
     if mother_return is not None:
-        masses["mother_conditioning_HCl31"] = mother_return["conditioned"]["HCl31_kg"]
+        conditioned = mother_return["conditioned"]
+        masses["mother_conditioning_HCl31"] = conditioned["HCl31_kg"]
+        if "NaOH_mol" in conditioned:
+            masses["mother_conditioning_NaOH"] = (
+                conditioned["NaOH_mol"] * MASS_KG_PER_MOL["NaOH"]
+            )
+        if wash_return := mother_return.get("wash_returned_mol_per_raw_l"):
+            masses["regeneration_wash_HCl31"] = (
+                wash_return["Cl"] * MASS_KG_PER_MOL["HCl31"]
+            )
     front = feed.get("front_end")
     if front and front["kind"] == "sorbent":
         from prommis.lithium_extraction.process.front_end import prices as front_prices
@@ -641,6 +642,12 @@ def costs_and_balances(
         for e in ("Li", "Na", "C"):
             outputs[e] -= mother_return["returned_mol_per_raw_l"][e]
         outputs["C"] += mother_return["conditioned"]["CO2"]
+        for e in ("Li", "Na"):
+            outputs[e] -= mother_return.get("scrub_returned_mol_per_raw_l", {}).get(
+                e, 0.0
+            )
+        # The optional wash transfers Li within the plant boundary.
+        inputs["Na"] += mother_return["conditioned"].get("NaOH_mol", 0.0)
     closure = {e: inputs[e] - outputs[e] for e in inputs}
     if max(map(abs, closure.values())) > 1e-9:
         raise RuntimeError(f"Chain balances exceed 1e-9 mol/L raw brine: {closure}")
@@ -682,7 +689,7 @@ def costs_and_balances(
         "stripped_mol": stripped,
         "strip_na_fraction": stripped["Na"] / sum(stripped.values()),
         "product_li2co3_mol": product,
-        "ge_li2co3_mol_kg": s,
+        "li2co3_solubility_mol_kg": s,
         "mother_liquor_mol": mother,
         "mother_purge_mol": purge,
         "mother_nacl_mol_kg": nacl,

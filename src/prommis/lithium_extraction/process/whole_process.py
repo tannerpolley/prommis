@@ -1,4 +1,4 @@
-"""Connect solvent-specific strip and regeneration to the shared Ge carbonation loop.
+"""Connect solvent-specific strip and regeneration to the shared ePC-SAFT carbonation loop.
 
 Scrub and strip are fixed-fraction PrOMMiS SolventExtraction stages; carbonation is an IDAES Mixer,
 PrOMMiS Precipitator and IDAES Separator recycle loop. The historical owner remains unchanged and
@@ -6,7 +6,6 @@ independently evaluates every solved quantity and cost account. Downstream flows
 raw brine (mol per raw litre); water is kg/raw L.
 """
 
-import csv
 import math
 
 from idaes.core.util.scaling import constraint_scaling_transform
@@ -42,10 +41,7 @@ from prommis.lithium_extraction.process import (
     feeds as records,
     retained_references as references,
 )
-from prommis.lithium_extraction.extraction import (
-    d2ehdtpa_buphen_stage as d2_stage,
-    stage,
-)
+from prommis.lithium_extraction.extraction import d2ehdtpa_buphen_stage as d2_stage
 
 OWNER_COMPARISON_LIMIT = (
     1e-9  # connected quantities against the independent #176 owner recomputation
@@ -64,27 +60,31 @@ def connect_units(
     """Attach the connected process on the solvent's established stream basis.
 
     D2EHDTPA/BuPhen attaches strip and organic regeneration first. The startup
-    solve uses that strip outlet to select a Ge interval before adding hardness
+    solve supplies the strip outlet before adding hardness
     removal and carbonation. HBTA/TOPO receives softened water and connects
-    scrub, strip, regeneration and carbonation at its selected scrub/Ge state.
+    scrub, strip, regeneration and carbonation at its selected scrub bound.
     The concentrator package is set later by the plant-costing scenario.
     """
     solvent = getattr(model, "_solvent", None)
     if solvent is not None and records.SOLVENTS[solvent]["stage_adapter"] == "d2_stage":
-        if selection is None:
+        if initial is None:
             _connect_d2_strip(model, case, assumptions, ratio_bounds)
             return
         if not hasattr(model.fs, "strip"):
             _connect_d2_strip(model, initial["case"], None, None)
-        _connect_d2_cleanup(model, initial, assumptions, selection)
+        _connect_d2_cleanup(model, initial, assumptions)
     else:
         _connect_hbta(model, case, assumptions, selection, initial)
 
 
-def _connect_carbonation(fs, concentrate, assumptions, selection, initial):
-    downstream.connect(fs, concentrate, assumptions, selection, initial)
+def _connect_carbonation(fs, concentrate, assumptions, initial, *, scrub_return=None):
+    downstream.connect(fs, concentrate, assumptions, initial)
     if hasattr(fs, "mother_liquor_return"):
-        mother_liquor_return.split(fs)
+        mother_liquor_return.split(fs, scrub_return, assumptions.get("scrub_hcl_mol_l"))
+    elif scrub_return or assumptions.get("regeneration_acid_wash"):
+        raise ValueError(
+            "Scrub return and regeneration acid wash require the aqueous conditioning mixer"
+        )
 
 
 def report(model, result, softening=None):
@@ -92,42 +92,6 @@ def report(model, result, softening=None):
     if hasattr(model.fs, "cleanup"):
         return _report_d2(model, result)
     return _report_hbta(model, result, softening)
-
-
-def reconciled_nacl(raw, bounded):
-    """The solved, bounded NaCl coordinate for a recomputed value that differs from it only by rounding (#267)."""
-    if (
-        not math.isfinite(raw)
-        or not 0 <= bounded <= 3
-        or abs(raw - bounded) > OWNER_COMPARISON_LIMIT
-    ):
-        raise ValueError("NaCl differs from the bounded connected state")
-    return bounded
-
-
-def connected_nacl(raw, model, washed, loaded, assumptions, ratio):
-    """Only the unchanged state of the last accepted solve, with its own inputs, supplies the endpoint coordinate."""
-    stored = {
-        k: n
-        for k, n in model._full_process["assumptions"].items()
-        if k != "extractant_mol_l"
-    }
-    if hasattr(getattr(model.fs, "strip", None), "aqueous_to_organic"):
-        stored["strip_aqueous_to_organic"] = value(model.fs.strip.aqueous_to_organic)
-    supplied = {
-        k: n for k, n in assumptions.items() if k != "extractant_mol_l"
-    }  # enumerate_units never reads it
-    if (
-        getattr(model, "_solved_values", None) != stage.solved_values(model)
-        or washed is not model._washed
-        or loaded != extraction(model)["loaded_organic"]
-        or supplied != stored
-        or ratio != model._design["organic_to_aqueous_ratio"]
-    ):
-        raise ValueError(
-            "NaCl endpoint requires the unchanged state and inputs of the last accepted solve"
-        )
-    return reconciled_nacl(raw, value(model.fs.carbonation.nacl_mol_kg))
 
 
 def extraction(model):
@@ -168,10 +132,8 @@ def extraction(model):
     )
 
 
-def enumerate_units(
-    washed, loaded, assumptions, *, organic_to_aqueous_ratio=1.0, model=None
-):
-    """Enumerate both scrub bounds and every measured Ge interval before calling IPOPT.
+def enumerate_units(washed, loaded, assumptions, *, organic_to_aqueous_ratio=1.0):
+    """Evaluate both scrub bounds before calling IPOPT.
 
     Fixed-design screening discards only analytically inadmissible alternatives;
     released extraction decisions require solving those alternatives in step 7.
@@ -199,67 +161,46 @@ def enumerate_units(
         if stripped_li > 0
         else None
     )
-    evaluated = salt
-    if salt is not None and salt > 3 and model is not None:
-        evaluated = connected_nacl(
-            salt, model, washed, loaded, assumptions, organic_to_aqueous_ratio
+    reasons = []
+    if gross < stripped_li + stripped_na:
+        reasons.append("strip acid inventory below metal proton demand")
+    if (
+        salt is None
+        or not math.isfinite(salt)
+        or not 0 <= salt <= carbonation.MAX_NACL_MOL_KG
+    ):
+        reasons.append("carbonation outside the #517 NaCl sweep")
+    elif (
+        2
+        * carbonation.saturation_molality(
+            assumptions["carbonation_temperature_k"], salt, assumptions
         )
-    with carbonation.GE_TABLE.open() as stream:
-        knots = [
-            float(r["nacl_mol_kg"])
-            for r in csv.DictReader(stream)
-            if r["series"] == "NaCl"
-        ]
+        > assumptions["concentrate_li_mol_kg"]
+    ):
+        reasons.append("concentration input is below Li2CO3 saturation")
     candidates = []
     for regime, acid, other in (
         ("source", source, demand),
         ("stoichiometric", demand, source),
     ):
-        for lo, hi in zip(knots, knots[1:]):
-            reasons = []
-            if acid < other:
-                reasons.append("scrub acid below the other bound")
-            if gross < stripped_li + stripped_na:
-                reasons.append("strip acid inventory below metal proton demand")
-            if (
-                evaluated is None
-                or not math.isfinite(evaluated)
-                or not 0 <= evaluated <= 3
-            ):
-                reasons.append("carbonation outside the measured solubility data")
-            elif not lo <= evaluated <= hi:
-                reasons.append("NaCl outside this interpolation interval")
-            else:
-                s = carbonation.empirical_solubility(
-                    assumptions["carbonation_temperature_k"], evaluated
-                )
-                if (
-                    stripped_li
-                    - 2 * s * stripped_li / assumptions["concentrate_li_mol_kg"]
-                    < 0
-                ):
-                    reasons.append("concentration input is below Li2CO3 saturation")
-            candidates.append(
-                {
-                    "scrub_regime": regime,
-                    "carbonation_interval_mol_kg": [lo, hi],
-                    "mother_nacl_mol_kg": salt,
-                    "scrub_acid_mol": acid,
-                    **(
-                        {"evaluated_nacl_mol_kg": evaluated}
-                        if evaluated is not salt
-                        else {}
-                    ),
-                    "scrub_other_bound_mol": other,
-                    "feasible": not reasons,
-                    "reasons": reasons,
-                }
-            )
+        misses = reasons + (
+            ["scrub acid below the other bound"] if acid < other else []
+        )
+        candidates.append(
+            {
+                "scrub_regime": regime,
+                "mother_nacl_mol_kg": salt,
+                "scrub_acid_mol": acid,
+                "scrub_other_bound_mol": other,
+                "feasible": not misses,
+                "reasons": misses,
+            }
+        )
     return candidates
 
 
 def strip_ratio_interval(
-    loaded, assumptions, organic_to_aqueous_ratio, *, water_tolerance=0.0
+    loaded, assumptions, organic_to_aqueous_ratio, *, water_tolerance=0.0, evidence=None
 ):
     """Admissible strip A/O at the entering organic state, per nominal aqueous litre."""
     li = (
@@ -278,8 +219,17 @@ def strip_ratio_interval(
     if credit < 1.0:
         hi = min(
             hi,
-            (3 * needed_water - credit * (li + na))
+            (carbonation.MAX_NACL_MOL_KG * needed_water - credit * (li + na))
             / ((1 - credit) * dose * organic_to_aqueous_ratio),
+        )
+    if evidence is not None:
+        evidence.update(
+            minimum_strip_ratio=lo,
+            maximum_strip_ratio=hi,
+            stripped_lithium_mol_l=li,
+            stripped_sodium_mol_l=na,
+            minimum_strip_water_kg_per_nominal_l=needed_water,
+            maximum_nacl_mol_kg=carbonation.MAX_NACL_MOL_KG,
         )
     if li <= 0:
         return None
@@ -305,22 +255,8 @@ def strip_ratio_start(loaded, assumptions, organic_to_aqueous_ratio):
     return sum(interval) / 2 if interval else None
 
 
-def carbonation_interval_constraint(carbon, assumptions, interval):
-    lo, hi = interval
-    # With zero recovery, fresh chloride is dose times gross strip water.
-    # Available strip water therefore already enforces m >= dose.
-    dose = assumptions.get("strip_hcl_mol_l", flowsheet.STRIP_HCL_MOL_L)
-    if (
-        "strip_aqueous_to_organic_bounds" in assumptions
-        and assumptions["acid_recovery"] == 0
-        and lo == dose
-    ):
-        lo = None
-    carbon.interval.set_value((lo, carbon.nacl_mol_kg, hi))
-
-
 def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
-    """Write the owner's algebra with an explicit active scrub bound and fixed Ge interval."""
+    """Write the owner's algebra with an explicit active scrub bound with pure-solid carbonation."""
     washed, v = model._washed, model._washed["feed_l"]
     initial = extraction(model)
     assumptions = dict(assumptions, extractant_mol_l=model._design["extractant_mol_l"])
@@ -351,8 +287,13 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
     }
     fs = model.fs
     fs.washed_feed_l_per_raw_l.set_value(v)
+    return_scrub = "scrub_return" in assumptions or bool(
+        assumptions.get("regeneration_acid_wash")
+    )
     if "mother_liquor_return" in assumptions:
-        mother_liquor_return.mix(model, assumptions["mother_liquor_return"], owner)
+        mother_liquor_return.mix(
+            model, assumptions["mother_liquor_return"], owner, return_scrub=return_scrub
+        )
         loop = fs.mother_liquor_return
         v = fs.washed_feed_l_per_raw_l
         owner["mass_kg_per_l"]["mother_conditioning_HCl31"] = value(
@@ -361,6 +302,17 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
         owner["prices_usd_kg"] = owner["prices_usd_kg"] | {
             "mother_conditioning_HCl31": owner["prices_usd_kg"]["strip_HCl31"]
         }
+        for name, enabled, price in (
+            ("mother_conditioning_NaOH", return_scrub, "neutralization_NaOH"),
+            (
+                "regeneration_wash_HCl31",
+                assumptions.get("regeneration_acid_wash"),
+                "strip_HCl31",
+            ),
+        ):
+            if enabled:
+                owner["mass_kg_per_l"][name] = 0.0
+                owner["prices_usd_kg"][name] = owner["prices_usd_kg"][price]
     org = fs.stage[1].outlet
     free = "free-carrier" if "free-carrier" in org else "hbta"
     ratio = (
@@ -422,8 +374,10 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
     strip_ratio = assumptions.get("strip_aqueous_to_organic", 0.10)
     bounds = assumptions.get("strip_aqueous_to_organic_bounds")
     if bounds is not None:
-        if not 0.08 <= bounds[0] <= strip_ratio <= bounds[1] <= 0.10:
-            raise ValueError("HBTA strip A/O target must be within [0.08, 0.10]")
+        if not 0 < bounds[0] <= strip_ratio <= bounds[1] < math.inf:
+            raise ValueError(
+                "HBTA strip A/O target must lie within its positive finite bounds"
+            )
         strip.aqueous_to_organic = Var(bounds=bounds, initialize=strip_ratio)
         strip.aqueous_to_organic.fix()
         strip_ratio = model._decisions["strip_aqueous_to_organic"] = (
@@ -450,12 +404,20 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
     chain.organic(
         fs, model, assumptions, v, free, strip_ratio, fractions["strip"]["Li"]
     )
-    _connect_carbonation(fs, concentrate, assumptions, candidate, owner)
-    carbon = fs.carbonation
-    carbonation_interval_constraint(
-        carbon, assumptions, candidate["carbonation_interval_mol_kg"]
+    _connect_carbonation(
+        fs,
+        concentrate,
+        assumptions,
+        owner,
+        scrub_return=assumptions.get("scrub_return", 0.0) if return_scrub else None,
     )
+    carbon = fs.carbonation
     _initialize_units(fs, owner, assumptions["mother_recycle"])
+    if hasattr(fs, "mother_liquor_return") and return_scrub:
+        for e, equation in loop.acid_liquor_balance.items():
+            calculate_variable_from_constraint(loop.acid_liquor[e], equation)
+        calculate_variable_from_constraint(loop.acid_mol, loop.fresh_acid)
+        calculate_variable_from_constraint(loop.caustic_mol, loop.conditioning_dose)
     if hasattr(getattr(fs, "design", None), "returned_lithium"):
         # The unit initialization has evaluated the strip outlet at the prepared stage profile.
         # Seed the coupled organic inlet with that returned inventory before the NLP closes it.
@@ -491,6 +453,12 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
             "HCl31_kg"
         ]
         coefficients["mother_conditioning_HCl31"] = 1.0
+        if return_scrub:
+            quantities["mother_conditioning_NaOH"] = loop.conditioned["NaOH_mol"]
+            coefficients["mother_conditioning_NaOH"] = flowsheet.MASS_KG_PER_MOL["NaOH"]
+        if hasattr(fs, "regeneration_wash"):
+            quantities["regeneration_wash_HCl31"] = fs.regeneration_wash["Cl"]
+            coefficients["regeneration_wash_HCl31"] = flowsheet.MASS_KG_PER_MOL["HCl31"]
     kg_li_per_mol_product = (
         owner["li_product_kg_m3"] / 1000 / owner["product_li2co3_mol"]
         if owner["product_li2co3_mol"]
@@ -515,18 +483,26 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts):
     )
     assert_units_consistent(model)
 
-    # #457: five serial Li equalities in mol/s would each allow 3600 times the IPOPT
-    # constraint tolerance in mol/raw L at 1 raw L/h. Use the mol/h basis on all five.
-    for constraint in (
-        fs.strip_liquid.mapping["Li"],
-        fs.neutralization.feed_expanded.flow_mol_phase_comp_equality[0, "Liq", "Li"],
-        fs.neutralization.material_mixing_equations[0, "Li"],
-        fs.neutralization.inherent_reaction_constraint[0, "Liq", "Li"],
-        fs.neutral_projection.feed_expanded.flow_mol_phase_comp_equality[
-            0, "Liq", "Li"
-        ],
-    ):
-        constraint_scaling_transform(constraint, 3600)
+    # Use mol/raw L for the neutralization feed equalities. In the
+    # returns-on model Na, Cl and carbonate also enter the extraction
+    # charge balance, so the mol/s residual must be scaled for them too.
+    neutral = fs.neutralization
+    inlet_equations = neutral.feed_expanded.flow_mol_phase_comp_equality
+    outlet_equations = fs.neutral_projection.feed_expanded.flow_mol_phase_comp_equality
+    species = ("Li", "Na", "Cl", "C", "H", "OH", "H2O") if return_scrub else ("Li",)
+    for e in species:
+        if e in fs.strip_liquid.mapping:
+            constraint_scaling_transform(fs.strip_liquid.mapping[e], 3600)
+        for equation in (
+            inlet_equations[0, "Liq", e],
+            neutral.material_mixing_equations[0, e],
+            neutral.inherent_reaction_constraint[0, "Liq", e],
+            outlet_equations[0, "Liq", e],
+        ):
+            constraint_scaling_transform(equation, 3600)
+    if return_scrub:
+        for equation in (*neutral.dose.values(), neutral.reaction):
+            constraint_scaling_transform(equation, 3600)
 
 
 def _initialize_units(fs, owner, recycle):
@@ -569,7 +545,7 @@ def _initialize_units(fs, owner, recycle):
 
 
 def select_units(model, candidate):
-    """Set the active bound and measured segment after inspecting a converged extraction."""
+    """Set the active scrub bound after inspecting a converged extraction."""
     fs, a = model.fs, model._full_process["assumptions"]
     source = (
         a["scrub_hcl_mol_l"]
@@ -584,20 +560,6 @@ def select_units(model, candidate):
     fs.scrub.active_bound.set_value(fs.scrub.acid_mol == active)
     fs.scrub.other_bound.set_value(fs.scrub.acid_mol >= other)
     fs.scrub.other_bound.activate()
-    interval = candidate["carbonation_interval_mol_kg"]
-    dose = a.get("strip_hcl_mol_l", flowsheet.STRIP_HCL_MOL_L)
-    omit_lower = (
-        "strip_aqueous_to_organic_bounds" in a
-        and a["acid_recovery"] == 0
-        and interval[0] == dose
-    )
-    downstream.set_ge_interval(
-        fs.carbonation,
-        a["carbonation_temperature_k"],
-        interval,
-        lower_bound=not omit_lower,
-    )
-    fs.carbonation.interval.activate()
 
 
 def _report_hbta(model, result, softening):
@@ -612,27 +574,23 @@ def _report_hbta(model, result, softening):
             "strip_aqueous_to_organic"
         ]
     extracted = extraction(model)
+    stoichiometric_scrub = data["candidate"]["scrub_regime"] == "stoichiometric"
     aqueous_return = (
-        mother_liquor_return.report(fs) if hasattr(fs, "mother_liquor_return") else None
+        mother_liquor_return.report(fs, stoichiometric_scrub=stoichiometric_scrub)
+        if hasattr(fs, "mother_liquor_return")
+        else None
     )
     owner = flowsheet.costs_and_balances(
-        washed,
-        extracted,
-        data["case"],
-        assumptions,
-        nacl_coordinate=lambda raw: connected_nacl(
-            raw,
-            model,
-            washed,
-            extracted["loaded_organic"],
-            assumptions,
-            model._design["organic_to_aqueous_ratio"],
-        ),
-        mother_return=aqueous_return,
+        washed, extracted, data["case"], assumptions, mother_return=aqueous_return
     )
     owner["organic_volume_l_per_raw_l"] = extracted["organic_volume_l_per_raw_l"]
-    owner["strip_water_recycle_fraction"] = 1 - owner["fresh_water_kg"] / value(
-        fs.strip.gross_water_kg
+    makeup = (
+        value(fs.strip.trim_water_kg) if hasattr(fs.strip, "trim_water_kg") else 0.0
+    )
+    if hasattr(fs.strip, "trim_water_kg"):
+        owner["ideal_strip_trim_water_kg_per_raw_l"] = makeup
+    owner["strip_water_recycle_fraction"] = 1 - owner["fresh_water_kg"] / (
+        value(fs.strip.gross_water_kg) + makeup
     )
     if model._design["organic_to_aqueous_ratio"] != 1.0:
         owner["evaporation_alternative_mj_m3_latent_only"] = None
@@ -648,7 +606,7 @@ def _report_hbta(model, result, softening):
         "neutralization_naoh_mol": fs.neutralization.naoh_mol,
         "carbonation_na2co3_mol": fs.carbonation.carbonate_mol,
         "product_li2co3_mol": fs.carbonation.product_mol,
-        "ge_li2co3_mol_kg": fs.carbonation.solubility_mol_kg,
+        "li2co3_solubility_mol_kg": fs.carbonation.solubility_mol_kg,
         "mother_nacl_mol_kg": fs.carbonation.nacl_mol_kg,
         "reactor_water_kg": fs.carbonation.water_kg,
         "fresh_water_kg": fs.concentration.net_water_kg,
@@ -692,6 +650,7 @@ def _report_hbta(model, result, softening):
     balances = dict(result["balance_residuals_mol_per_raw_l"])
     balances.update({"softening/" + k: n for k, n in washed["closure_mol"].items()})
     balances.update({"chain/" + k: n for k, n in owner["closure_mol"].items()})
+    wash = getattr(fs, "regeneration_wash", {})
     retained_li = (
         {
             "lithium returned in organic": value(fs.boundary["lithium-carrier"]) * v,
@@ -703,9 +662,11 @@ def _report_hbta(model, result, softening):
     residual_balance = (
         "residual organic lithium" if retained_li else "regeneration lithium discharge"
     )
-    balances[residual_balance] = value(
-        fs.strip.regeneration_li - fs.strip.organic_out["lithium-carrier"]
-    ) + math.fsum(retained_li.values())
+    balances[residual_balance] = (
+        value(fs.strip.regeneration_li - fs.strip.organic_out["lithium-carrier"])
+        + math.fsum(retained_li.values())
+        + (value(wash["Li"]) if "Li" in wash else 0.0)
+    )
     balances["regeneration lithium separator"] = value(
         fs.regenerated.lithium_discharge_state[0].flow_mol_comp["Li"]
         - fs.strip.regeneration_li
@@ -748,7 +709,7 @@ def _report_hbta(model, result, softening):
         | {
             "H": (
                 0.0
-                if data["candidate"]["scrub_regime"] == "stoichiometric"
+                if stoichiometric_scrub
                 else actual["scrub_acid_mol"]
                 - sum(value(n) for n in fs.scrub.waste.values())
             ),
@@ -835,7 +796,38 @@ def _report_hbta(model, result, softening):
         physical["mother liquor conditioning CO2"] = {
             "C": aqueous_return["conditioned"]["CO2"]
         }
-        returned = aqueous_return["returned_mol_per_raw_l"]
+        loop = fs.mother_liquor_return
+        if hasattr(loop, "acid_liquor"):
+            physical["scrub waste"] = {e: value(n) for e, n in loop.scrub_waste.items()}
+            if stoichiometric_scrub:
+                physical["scrub waste"]["H"] = 0.0
+            physical["scrub liquor returned"] = aqueous_return[
+                "scrub_returned_mol_per_raw_l"
+            ]
+            if wash:
+                physical["regeneration wash returned"] = aqueous_return[
+                    "wash_returned_mol_per_raw_l"
+                ]
+            physical["conditioning NaOH input"] = {
+                "Na": aqueous_return["conditioned"]["NaOH_mol"]
+            }
+            physical["conditioning HCl input"] = {
+                "Cl": aqueous_return["conditioned"]["HCl31_kg"]
+                / flowsheet.MASS_KG_PER_MOL["HCl31"]
+            }
+            fresh = model._physical_feed["model_feed"]
+            for e in ("Li", "Na", "Cl"):
+                species = next(
+                    s for s in model._feeds[0] if records.SPECIES_LABELS[s] == e
+                )
+                balances[f"conditioning inlet/{e}"] = (
+                    v * value(fs.boundary[species])
+                    - fresh[e]
+                    - aqueous_return["conditioned"][e]
+                )
+            result["extraction_feed_sodium_increase_mol_per_raw_l"] = aqueous_return[
+                "conditioned"
+            ]["Na"]
         conditioned = aqueous_return["conditioned"]
         bleed = aqueous_return["bleed_mol_per_raw_l"]
         balances["external chloride after softening"] = math.fsum(
@@ -843,7 +835,8 @@ def _report_hbta(model, result, softening):
                 model._physical_feed["physical_feed"]["Cl"],
                 actual["scrub_acid_mol"],
                 actual["fresh_strip_acid_mol"],
-                2 * returned["C"],
+                conditioned["HCl31_kg"] / flowsheet.MASS_KG_PER_MOL["HCl31"],
+                value(wash["Cl"]) if "Cl" in wash else 0.0,
                 -r7["physical_raffinate"]["Cl"],
                 -physical["scrub waste"]["Cl"],
                 -bleed["Cl"],
@@ -858,16 +851,17 @@ def _report_hbta(model, result, softening):
             balance_residuals_mol_per_raw_l=balances,
             strict_certificate=result["strict_certificate"],
         )
-        result["uncharacterized_recycle"] = {
-            "scrub waste": {
-                "li_upper_bound_mol_per_raw_l": physical["scrub waste"]["Li"],
-                "missing": "scrub dilution water and the resulting conditioning volume",
-            },
-            "regeneration discharge": {
-                "li_upper_bound_mol_per_raw_l": value(fs.strip.regeneration_li),
-                "missing": "counterions, carrier water and conditioning reagent inventory",
-            },
-        }
+        if not hasattr(loop, "acid_liquor"):
+            result["uncharacterized_recycle"] = {
+                "scrub waste": {
+                    "li_upper_bound_mol_per_raw_l": physical["scrub waste"]["Li"],
+                    "missing": "scrub dilution water and the resulting conditioning volume",
+                },
+                "regeneration discharge": {
+                    "li_upper_bound_mol_per_raw_l": value(fs.strip.regeneration_li),
+                    "missing": "counterions, carrier water and conditioning reagent inventory",
+                },
+            }
     return complete_reporting(
         result
         | {
@@ -892,7 +886,11 @@ def _report_hbta(model, result, softening):
                 "fixed-design model prediction and numerical replay; no physical validation",
                 "#176 accounts per kg Li in Li2CO3; capital, labour and energy excluded",
                 "scrub/strip laboratory fractions transferred to produced water; no finished-product assay",
-                "downstream H/O and regeneration counterions unquantified in the #176 accounting",
+                (
+                    "downstream H/O and regeneration counterions unquantified in the #176 accounting"
+                    if "scrub_return" not in assumptions
+                    else "scrub liquor and regeneration lithium accounted on the #511 basis"
+                ),
                 data["assumptions"].get("organic_loss_provenance")
                 or data["assumptions"]["entrainment_provenance"],
             ],
@@ -902,7 +900,7 @@ def _report_hbta(model, result, softening):
 
 
 def nominal_water(fs, washed, gross_strip_water, concentrate_water, *, gap_bound=0.0):
-    """Named #447 water accounts on the existing HBTA strip and Ge basis."""
+    """Named #447 water accounts on the existing HBTA strip and carbonation basis."""
     mw = brines.WATER_MOLAR_MASS_KG
     carrier = flowsheet.HCL_MOLAR_MASS_KG * (1 / flowsheet.hcl_stock_fraction() - 1)
     g, c = gross_strip_water, concentrate_water
@@ -913,7 +911,7 @@ def nominal_water(fs, washed, gross_strip_water, concentrate_water, *, gap_bound
     r, bleed, trim = g - c, max(0.0, s - c), max(0.0, c - s)
     if not 0 <= c <= g or not 0 <= bleed <= r or not 0 <= s < g:
         raise ValueError(
-            f"Incompatible nominal HBTA strip water preparation: gross={g}, Ge={c}, HCl water={s}, "
+            f"Incompatible nominal HBTA strip water preparation: gross={g}, carbonation={c}, HCl water={s}, "
             f"gap bound={gap_bound} kg/raw L"
         )
     neutral = value(fs.neutralization.excluded_reaction_water_kg)
@@ -930,7 +928,7 @@ def nominal_water(fs, washed, gross_strip_water, concentrate_water, *, gap_bound
         "concentrator separated water": r,
         "concentrator clean-water bleed": bleed,
         "concentrator water returned to strip": r - bleed,
-        "concentrate water to Ge": c,
+        "concentrate water to carbonation": c,
         "neutralization mixer outlet water": g + neutral,
         "neutralization reaction-water projection": neutral,
         "saponification reaction-water discharge": regeneration,
@@ -1254,7 +1252,7 @@ ACCOUNT_RELATIVE_LIMIT = (
 )
 
 
-def accounts(strip, assumptions, feed_li, *, aqueous_return=None, nacl_coordinate=None):
+def accounts(strip, assumptions, feed_li, *, aqueous_return=None):
     """Operating cost outside the active set (C_r) on product Li, and the unpriced BuPhen and D2EHDTPA losses."""
     stripped = {
         e: strip[f"strip_{e}_mol_L_feed"] for e in ("Li", "Na", "Mg", "Ca", "Sr")
@@ -1267,9 +1265,7 @@ def accounts(strip, assumptions, feed_li, *, aqueous_return=None, nacl_coordinat
     )
     cleaned = cleanup(stripped, acid, assumptions, preparation=preparation)
     carbon = downstream.accounts(
-        dict(cleaned["cleaned_mol"], H=0.0, C=0.0),
-        assumptions,
-        nacl_coordinate=nacl_coordinate,
+        dict(cleaned["cleaned_mol"], H=0.0, C=0.0), assumptions
     )
     case = strip["case"]
     octanol = float(
@@ -1347,34 +1343,6 @@ def accounts(strip, assumptions, feed_li, *, aqueous_return=None, nacl_coordinat
             "BuPhen and D2EHDTPA unpriced; capital, labour and energy excluded",
         }
     )
-
-
-def carbonation_intervals():
-    """Ordered measured Ge 2025 NaCl interpolation intervals."""
-    with downstream.carbonation.GE_TABLE.open() as stream:
-        knots = [
-            float(r["nacl_mol_kg"])
-            for r in csv.DictReader(stream)
-            if r["series"] == "NaCl"
-        ]
-    return tuple(zip(knots, knots[1:]))
-
-
-def carbonation_interval(nacl):
-    """The measured Ge interval containing a NaCl molality."""
-    return next(
-        ([lo, hi] for lo, hi in carbonation_intervals() if lo <= nacl <= hi), None
-    )
-
-
-def set_interval(model, interval):
-    """Move the connected carbonation to another measured interval (its bounds and linear interpolation)."""
-    downstream.set_ge_interval(
-        model.fs.carbonation,
-        model._d2_full_process["carbonation_temperature_k"],
-        interval,
-    )
-    model._carbonation_interval = list(interval)
 
 
 def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
@@ -1475,6 +1443,8 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
         strip.dilution_nonnegative = Constraint(
             expr=strip.preparation["fresh_dilution_water_kg"] >= 0.0
         )
+        if limit := recycle_assumptions.get("strip_hcl_limit_mol_l"):
+            strip.acid_strength = Constraint(expr=strip.acid_mol <= limit * outlet_l)
         recycle.entrainment_feasible = Constraint(expr=strip_l <= volume)
     recycle.strip_loss = Expression(
         strip.organic_out.index_set(),
@@ -1510,8 +1480,8 @@ def _connect_d2_strip(model, case, recycle_assumptions, ratio_bounds):
         calculate_variable_from_constraint(fs.boundary[s], fs.design.organic_inlet[s])
 
 
-def _connect_d2_cleanup(model, initial, assumptions, interval):
-    """Connect ideal cleanup and common carbonation in the selected measured Ge NaCl interval."""
+def _connect_d2_cleanup(model, initial, assumptions):
+    """Connect ideal cleanup and common carbonation to the D2EHDTPA/BuPhen strip."""
     fs, strip = model.fs, model.fs.strip
     if model._aqueous_return:
         mother_liquor_return.mix(
@@ -1525,6 +1495,11 @@ def _connect_d2_cleanup(model, initial, assumptions, interval):
             ratio.unfix()  # S is the independent control. O/A also follows the mixed Li in fixed replays.
             fs.design.site_concentration.activate()
             calculate_variable_from_constraint(ratio, fs.design.site_concentration)
+        # Retained organic profiles were charged against mixed-feed lithium.
+        for name, equation in fs.design.ligand_totals.items():
+            calculate_variable_from_constraint(fs.parameters[name], equation)
+        for species, equation in fs.design.organic_inlet.items():
+            calculate_variable_from_constraint(fs.boundary[species], equation)
     fs.cleanup = Block()
     amounts = d2_stage.strip_accounts(
         {f"strip_{e}_mol_L_feed": n for e, n in strip.metals.items()}, model._solvent
@@ -1550,13 +1525,8 @@ def _connect_d2_cleanup(model, initial, assumptions, interval):
         fs.cleanup.water = Expression(tuple(water), initialize=water)
     model._d2_full_process = assumptions
     _connect_carbonation(
-        fs,
-        dict(fs.cleanup.liquor.items(), H=0.0, C=0.0),
-        assumptions,
-        {"carbonation_interval_mol_kg": interval},
-        initial,
+        fs, dict(fs.cleanup.liquor.items(), H=0.0, C=0.0), assumptions, initial
     )
-    model._carbonation_interval = list(interval)
     for e, n in cleaned["cleaned_mol"].items():
         fs.carbonation.mixer.concentrate_state[0].flow_mol_comp[e].set_value(value(n))
     fs.carbonation.mixer.concentrate_state[0].flow_mol_comp["H2O"].set_value(
@@ -1583,6 +1553,12 @@ def _connect_d2_cleanup(model, initial, assumptions, interval):
             assumptions["entrainment_l_per_l"] * fs.aqueous_volume
             + recycle.strip_entrained_volume_l,
             aqueous_volume=fs.aqueous_volume,
+            buphen_partition=assumptions.get(
+                "buphen_partition", d2_stage.owner.BUPHEN_ORGANIC_AQUEOUS_PARTITION
+            ),
+            octanol_dissolution_fraction=assumptions.get(
+                "octanol_dissolution_fraction", 1.0
+            ),
             modifier_fractions=assumptions.get(
                 "modifier_volume_fractions", d2_stage.owner.HISTORICAL_OCTANOL_FRACTIONS
             ),
@@ -1724,9 +1700,11 @@ def recycle_report(model, result, owner, actual):
             ),
             "newly_saponified_sites": naoh - returned_ha - bought,
         }
-        if max(map(abs, errors.values())) > limit:
+        # #511 review checked the subtraction error against the full regeneration duty.
+        regeneration_limit = max(limit, 1e-10 * abs(naoh))
+        if max(map(abs, errors.values())) > regeneration_limit:
             raise RuntimeError(
-                f"Regeneration balance exceeds {limit} mol/raw L: {errors}"
+                f"Regeneration balance exceeds {regeneration_limit} mol/raw L: {errors}"
             )
         incoming = fs.strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp
         nominal = {
@@ -1744,6 +1722,7 @@ def recycle_report(model, result, owner, actual):
             "returned_HA_mol_per_raw_l": returned_ha,
             "regeneration_water_kg_per_raw_l": value(recycle.regeneration_water_kg),
             "regeneration_residuals_mol_per_raw_l": errors,
+            "regeneration_tolerance_mol_per_raw_l": regeneration_limit,
             "buphen_exposed_mol_per_raw_l": sum(
                 c * value(incoming[s])
                 for s, c in rc.MOIETIES["B"].items()
@@ -1772,7 +1751,14 @@ def recycle_report(model, result, owner, actual):
 
 
 def carbonation_checks(
-    observed, owner, cleanup, reactor_water, interval, assumptions, tau
+    observed,
+    owner,
+    cleanup,
+    reactor_water,
+    assumptions,
+    tau,
+    *,
+    connected_solubility=None,
 ):
     """Propagate the unscaled equality tolerance on the common raw-litre basis."""
     r = assumptions["mother_recycle"]
@@ -1789,16 +1775,14 @@ def carbonation_checks(
     cl_error += flow + tau / (
         brines.MOLAR_MASS["Cl"] / 1000
     )  # Precipitator Cl depletion is in kg/raw L.
-    lo, hi = interval
-    s0, s1 = (
-        downstream.carbonation.empirical_solubility(
-            assumptions["carbonation_temperature_k"], m
+    s = owner["li2co3_solubility_mol_kg"]
+    if connected_solubility is None:
+        connected_solubility = carbonation.saturation_molality(
+            assumptions["carbonation_temperature_k"],
+            observed["mother_nacl_mol_kg"],
+            assumptions,
         )
-        for m in (lo, hi)
-    )
-    s = owner["ge_li2co3_mol_kg"]
-    ge = s0 + (s1 - s0) * (observed["mother_nacl_mol_kg"] - lo) / (hi - lo)
-    ds = abs(ge - s) + tau  # Ge interpolation equality, mol/kg.
+    ds = abs(connected_solubility - s) + tau
     li_error = abs(cleanup["Li"] - owner["cleanup"]["cleaned_mol"]["Li"])
     # Li generation has its own molar residual and a 2:1 stoichiometry for dissolved Li.
     product = (
@@ -1816,7 +1800,7 @@ def carbonation_checks(
         + flow
         + (1 + purge) * tau
         + water * ds
-        + abs(downstream.GE_EXCESS_SODA_ASH_MOL_KG + s) * water_error,
+        + abs(carbonation.EXCESS_CARBONATE_MOL_KG + s) * water_error,
     }
     return {
         k: {
@@ -1872,7 +1856,6 @@ def _report_d2(model, result):
         assumptions,
         model._physical_feed["model_feed"]["Li"],
         aqueous_return=aqueous_return,
-        nacl_coordinate=lambda _: value(fs.carbonation.nacl_mol_kg),
     )
     strip = fs.strip
     actual = {e: value(n) for e, n in strip.metals.items()}
@@ -1932,7 +1915,6 @@ def _report_d2(model, result):
         owner,
         {k: value(n) for k, n in fs.cleanup.liquor.items()},
         value(fs.carbonation.water_kg),
-        model._carbonation_interval,
         assumptions,
         tau,
     )
@@ -2087,7 +2069,6 @@ def _report_d2(model, result):
         "carbonation_checks": checks,
         "strip_closure_limits_mol_per_raw_l": strip_limits,
         "account_relative_differences": account_differences,
-        "carbonation_interval_mol_kg": model._carbonation_interval,
         "downstream_balance_residuals_mol_per_raw_l": balances,
         "water_streams_kg_per_raw_l": {
             "cleanup concentrate": owner["cleanup"]["concentrate_water_kg"],

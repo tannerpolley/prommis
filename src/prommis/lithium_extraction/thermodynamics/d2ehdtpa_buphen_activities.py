@@ -36,8 +36,8 @@ T, P, WATER_MW = 298.15, 101325.0, 0.01801528
 F0_LIMIT, CLOSURE_LIMIT = 0.15, 1e-9  # issue 188, F0 and F3 (mol)
 
 
-def write_csv(name, rows):
-    with (RESULTS / name).open("w", newline="") as stream:
+def write_csv(name, rows, *, out_dir=RESULTS):
+    with (out_dir / name).open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)

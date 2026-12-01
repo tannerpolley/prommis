@@ -50,6 +50,9 @@ def mixer(fs, name, properties, inlets):
 
 def aqueous(fs, assumptions, gross_water_kg, concentrate_li):
     """Neutralization water is balanced locally, then explicitly projected out of the retained account."""
+    if assumptions.get("ideal_strip_trim_water"):
+        fs.strip.trim_water_kg = Var(bounds=(0.0, None), initialize=0.0)
+        gross_water_kg += fs.strip.trim_water_kg
     recovery = separator(
         fs, "acid_recovery", fs.acid_properties, ["recovered", "liquor"]
     )
@@ -171,6 +174,17 @@ def aqueous(fs, assumptions, gross_water_kg, concentrate_li):
     concentration.available_strip_water = Constraint(
         expr=concentrate_li / assumptions["concentrate_li_mol_kg"] <= gross_water_kg
     )
+    if hasattr(fs.strip, "trim_water_kg"):
+        concentration.trim_water = Constraint(
+            expr=fs.strip.trim_water_kg
+            == Expr_if(
+                IF=concentrate_li / assumptions["concentrate_li_mol_kg"]
+                > fs.strip.gross_water_kg,
+                THEN=concentrate_li / assumptions["concentrate_li_mol_kg"]
+                - fs.strip.gross_water_kg,
+                ELSE=0.0,
+            )
+        )
     concentration.net_water_kg = Expression(
         expr=concentration.concentrate_state[0].flow_mol_comp["H2O"] * masses["H2O"]
     )
@@ -209,11 +223,60 @@ def organic(fs, model, assumptions, v, free, strip_ratio, strip_li_fraction):
         if free == "hbta"
         else total_b
     )
+    remaining_li = org["lithium-carrier"] if strip_li_fraction < 1.0 else 0.0
+    if settings := assumptions.get("regeneration_acid_wash"):
+        if not retain_li:
+            raise ValueError("Acid wash requires the HBTA/TOPO organic lithium return")
+        concentration = settings.get("hcl_mol_l", 1.0)
+        oa = settings.get("organic_to_aqueous", 10.0)
+        removal = settings.get("lithium_removal_fraction", 1.0)
+        sodium = settings.get("sodium_removal_fraction", 0.0)
+        if (
+            concentration <= 0
+            or oa <= 0
+            or not 0 <= removal <= 1
+            or not 0 <= sodium <= 1
+        ):
+            raise ValueError("Invalid HBTA/TOPO acid wash specification")
+        wash_water = v * model._decisions["organic_to_aqueous_ratio"] / oa
+        acid = concentration * wash_water
+        li_target = removal * remaining_li
+        t.wash_li_mol = Var(
+            bounds=(0.0, None), initialize=min(value(li_target), value(acid))
+        )
+        t.wash_lithium = Constraint(
+            expr=t.wash_li_mol
+            == Expr_if(IF=li_target <= acid, THEN=li_target, ELSE=acid)
+        )
+        lithium = t.wash_li_mol
+        if sodium:
+            na_target = sodium * org["sodium-carrier"]
+            acid_remaining = acid - lithium
+            t.wash_na_mol = Var(
+                bounds=(0.0, None),
+                initialize=min(value(na_target), value(acid_remaining)),
+            )
+            t.wash_sodium = Constraint(
+                expr=t.wash_na_mol
+                == Expr_if(
+                    IF=na_target <= acid_remaining, THEN=na_target, ELSE=acid_remaining
+                )
+            )
+            sodium = t.wash_na_mol
+        wash = {
+            "Li": lithium,
+            "Na": sodium,
+            "Cl": acid,
+            "H": acid - lithium - sodium,
+            "H2O": wash_water / brines.WATER_MOLAR_MASS_KG,
+        }
+        fs.regeneration_wash = Expression(tuple(wash), initialize=wash)
+        remaining_li -= fs.regeneration_wash["Li"]
     amounts = {
         "BTA_total": total_b,
         "TOPO_total": total_t,
         "diluent": org["diluent"],
-        "Li": 0.0 if strip_li_fraction == 1.0 else org["lithium-carrier"],
+        "Li": remaining_li,
     }
     t.mapping = Constraint(
         fs.organic_total_properties.component_list,

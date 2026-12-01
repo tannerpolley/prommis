@@ -31,7 +31,6 @@ from prommis.lithium_extraction.thermodynamics.d2ehdtpa_buphen_activities import
 
 ERROR_LABEL = "Held gamma: MgCl2 ~0.10 decade low, CaCl2 ~0.09 low; Mg mixture remainder 0.40–0.49 decade unresolved"
 EVIDENCE = "calibration plus a partial holdout; not physical validation of MS-2"
-HELD_BASIS = True  # Held 2008 aqueous basis: Born off, permittivity fixed at 78.09
 COMPLEX = {"Li": "lib2a", "Mg": "mga2", "Ca": "caa2", "Sr": "sra2"}
 REACTIONS = {
     e: {
@@ -142,10 +141,35 @@ def payload():
 
 
 @lru_cache(maxsize=None)
-def model(names):
+def model(names, *, packet_id=None):
     mixture = epcsaft.Mixture(
-        epcsaft.Parameters.from_mapping(payload(), components=names)
+        epcsaft.Parameters.from_mapping(parameters(packet_id), components=names)
     )
+    return mixture, *reference_offsets(mixture)
+
+
+def parameters(packet_id):
+    if packet_id is None:
+        return payload()
+    from prommis.lithium_extraction.thermodynamics.d2ehdtpa_buphen_figiel_chloride import (
+        packet_payload,
+    )
+
+    return packet_payload(packet_id)
+
+
+def activity_error_label(packet_id):
+    if packet_id is None:
+        return ERROR_LABEL
+    from prommis.lithium_extraction.thermodynamics.d2ehdtpa_buphen_figiel_chloride import (
+        packet_label,
+    )
+
+    return packet_label(packet_id)
+
+
+def reference_offsets(mixture):
+    names = mixture.component_ids
     offsets = {}
     for solvent, members in (
         ("water", names[: names.index("diluent")]),
@@ -173,7 +197,7 @@ def model(names):
         ).molar_density
         / 1000
     )
-    return mixture, offsets, diluent
+    return offsets, diluent
 
 
 def aqueous_feed(feed):
@@ -194,9 +218,14 @@ def build_problem(
     loading=None,
     sr_decade=0.0,
     fraction=SEEDS[0],
+    packet_id=None,
 ):
     """Source-owned problem assembly shared by direct solves and the generic stage adapter."""
     v, loading = organic_to_aqueous, loading or {}
+    if packet_id is not None and feed.get("Sr", 0.0) + loading.get("Sr", 0.0) > 0.0:
+        raise ValueError(
+            "The chloride packet requires Sr to be lumped into Ca before solving"
+        )
     active = {
         e: nu for e, nu in REACTIONS.items() if feed.get(e, 0) + loading.get(e, 0) > 0
     }
@@ -212,7 +241,7 @@ def build_problem(
     if min(org.values()) < 0 or v <= 0:
         raise ValueError(f"Invalid entering organic inventory: {org}, O/A={v}")
     names = tuple(aq) + tuple(org)
-    mixture, offsets, diluent = model(names)
+    mixture, offsets, diluent = model(names, packet_id=packet_id)
     org["diluent"] = diluent
     org = {s: n * v for s, n in org.items()}
     inventory = {**aq, **org}
@@ -269,6 +298,7 @@ def solve(
     loading=None,
     sr_decade=0.0,
     seeds=SEEDS,
+    packet_id=None,
 ):
     v = organic_to_aqueous
     failures = []
@@ -282,6 +312,7 @@ def solve(
             loading=loading,
             sr_decade=sr_decade,
             fraction=fraction,
+            packet_id=packet_id,
         )
         compiled = equilibrium.compile_problem(mixture, problem)
         result = equilibrium.solve_equilibrium(mixture, problem)
@@ -357,7 +388,8 @@ def solve(
         if not is_strict(result, check, active):
             failures.append(str(check))
             continue
-        assert not HELD_BASIS or (
+        held_basis = packet_id is None
+        assert not held_basis or (
             states[0].born == 0
             and abs(states[0].bulk_relative_permittivity - 78.09) <= math.ulp(78.09)
         )
@@ -369,6 +401,6 @@ def solve(
             "Na_mol_kg_water": amounts[0][ION["Na"][0]] / (55.508 * WATER_MW),
             "certificate": check,
             "evidence_type": EVIDENCE,
-            "activity_error_label": ERROR_LABEL,
+            "activity_error_label": activity_error_label(packet_id),
         }
     raise RuntimeError(f"No strict state: {failures}")

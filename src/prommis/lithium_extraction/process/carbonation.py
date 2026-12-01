@@ -1,147 +1,107 @@
-"""Cheng 2013 Pitzer replay and Ge 2025 empirical mother-liquor solubility (#176)."""
+"""Lithium carbonate solid–liquid equilibrium."""
 
-import csv
+from functools import cache
 import json
-import math
 
-import numpy as np
+from epcsaft import Mixture
+from epcsaft import equilibrium as eq
+from epcsaft.idaes import PropertyExternalFunction, asl_library
 
+from prommis.lithium_extraction.thermodynamics import li2co3_solubility as sle
 from prommis.lithium_extraction.paths import REPO_ROOT
 
-GE_TABLE = REPO_ROOT / "data/reference/thermodynamics/ge2025_table4.csv"
-EXTENSION = (
-    REPO_ROOT / "data/reference/thermodynamics/reaktoro_li2co3_pitzer_extension.dat"
+RESULTS = REPO_ROOT / "analyses/prototypes/li2co3_solubility/results"
+ASSUMPTIONS = json.loads(
+    (REPO_ROOT / "data/reference/thermodynamics/li2co3_carbonation.json").read_text()
 )
+PRESSURE_PA = 1e5  # Wang and the #517 sweep
+EXCESS_CARBONATE_MOL_KG = sle.EXCESS_CARBONATE_MOL_KG
+MAX_NACL_MOL_KG = (
+    6.0  # Last 0.1 mol/kg grid point below halite saturation at 343.15 K in #517.
+)
+_SOLID_AMOUNT = "epcsaft_equilibrium_solid_amount"
 
 
-def pitzer_system(mode="corrected"):
-    """Explicitly attach extension parameters; Cheng Table 2 supplies phase Ksp.
+# #517 excess-carbonate sweep retained beside each fit (343.15 K, 0.5 mol/kg Na2CO3).
+SWEEPS = {
+    "343_15_k_fit.json": "343_15_k_excess_carbonate.csv",
+    "343_15_k_fixed_li_pair_fit.json": "343_15_k_excess_carbonate_fixed_li_pair.csv",
+    "343_15_k_wang_zhou_fit.json": "343_15_k_wang_zhou_excess_carbonate.csv",
+    "joint_temperature_fit.json": "343_15_k_excess_carbonate_joint_fit.csv",
+    "joint_temperature_wang_zhou_fit.json": "joint_temperature_wang_zhou_excess_carbonate.csv",
+}
 
-    Diagnostic modes preserve the original phase and/or no-argument Pitzer setup.
-    The shared extension and the #166 softening implementation remain unchanged.
-    """
-    import reaktoro as rkt
-    from prommis.lithium_extraction.process.lithium_carbonate_database import (
-        custom_pitzer_contents,
+
+def fit_filename(assumptions):
+    return assumptions.get("carbonation_fit", ASSUMPTIONS["carbonation_fit"])
+
+
+@cache
+def _model(filename):
+    record = json.loads((RESULTS / filename).read_text())
+    values = record["parameter_values"]
+    li_pair = values.get("k_Li_CO3", record.get("fixed_k_Li_CO3") or 0.0)
+    params = sle.parameters(
+        lithium_carbonate_pair=li_pair, sodium_carbonate_pair=values["k_Na_CO3"]
+    )
+    slope = values.get("b_K", record.get("fixed_b_K", sle.LI2CO3_B))
+    return Mixture(params), sle.solid(sle.LI2CO3, sle.li2co3_law(values["a"], slope))
+
+
+@cache
+def _record(temperature_k, filename):
+    # Feed amounts are per kg water. Holding excess carbonate and total Li2CO3
+    # fixed lets the solid amount determine the saturated dissolved Li2CO3.
+    model, solid = _model(filename)
+    excess = EXCESS_CARBONATE_MOL_KG
+    li2co3 = sle.LI2CO3_FEED_MOL_KG
+    anchor = 3.0
+    state = sle.problem(temperature_k, PRESSURE_PA, anchor, excess, [solid])
+    offset = (
+        1 / model.parameters.molar_masses[0],
+        2 * li2co3,
+        2 * excess,
+        0.0,
+        excess + li2co3,
+    )
+    direction = (0.0, 0.0, 1.0, 1.0, 0.0)
+    state.feed = eq.Amounts(
+        dict(
+            zip(
+                sle.SPECIES,
+                (n + anchor * s for n, s in zip(offset, direction, strict=True)),
+                strict=True,
+            )
+        )
+    )
+    continuation = eq.Continuation(
+        initial_step=0.25, minimum_step=1 / 64, max_steps=64, max_retries_per_step=4
+    )
+    return eq.asl_record(
+        model, state, continuation, offset, [[s] for s in direction], [anchor], 0, 0.0
     )
 
-    contents = custom_pitzer_contents(REPO_ROOT)
-    if mode == "corrected":
-        # Cheng Eq. 3 / Table 2: ln Ksp = A + B/T + C ln T + D T.
-        expression = [
-            -32.672 / math.log(10),
-            -0.11259 / math.log(10),
-            -3653.6 / math.log(10),
-            12.591,
-        ]
-        contents = contents.replace(
-            "log_k -1.680", "-analytical_expression " + " ".join(map(str, expression))
-        )
-        contents = contents.replace("delta_h -4.3 kJ", "")
-    db = rkt.PhreeqcDatabase.fromContents(contents)
-    aq = rkt.AqueousPhase(rkt.speciate("H O Li Na Cl C"))
-    if mode == "default":
-        aq.set(rkt.ActivityModelPitzer())
-    else:
-        data = json.loads(rkt.Params.embedded("Pitzer.json").data().dumpJson())
-        params = data["ActivityModelParams"]["Pitzer"]
-        sections = {
-            "-B0": ("Beta0", 2),
-            "-B1": ("Beta1", 2),
-            "-C0": ("Cphi", 2),
-            "-THETA": ("Theta", 2),
-            "-PSI": ("Psi", 3),
-        }
-        for line in EXTENSION.read_text().splitlines():
-            fields = line.split()
-            if not fields or fields[0].startswith("#"):
-                continue
-            if fields[0] in sections:
-                key, count = sections[fields[0]]
-            elif fields[0] in ("Li+", "Na+", "Cl-"):
-                formulas = fields[:count]
-                params[key] = [
-                    p for p in params[key] if set(p["Formulas"]) != set(formulas)
-                ]
-                params[key].append(
-                    {
-                        "Formulas": formulas,
-                        "CorrectionModel": "Phreeqc",
-                        "Parameters": list(map(float, fields[count:])),
-                    }
-                )
-        aq.set(rkt.ActivityModelPitzer(rkt.Params.fromStringJSON(json.dumps(data))))
-    return rkt.ChemicalSystem(db, aq, rkt.MineralPhase("Li2CO3"))
+
+def solid_amount_function():
+    return PropertyExternalFunction(library=str(asl_library()), function=_SOLID_AMOUNT)
 
 
-def solubility(system, temperature_k, carbonate, salt, solid_mol=10.0):
-    """Mol Li2CO3/kg equilibrium water with a remaining saturated solid; charge/element checks."""
-    import reaktoro as rkt
-
-    state = rkt.ChemicalState(system)
-    state.temperature(temperature_k, "kelvin")
-    state.pressure(77.3, "kPa")  # Ge Table 4
-    for species, amount, unit in [
-        ("H2O", 1.0, "kg"),
-        ("Na+", 2 * carbonate + salt, "mol"),
-        ("CO3-2", carbonate, "mol"),
-        ("Cl-", salt, "mol"),
-        ("Li2CO3", solid_mol, "mol"),
-    ]:
-        state.set(species, amount, unit)
-    initial = np.array(state.elementAmounts(), dtype=float)
-    result = rkt.EquilibriumSolver(system).solve(state)
-    if not result.succeeded():
-        raise RuntimeError("Li2CO3 saturation equilibrium did not converge")
-    props, aq = rkt.ChemicalProps(state), rkt.AqueousProps(state)
-    water = float(props.speciesAmount("H2O")) * system.species().get("H2O").molarMass()
-    remaining = float(props.speciesAmount("Li2CO3"))
-    si = float(aq.saturationIndex("Li2CO3"))
-    closure = float(
-        np.max(np.abs(np.array(props.elementAmounts(), dtype=float) - initial))
+def dissolved_li2co3(function, temperature_k, nacl_mol_kg, assumptions):
+    record = _record(temperature_k, fit_filename(assumptions))
+    return sle.LI2CO3_FEED_MOL_KG - function(
+        temperature_k, PRESSURE_PA, nacl_mol_kg, record, "0"
     )
-    charge = float(props.chargeInPhase("AqueousPhase"))
-    if remaining <= 0 or abs(si) > 1e-7 or max(closure, abs(charge)) > 1e-9:
-        raise RuntimeError(
-            f"Unsaturated or unclosed solubility state: solid={remaining}, SI={si}, closure={closure}"
-        )
-    return {
-        "temperature_k": temperature_k,
-        "carbonate_mol_kg": carbonate,
-        "nacl_mol_kg": salt,
-        "li2co3_mol_kg": float(props.elementAmountInPhase("Li", "AqueousPhase"))
-        / (2 * water),
-        "water_kg": water,
-        "solid_mol": remaining,
-        "saturation_index": si,
-        "closure_mol": closure,
-        "charge_mol": charge,
-        "aqueous_na_mol": float(props.elementAmountInPhase("Na", "AqueousPhase")),
-        "aqueous_cl_mol": float(props.elementAmountInPhase("Cl", "AqueousPhase")),
-        "co3_mol": float(props.speciesAmount("CO3-2")),
-        "hco3_mol": float(props.speciesAmount("HCO3-")),
-    }
 
 
-def nacl_rows():
-    with GE_TABLE.open() as stream:
-        return [r for r in csv.DictReader(stream) if r["series"] == "NaCl"]
-
-
-def empirical_solubility(temperature_k, salt):
-    """Linear interpolation in Ge's NaCl series at 0.5 mol/kg added Na2CO3; no extrapolation."""
-    rows = nacl_rows()
-    temperatures = [303.15, 313.15, 323.15, 333.15, 343.15, 353.15]
-    if not temperatures[0] <= temperature_k <= temperatures[-1] or not 0 <= salt <= 3:
+def saturation_molality(temperature_k, nacl_mol_kg, assumptions=None):
+    """Independent aqueous equilibrium solve in mol Li2CO3 per kg water."""
+    model, solid = _model(fit_filename(assumptions or {}))
+    problem = sle.problem(
+        temperature_k, PRESSURE_PA, nacl_mol_kg, EXCESS_CARBONATE_MOL_KG, [solid]
+    )
+    result = eq.solve_equilibrium(model, problem)
+    if not result.success or result.solid_amounts[0] <= 0:
         raise ValueError(
-            "Empirical carbonation conditions outside Ge Table 4 interpolation domain"
+            f"Li2CO3 saturation unavailable at {temperature_k} K, {nacl_mol_kg} mol/kg NaCl: {result.message}"
         )
-    values = [
-        np.interp(
-            temperature_k,
-            temperatures,
-            [float(r[f"T{t:.2f}".replace(".", "_")]) for t in temperatures],
-        )
-        for r in rows
-    ]
-    return float(np.interp(salt, [float(r["nacl_mol_kg"]) for r in rows], values))
+    return sle.LI2CO3_FEED_MOL_KG - result.solid_amounts[0]

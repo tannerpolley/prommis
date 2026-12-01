@@ -1,4 +1,4 @@
-"""Shared fixed-fraction acid strip and Ge 2025 concentration/carbonation, per raw litre."""
+"""Shared fixed-fraction acid strip and ePC-SAFT carbonation, per raw litre."""
 
 import math
 
@@ -10,8 +10,6 @@ from pyomo.environ import (
     Block,
     Constraint,
     Expression,
-    NonNegativeReals,
-    Param,
     Reference,
     Set,
     TransformationFactory,
@@ -26,30 +24,6 @@ from prommis.lithium_extraction.process import waters as brines, carbonation
 from prommis.lithium_extraction.extraction import stage
 
 LIQUOR = ("H2O", "Li", "Na", "Cl", "C")
-GE_EXCESS_SODA_ASH_MOL_KG = 0.5
-
-
-def set_ge_interval(carbon, temperature, interval, *, lower_bound=True):
-    lo, hi = interval
-    s0, s1 = (carbonation.empirical_solubility(temperature, salt) for salt in interval)
-    if not hasattr(carbon, "ge_lower"):
-        carbon.ge_lower = Param(mutable=True, initialize=lo)
-        carbon.ge_upper = Param(mutable=True, initialize=hi)
-        carbon.ge_at_lower = Param(mutable=True, initialize=s0)
-        carbon.ge_slope = Param(mutable=True, initialize=(s1 - s0) / (hi - lo))
-        carbon.interpolation.set_value(
-            carbon.solubility_mol_kg
-            == carbon.ge_at_lower
-            + carbon.ge_slope * (carbon.nacl_mol_kg - carbon.ge_lower)
-        )
-    else:
-        carbon.ge_lower.set_value(lo)
-        carbon.ge_upper.set_value(hi)
-        carbon.ge_at_lower.set_value(s0)
-        carbon.ge_slope.set_value((s1 - s0) / (hi - lo))
-    carbon.interval.set_value(
-        (carbon.ge_lower if lower_bound else None, carbon.nacl_mol_kg, carbon.ge_upper)
-    )
 
 
 def held_liquid_loss(dry_kg, liquor_kg, moisture, wash_volumes):
@@ -61,25 +35,21 @@ def held_liquid_loss(dry_kg, liquor_kg, moisture, wash_volumes):
     return held, fraction, fraction * math.exp(-wash_volumes)
 
 
-def accounts(liquor, assumptions, *, nacl_coordinate=None):
-    """Ge Table 4 NaCl series at 0.5 mol/kg added soda ash; no extrapolation.
-
-    Above 3 mol/kg, ``nacl_coordinate`` may supply the reconciled solved coordinate (#267).
-    """
+def accounts(liquor, assumptions):
+    """Carbonation accounts from the independent equilibrium and overall balances."""
     net_water = liquor["Li"] / assumptions["concentrate_li_mol_kg"]
     recycle = assumptions["mother_recycle"]
     water = net_water / (1 - recycle)
     nacl = liquor["Cl"] / net_water
-    evaluated = (
-        nacl_coordinate(nacl) if nacl > 3 and nacl_coordinate is not None else nacl
-    )
-    s = carbonation.empirical_solubility(
-        assumptions["carbonation_temperature_k"], evaluated
+    if not 0 <= nacl <= carbonation.MAX_NACL_MOL_KG:
+        raise ValueError(f"Carbonation outside the #517 NaCl sweep: {nacl:g} mol/kg")
+    s = carbonation.saturation_molality(
+        assumptions["carbonation_temperature_k"], nacl, assumptions
     )
     mother = {
         "Li": 2 * s * water,
-        "Na": (nacl + 1) * water,
-        "C": (GE_EXCESS_SODA_ASH_MOL_KG + s) * water,
+        "Na": (nacl + 2 * carbonation.EXCESS_CARBONATE_MOL_KG) * water,
+        "C": (carbonation.EXCESS_CARBONATE_MOL_KG + s) * water,
     }
     purge = {e: n * (1 - recycle) for e, n in mother.items()}
     product = (liquor["Li"] - purge["Li"]) / 2
@@ -88,14 +58,9 @@ def accounts(liquor, assumptions, *, nacl_coordinate=None):
         raise ValueError("Concentration input is below Li2CO3 saturation")
     if carbonate < 0:
         raise ValueError("Carbonation soda ash is negative")
-    coordinates = (
-        {"raw_mother_nacl_mol_kg": nacl, "evaluated_nacl_mol_kg": evaluated}
-        if evaluated is not nacl
-        else {}
-    )
-    return coordinates | {
+    return {
         "product_li2co3_mol": product,
-        "ge_li2co3_mol_kg": s,
+        "li2co3_solubility_mol_kg": s,
         "mother_liquor_mol": mother,
         "mother_purge_mol": purge,
         "mother_nacl_mol_kg": nacl,
@@ -130,8 +95,8 @@ def liquor_properties(fs):
     }
 
 
-def connect(fs, liquor, assumptions, candidate, owner):
-    """Connected concentrate → Mixer/Precipitator/Separator with a fixed Ge interval."""
+def connect(fs, liquor, assumptions, owner):
+    """Connected concentrate → Mixer/Precipitator/Separator with pure-solid ePC-SAFT equilibrium."""
     # The Precipitator is the physical reactor: concentrate, soda ash and recycled mother liquor enter;
     # 2 mol Li and 1 mol C leave per mol Li2CO3; the purge closes steady-state Li, Na, Cl, C and water.
     water = brines.WATER_MOLAR_MASS_KG
@@ -193,30 +158,29 @@ def connect(fs, liquor, assumptions, candidate, owner):
     product = carbon.reactor.precipitate_state_block[0].flow_mol_comp["Li2CO3"]
     product.setlb(0.0)
     carbon.water_kg = Expression(expr=mother["H2O"] * water)
-    lo, hi = candidate["carbonation_interval_mol_kg"]
-    carbon.nacl_mol_kg = Var(bounds=(0.0, 3.0), initialize=owner["mother_nacl_mol_kg"])
+    carbon.nacl_mol_kg = Var(
+        bounds=(assumptions["concentrate_li_mol_kg"], carbonation.MAX_NACL_MOL_KG),
+        initialize=owner["mother_nacl_mol_kg"],
+    )
     carbon.salt_balance = Constraint(
         expr=carbon.nacl_mol_kg * carbon.water_kg == mother["Cl"]
     )
-    carbon.interval = Constraint(expr=(lo, carbon.nacl_mol_kg, hi))
-    s0, s1 = (
-        carbonation.empirical_solubility(assumptions["carbonation_temperature_k"], salt)
-        for salt in (lo, hi)
+    carbon.solid_amount = carbonation.solid_amount_function()
+    carbon.solubility_mol_kg = Expression(
+        expr=carbonation.dissolved_li2co3(
+            carbon.solid_amount,
+            assumptions["carbonation_temperature_k"],
+            carbon.nacl_mol_kg,
+            assumptions,
+        )
     )
-    carbon.solubility_mol_kg = Var(
-        domain=NonNegativeReals, initialize=owner["ge_li2co3_mol_kg"]
-    )
-    carbon.interpolation = Constraint(
-        expr=carbon.solubility_mol_kg
-        == s0 + (s1 - s0) * (carbon.nacl_mol_kg - lo) / (hi - lo)
-    )
-    # Ge 2025 Table 4 NaCl series: residual Li is twice the Li2CO3 solubility at 0.5 mol/kg added Na2CO3.
     carbon.lithium_solubility = Constraint(
         expr=mother["Li"] == 2 * carbon.solubility_mol_kg * carbon.water_kg
     )
     carbon.excess_carbonate = Constraint(
         expr=mother["C"]
-        == (GE_EXCESS_SODA_ASH_MOL_KG + carbon.solubility_mol_kg) * carbon.water_kg
+        == (carbonation.EXCESS_CARBONATE_MOL_KG + carbon.solubility_mol_kg)
+        * carbon.water_kg
     )
     carbon.carbonate_depletion = Constraint(expr=inlet["C"] - mother["C"] == product)
     carbon.product_mol = Expression(expr=product)

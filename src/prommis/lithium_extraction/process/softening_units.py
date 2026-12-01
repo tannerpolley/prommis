@@ -14,6 +14,7 @@ from prommis.lithium_extraction.paths import REPO_ROOT
 
 ANALYSIS = REPO_ROOT / "analyses/prototypes/hbta_topo_ms2_prototype"
 RESULTS = ANALYSIS / "results"
+WANG_ZHOU_REFERENCE = "full_chain_wang_zhou_results.json"
 PARAMETERS = json.loads((ANALYSIS / "inputs/full_chain_parameters.json").read_text())
 
 
@@ -98,12 +99,6 @@ def run(args):
             raise ValueError(
                 "All 16 extraction units (48 cascades) are required before costing"
             )
-        if json.loads((RESULTS / "carbonation_summary.json").read_text())[
-            "falsifier_passed"
-        ]:
-            raise ValueError(
-                "Empirical fallback is authorized only after the failed Pitzer comparison"
-            )
         rows = [r for unit in extraction.values() for r in unit["values"]]
         costs = {}
         for case in ("base", "optimistic"):
@@ -130,7 +125,7 @@ def run(args):
                 eligible, key=lambda item: item[0]["operating_usd_kg_li"]
             )
         costs["wall_time_seconds"] = time.perf_counter() - started
-        write("full_chain_results.json", costs)
+        write(WANG_ZHOU_REFERENCE, costs)
         _write_csv(
             RESULTS / "full_chain_extraction.csv",
             [

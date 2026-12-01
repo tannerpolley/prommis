@@ -128,9 +128,7 @@ def build_flowsheet(
     ):
         raise ValueError(f"Unsupported explicit packet {packet_id!r} for {solvent}")
     if basis == "packet":
-        packet_id = packet_id or next(iter(ion_basis.PACKETS))
-        ion_basis.select(packet_id)
-    ion_basis.use(basis)
+        packet_id = packet_id or ion_basis.FIGIEL_PACKET
     cations = {e: feed["model_feed"].get(e, 0) for e in rc.ION if e != "Cl"}
     constants = scenario["ln_K_Li_Mg_Ca"]
     mixture, problem, aqueous, organic, species, _, _, _ = rc.build_problem(
@@ -140,6 +138,7 @@ def build_flowsheet(
         constants,
         organic_to_aqueous=ratio,
         sr_decade=scenario["Sr_decade"],
+        packet_id=packet_id,
     )
     totals = {"sites_total_mol": sites * ratio, "buphen_total_mol": b * ratio}
     fixed_species = (rc.ION["Cl"][0], "naa", "buphen") + (
@@ -198,13 +197,6 @@ def build_flowsheet(
             omitted[name] = "dependent on preceding source moiety rows on this support"
 
     def certify(inlet, outlet):
-        if basis == "packet" and ion_basis.PACKET_ID != packet_id:
-            ion_basis.select(packet_id)
-            ion_basis.use(basis)
-        elif rc.HELD_BASIS != (basis != "packet") or ("Sr" in rc.COMPLEX) != (
-            basis == "held_explicit_sr"
-        ):
-            ion_basis.use(basis)
         v = inlet["diluent"] / (organic["diluent"] / ratio)
         aqueous_volume = inlet["water"] / aqueous["water"] if aqueous_return else 1.0
         total_sites = sum(rc.MOIETIES["A"].get(s, 0) * n for s, n in inlet.items()) / v
@@ -223,6 +215,7 @@ def build_flowsheet(
             organic_to_aqueous=v / aqueous_volume,
             loading=loaded,
             sr_decade=scenario["Sr_decade"],
+            packet_id=packet_id,
         )
         direct_amounts = [
             {s: amount * aqueous_volume for s, amount in phase.items()}
@@ -267,6 +260,7 @@ def build_flowsheet(
     model.fs.aqueous_volume = Expression(
         expr=model.fs.boundary["water"] / aqueous["water"] if aqueous_return else 1.0
     )
+    model._packet_id = packet_id
     model._aqueous_return = aqueous_return
     model._design_range = design_range
     model._raiguel_recipe = raiguel_recipe

@@ -110,6 +110,7 @@ def build(
             design["B"],
             design["ln_K_Li_Mg_Ca"],
             organic_to_aqueous=design["O_A"],
+            packet_id=model._packet_id,
         )
         profile = {
             s: sum(p.get(s, 0) for p in initial["amounts_mol"])

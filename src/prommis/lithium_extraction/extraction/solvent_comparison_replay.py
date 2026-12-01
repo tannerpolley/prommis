@@ -231,8 +231,7 @@ def d2(basis):
         d2ehdtpa_buphen_figiel_chloride as cf,
     )
 
-    cf.select("figiel-2025-chloride-activity-refit/2")
-    cf.use({"held": "held_explicit_sr", "figiel": "packet"}[basis])
+    packet_id = cf.FIGIEL_PACKET if basis == "figiel" else None
     folder = (
         cs.ANALYSIS
         / "results"
@@ -280,12 +279,13 @@ def d2(basis):
                     feed["Na"] = (0 if r["point"] == "0" else float(source["x"])) / (
                         1000 * cs.M_NACL
                     )
-                value = rc.solve(feed, s["sites_mol_L"], b, q)
+                value = rc.solve(feed, s["sites_mol_L"], b, q, packet_id=packet_id)
             else:
                 sites = float(source["d2ehdtpa_mol_L_organic"])
                 value = rc.solve(
                     *cs.conditions(source, 1e-6 if r["figure"] == "10" else 0),
                     q,
+                    packet_id=packet_id,
                     loading={"Li": sites} if r["figure"] == "10" else None,
                 )
             alpha = value["alpha"][r["series"][3:]]
@@ -308,7 +308,10 @@ def d2(basis):
                 )
                 if r["figure"] == "10":
                     other = rc.solve(
-                        *cs.conditions(source, 1e-7), q, loading={"Li": sites}
+                        *cs.conditions(source, 1e-7),
+                        q,
+                        packet_id=packet_id,
+                        loading={"Li": sites},
                     )
                     result["alpha_model_Na_1e_7"] = other["alpha"][r["series"][3:]]
                     result["Na_trace_falsifier_decade"] = math.log10(

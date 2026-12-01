@@ -56,16 +56,18 @@ def read(path):
 TABLE = {r["element"]: r for r in read(REFERENCE / "table1.csv")}
 
 
-def state(name, q):
+def state(name, q, *, packet_id=None):
     s = BASIS["states"][name]
-    return solve(s["feed_mol_L"], s["sites_mol_L"], s["buphen_mol_L"], q)
+    return solve(
+        s["feed_mol_L"], s["sites_mol_L"], s["buphen_mol_L"], q, packet_id=packet_id
+    )
 
 
-def residual(q, alternative):
-    table = state("table1", q)
+def residual(q, alternative, *, packet_id=None):
+    table = state("table1", q, packet_id=packet_id)
     values = [table["D"]["Li"]]
     if alternative == "fig7_exchange":
-        fig = state("fig7", q)
+        fig = state("fig7", q, packet_id=packet_id)
         values += [fig["D"][e] / fig["D"]["Li"] ** 2 for e in ("Mg", "Ca")]
         targets = [float(TABLE["Li"]["D"]), *GROUPS]
     else:
@@ -77,12 +79,12 @@ def residual(q, alternative):
     return np.log10(np.array(values) / targets)
 
 
-def fit(alternative, start):
-    path = RESULTS / f"{alternative}_start{start}.json"
+def fit(alternative, start, *, packet_id=None, out_dir=RESULTS, labels=LABELS):
+    path = out_dir / f"{alternative}_start{start}.json"
     if path.exists():
         print(f"Retained fit: {path}", flush=True)
         return
-    progress = RESULTS / f"{alternative}_start{start}_progress.jsonl"
+    progress = out_dir / f"{alternative}_start{start}_progress.jsonl"
     initial = (
         json.loads(progress.read_text().splitlines()[-1])["q"]
         if progress.exists()
@@ -90,8 +92,8 @@ def fit(alternative, start):
     )
 
     def evaluate(q):
-        r = residual(q, alternative)
-        record = {"q": q.tolist(), "residual_decade": r.tolist(), **LABELS}
+        r = residual(q, alternative, packet_id=packet_id)
+        record = {"q": q.tolist(), "residual_decade": r.tolist(), **labels}
         with progress.open("a") as stream:
             stream.write(json.dumps(record) + "\n")
         print(json.dumps(record), flush=True)
@@ -110,8 +112,10 @@ def fit(alternative, start):
     jacobian = np.column_stack(
         [
             (
-                residual(result.x + np.eye(3)[j] * h, alternative)
-                - residual(result.x - np.eye(3)[j] * h, alternative)
+                residual(result.x + np.eye(3)[j] * h, alternative, packet_id=packet_id)
+                - residual(
+                    result.x - np.eye(3)[j] * h, alternative, packet_id=packet_id
+                )
             )
             / (2 * h)
             for j in range(3)
@@ -130,7 +134,7 @@ def fit(alternative, start):
         "condition_number": float(singular[0] / singular[-1]),
         "solver_message": result.message,
         "nfev": result.nfev,
-        **LABELS,
+        **labels,
     }
     accepted = (
         record["rank"] == 3
@@ -146,19 +150,21 @@ def fit(alternative, start):
         )
 
 
-def score():
+def score(*, packet_id=None, out_dir=RESULTS, labels=LABELS):
     fits = [
-        json.loads((RESULTS / f"fig7_exchange_start{i}.json").read_text())
+        json.loads((out_dir / f"fig7_exchange_start{i}.json").read_text())
         for i in range(3)
     ]
     for i, record in enumerate(fits):
-        (RESULTS / f"fig7_exchange_start{i}.json").write_text(
-            json.dumps({**record, **LABELS}, indent=2) + "\n"
+        (out_dir / f"fig7_exchange_start{i}.json").write_text(
+            json.dumps({**record, **labels}, indent=2) + "\n"
         )
     q = np.array(fits[0]["ln_K_Li_Mg_Ca"])
     spread = float(np.max(np.ptp([r["ln_K_Li_Mg_Ca"] for r in fits], axis=0)))
     assert spread <= 1e-6, spread
-    table, fig = state("table1", q), state("fig7", q)
+    table, fig = state("table1", q, packet_id=packet_id), state(
+        "fig7", q, packet_id=packet_id
+    )
     f1 = []
     for e, null in (("Mg", 690), ("Ca", 1608)):
         target, model = float(TABLE[e]["alpha_prose"]), table["alpha"][e]
@@ -180,12 +186,12 @@ def score():
                 "issue_null_error_decade": 0.06383 if e == "Mg" else -0.15354,
                 "table_locator": TABLE[e]["table_locator"],
                 "prose_locator": TABLE[e]["prose_locator"],
-                **LABELS,
+                **labels,
             }
         )
-    write_csv("f1.csv", f1)
+    write_csv("f1.csv", f1, out_dir=out_dir)
     f2, certificates = [], [
-        {"state": name, **r["certificate"], **LABELS}
+        {"state": name, **r["certificate"], **labels}
         for name, r in (("table1", table), ("fig7_endpoint", fig))
     ]
     for figure in (7, 9):
@@ -205,7 +211,7 @@ def score():
                         + BASIS["molar_masses_kg_mol"]["Cl"]
                     )
                 )
-            result = solve(feed, s["sites_mol_L"], b, q)
+            result = solve(feed, s["sites_mol_L"], b, q, packet_id=packet_id)
             e = row["series"].split("/")[1]
             model, observed = result["alpha"][e], float(row["alpha"])
             error = math.log10(model / observed)
@@ -228,18 +234,18 @@ def score():
                     "slope_included": figure == 9 and int(row["point"]) > 0,
                     "locator": row["locator"],
                     "condition_label": "2.5/20 vol% octanols; calibration 5/20; modifiers implicit",
-                    **LABELS,
+                    **labels,
                 }
             )
             certificates.append(
                 {
                     "state": f"fig{figure}_{row['series']}_{row['point']}",
                     **result["certificate"],
-                    **LABELS,
+                    **labels,
                 }
             )
-    write_csv("f2.csv", f2)
-    write_csv("reactive_certificates.csv", certificates)
+    write_csv("f2.csv", f2, out_dir=out_dir)
+    write_csv("reactive_certificates.csv", certificates, out_dir=out_dir)
     slopes = []
     for series in ("Li/Mg", "Li/Ca"):
         rows = [r for r in f2 if r["series"] == series and r["slope_included"]]
@@ -255,10 +261,10 @@ def score():
                 "observed_slope": observed,
                 "difference": model - observed,
                 "basis": "d log10(alpha) / d log10(equilibrium aqueous Na molality); dimensionless",
-                **LABELS,
+                **labels,
             }
         )
-    write_csv("f2_na_slopes.csv", slopes)
+    write_csv("f2_na_slopes.csv", slopes, out_dir=out_dir)
     summary = {
         "max_start_spread_ln_K": spread,
         "fig7_endpoint": fig,
@@ -267,7 +273,7 @@ def score():
         "F2_passed": all(r["passed"] for r in f2),
         "F2_points_passed": sum(r["passed"] for r in f2),
         "F2_points": len(f2),
-        **LABELS,
+        **labels,
     }
     summary["table1_alpha_Li_Na"] = (
         table["D"]["Li"]
@@ -283,7 +289,7 @@ def score():
         summary["holdout_support"] = (
             "none; F1 failed; Fig7-exchange and Table1 calibrations are alternatives"
         )
-        paths = [RESULTS / f"table1_start{i}.json" for i in range(3)]
+        paths = [out_dir / f"table1_start{i}.json" for i in range(3)]
         if all(p.exists() for p in paths):
             fallback = [json.loads(p.read_text()) for p in paths]
             spread = float(
@@ -296,16 +302,16 @@ def score():
                 "max_start_spread_ln_K": spread,
                 "table1": result,
                 "holdout_support": "none; all Table1 targets fitted",
-                **LABELS,
+                **labels,
             }
-            (RESULTS / "fallback_summary.json").write_text(
+            (out_dir / "fallback_summary.json").write_text(
                 json.dumps(record, indent=2) + "\n"
             )
         else:
             summary["fallback_pending"] = (
                 "Run --alternative table1 --start 0, 1, 2; original F1/F2 failures remain."
             )
-    (RESULTS / "calibration_summary.json").write_text(
+    (out_dir / "calibration_summary.json").write_text(
         json.dumps(summary, indent=2) + "\n"
     )
     print(json.dumps(summary), flush=True)
@@ -332,7 +338,7 @@ def conditions(row, na_trace=0.0):
     )
 
 
-def score_holdouts(ln_k, out_dir, labels):
+def score_holdouts(ln_k, out_dir, labels, *, packet_id=None):
     """#210 Raiguel Fig. 8 and 25 °C Fig. 10 holdouts on frozen ln K; writes only out_dir/holdout_scores.csv."""
     s = BASIS["states"]["fig9"]
     for row in (
@@ -343,9 +349,9 @@ def score_holdouts(ln_k, out_dir, labels):
             "Na": (0 if row["point"] == "0" else float(row["source_x"]))
             / (1000 * M_NACL),
         }
-        model = solve(feed, s["sites_mol_L"], s["buphen_mol_L"], ln_k)["alpha"][
-            row["series"][3:]
-        ]
+        model = solve(
+            feed, s["sites_mol_L"], s["buphen_mol_L"], ln_k, packet_id=packet_id
+        )["alpha"][row["series"][3:]]
         if abs(model / float(row["alpha_model"]) - 1) > 1e-9:
             raise RuntimeError(
                 f"F2 reproduction fails at {row['series']} point {row['point']}: {model}"
@@ -400,7 +406,9 @@ def score_holdouts(ln_k, out_dir, labels):
         REFERENCE / "figure8.csv"
     ):  # recorded D2EHDTPA = feed LiCl; one solve serves both series
         feed, sites, b = conditions(row)
-        result = solved[sites] = solved.get(sites) or solve(feed, sites, b, ln_k)
+        result = solved[sites] = solved.get(sites) or solve(
+            feed, sites, b, ln_k, packet_id=packet_id
+        )
         o = result["amounts_mol"][1]  # mol per litre organic at O/A 1
         extra = {
             "below_ms2_design_site_range": sites < 0.020,
@@ -444,6 +452,7 @@ def score_holdouts(ln_k, out_dir, labels):
                 solve(
                     *conditions(row, eps),
                     ln_k,
+                    packet_id=packet_id,
                     loading={"Li": float(row["d2ehdtpa_mol_L_organic"])},
                 )
                 for eps in (1e-6, 1e-7)
@@ -490,15 +499,16 @@ def main():
             RESULTS,
             LABELS,
         )
-        cf.select("figiel-2025-chloride-activity-refit/2")
-        cf.use("packet")
-        score_holdouts(
-            json.loads((cf.OUT / "fig7_exchange_start0.json").read_text())[
-                "ln_K_Li_Mg_Ca"
-            ],
-            cf.OUT,
-            cf.cs.LABELS,
-        )
+        packet_id = cf.FIGIEL_PACKET
+        directory = cf.packet_directory(packet_id).parent
+        labels = LABELS | {
+            "activity_error_label": cf.packet_label(packet_id),
+            "aqueous_basis": "packet",
+        }
+        q = json.loads((directory / "fig7_exchange_start0.json").read_text())[
+            "ln_K_Li_Mg_Ca"
+        ]
+        score_holdouts(q, directory, labels, packet_id=packet_id)
         return
     (INPUTS / "reactive_parameters.json").write_text(
         json.dumps(payload(), indent=2) + "\n"

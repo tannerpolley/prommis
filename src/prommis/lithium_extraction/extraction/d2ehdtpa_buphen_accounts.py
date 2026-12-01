@@ -115,11 +115,15 @@ def extract(
     start=None,
     progress=None,
     resume_sweeps=0,
+    feed=None,
+    packet_id=None,
+    labels=LABELS,
 ):
     """Available NaA sites after H2S; unavailable HA/NaHS carried outside the Engine."""
     sites = site_supply(buphen, S, v, stage_count)
-    feed = ms2_feed()
-    fresh = {e: 0.0 for e in rc.COMPLEX}
+    feed = ms2_feed() if feed is None else feed
+    complexes = {e: c for e, c in rc.COMPLEX.items() if e in feed}
+    fresh = dict.fromkeys(complexes, 0.0)
 
     def solve_stage(k, aqueous, entering, guess):
         result = rc.solve(
@@ -130,17 +134,18 @@ def extract(
             organic_to_aqueous=v,
             loading=entering,
             sr_decade=sr_decade,
+            packet_id=packet_id,
         )
         aq, org = result["amounts_mol"]
         out_aq = {e: aq[rc.ION[e][0]] for e in feed}
-        out_org = {e: org[c] / v for e, c in rc.COMPLEX.items()}
+        out_org = {e: org[c] / v for e, c in complexes.items()}
         row = {
             "stage": k + 1,
             "D": result["D"],
             "certificate": result["certificate"],
             "amounts_mol": result["amounts_mol"],
             "free_B_mol_L": org["buphen"] / v,
-            **LABELS,
+            **labels,
         }
         return out_aq, out_org, row, None
 
@@ -164,7 +169,7 @@ def extract(
         sites_mol_L=sites,
         loaded_Na_mol_L=loaded_na,
         li_extraction_fraction=1 - aq["Li"] / feed["Li"],
-        **LABELS,
+        **labels,
     )
     return result
 
@@ -187,6 +192,8 @@ def separated_losses(
     *,
     modifier_fractions=HISTORICAL_OCTANOL_FRACTIONS,
     aqueous_volume=1.0,
+    buphen_partition=BUPHEN_ORGANIC_AQUEOUS_PARTITION,
+    octanol_dissolution_fraction=1.0,
 ):
     """Losses in kg/raw L from the actual separated species and nominal diluent formulation."""
     masses = MOLAR_MASS_KG_MOL
@@ -194,7 +201,7 @@ def separated_losses(
     losses = {
         "BuPhen_dissolution": aqueous_volume
         * free_b_concentration
-        / BUPHEN_ORGANIC_AQUEOUS_PARTITION
+        / buphen_partition
         * masses["BuPhen"],
         "BuPhen_entrainment": sum(
             rc.MOIETIES["B"].get(s, 0) * n for s, n in lost.items()
@@ -211,7 +218,10 @@ def separated_losses(
     for k in ("octanol_1", "octanol_2"):
         row = BASIS[k]
         losses[k + "_dissolution"] = (
-            aqueous_volume * row["pure_water_solubility_kg_m3"] / 1000
+            aqueous_volume
+            * row["pure_water_solubility_kg_m3"]
+            * octanol_dissolution_fraction
+            / 1000
         )
         losses[k + "_entrainment"] = (
             entrained * modifier_fractions[k] * row["density_kg_L"]
@@ -395,6 +405,12 @@ def accounts(
                 entrained,
                 modifier_fractions=modifiers,
                 aqueous_volume=aqueous_volume,
+                buphen_partition=case_assumptions.get(
+                    "buphen_partition", BUPHEN_ORGANIC_AQUEOUS_PARTITION
+                ),
+                octanol_dissolution_fraction=case_assumptions.get(
+                    "octanol_dissolution_fraction", 1.0
+                ),
             ).items()
         }
     costs = {

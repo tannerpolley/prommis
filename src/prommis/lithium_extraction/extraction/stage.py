@@ -63,6 +63,13 @@ from prommis.lithium_extraction.process import (
     retained_references as references,
 )
 
+KKT_LIMITS = {
+    "stationarity": 1e-7,
+    "complementarity": 1e-7,
+    "feasibility": 1e-8,
+    "multiplier_sign": 1e-8,
+}
+
 
 @dataclass
 class Chemistry:
@@ -626,6 +633,8 @@ def solve(
     hessian="exact",
     fixed_replay=False,
     debit=None,
+    max_iterations=50,
+    max_evaluations=512,
 ):
     """Exact Hessians by default; the caller's wall timer includes build, initialization and certificates.
 
@@ -645,7 +654,7 @@ def solve(
         "constr_viol_tol": 1e-12 / max(1.0, value(model.fs.washed_feed_l_per_raw_l)),
         "dual_inf_tol": 1e-7,
         "compl_inf_tol": 1e-7,
-        "max_iter": 50,
+        "max_iter": max_iterations,
         "acceptable_iter": 0,
         "bound_push": 1e-8,
         "bound_frac": 1e-8,
@@ -701,23 +710,29 @@ def solve(
                         if scaled
                         else {}
                     ),
+                    max_evaluations=max_evaluations,
                 )
             except RuntimeError as error:
-                if scaled or any(
-                    m in str(error).lower()
-                    for m in (
-                        "local infeasibility",
-                        "infeasible",
-                        "diverging",
-                        "512",
-                        "time exceeded",
+                if (
+                    scaled
+                    or str(error).startswith("IPOPT exhausted ")
+                    or any(
+                        m in str(error).lower()
+                        for m in (
+                            "local infeasibility",
+                            "infeasible",
+                            "diverging",
+                            "time exceeded",
+                        )
                     )
                 ):
                     raise
                 for variable, amount in start:
                     variable.set_value(amount, skip_validation=True)
     if fixed_replay:
-        return _bounded_fixed_solve(model, directory, options)
+        return _bounded_fixed_solve(
+            model, directory, options, max_evaluations=max_evaluations
+        )
     start = [(v, v.value) for v in model.component_data_objects(Var)]
     started = time.monotonic()
     attempt, result = "unscaled", _ipopt(model, directory, options)
@@ -749,14 +764,9 @@ def solve(
             + json.dumps(attempts)
         )
     diagnostics = _kkt(model, directory / "ipopt.log")
-    limits = {
-        "stationarity": 1e-7,
-        "complementarity": 1e-7,
-        "feasibility": 1e-8,
-        "multiplier_sign": 1e-8,
-    }
     if any(
-        not np.isfinite(diagnostics[k]) or diagnostics[k] > v for k, v in limits.items()
+        not np.isfinite(diagnostics[k]) or diagnostics[k] > v
+        for k, v in KKT_LIMITS.items()
     ):
         raise RuntimeError(f"KKT limits failed: {diagnostics}")
     model._solved_values = solved_values(model)
@@ -781,7 +791,7 @@ def configure_asl():
             AmplInterface.libname = str(library)
 
 
-def _bounded_fixed_solve(model, directory, options):
+def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
     """Count full NLP evaluations, including trial points, under #447's single start."""
     import cyipopt
     from pyomo.contrib.pynumero.algorithms.solvers.cyipopt_solver import CyIpoptSolver
@@ -789,10 +799,70 @@ def _bounded_fixed_solve(model, directory, options):
 
     configure_asl()
 
+    def progress():
+        rows = (
+            re.findall(
+                r"^\s*\d+r?\s+-?[0-9.e+-]+\s+[0-9.e+-]+\s+[0-9.e+-]+.*$",
+                log.read_text(),
+                re.MULTILINE,
+            )
+            if log.is_file()
+            else []
+        )
+        return dict(
+            last_iteration=rows[-1].strip() if rows else None,
+            primal_infeasibility_history=[float(line.split()[2]) for line in rows],
+        )
+
+    def retain_primal(primals, amounts, *, source):
+        variables, constraints = nlp.get_pyomo_variables(), nlp.get_pyomo_constraints()
+        model._solve.update(
+            last_state={
+                v.name: float(x)
+                for v, x in zip(variables, primals, strict=True)
+                if np.isfinite(x)
+            },
+            last_state_source=source,
+        )
+        if amounts is None:
+            return
+        lower, upper = nlp.constraints_lb(), nlp.constraints_ub()
+        violations = np.maximum(np.maximum(lower - amounts, amounts - upper), 0.0)
+        worst = sorted(
+            np.flatnonzero(np.isfinite(violations)),
+            key=lambda i: violations[i],
+            reverse=True,
+        )[:8]
+        from idaes.core.util.scaling import (
+            get_constraint_transform_applied_scaling_factor,
+        )
+
+        model._solve["largest_constraint_violations"] = {
+            constraints[i].name: float(violations[i]) for i in worst
+        }
+        residuals = []
+        for i in worst:
+            c = constraints[i]
+            scale = get_constraint_transform_applied_scaling_factor(c, default=1.0)
+            residuals.append(
+                dict(
+                    name=c.name,
+                    residual=float(violations[i] / scale),
+                    value=float(amounts[i] / scale),
+                    lower=float(lower[i] / scale) if np.isfinite(lower[i]) else None,
+                    upper=float(upper[i] / scale) if np.isfinite(upper[i]) else None,
+                    scaled_residual=float(violations[i]),
+                    scale_factor=scale,
+                    units=str(units.get_units(c.body)),
+                )
+            )
+        model._solve["constraint_residuals"] = residuals
+
     class CountedNLP(PyomoNLP):
         evaluations = 0
         evaluation_errors = 0
         last_evaluation_error = None
+        last_constraints = None
 
         def __getattribute__(self, name):
             method = super().__getattribute__(name)
@@ -805,11 +875,19 @@ def _bounded_fixed_solve(model, directory, options):
             ):
 
                 def counted(*args, **kwargs):
-                    if self.evaluations >= 512:
-                        raise RuntimeError("IPOPT exhausted 512 NLP evaluations")
+                    if self.evaluations >= max_evaluations:
+                        raise RuntimeError(
+                            f"IPOPT exhausted {max_evaluations} NLP evaluations"
+                        )
                     self.evaluations += 1
                     try:
-                        return method(*args, **kwargs)
+                        result = method(*args, **kwargs)
+                        if name == "evaluate_constraints":
+                            self.last_constraints = (
+                                self.get_primals().copy(),
+                                result.copy(),
+                            )
+                        return result
                     except PyNumeroEvaluationError as error:
                         self.evaluation_errors += 1
                         self.last_evaluation_error = dict(
@@ -843,26 +921,20 @@ def _bounded_fixed_solve(model, directory, options):
         problem = UnscaledCyIpoptNLP(nlp, halt_on_evaluation_error=False)
         x, info = CyIpoptSolver(problem, options | {"output_file": str(log)}).solve()
     except (RuntimeError, PyNumeroEvaluationError) as error:
-        progress = (
-            re.findall(
-                r"^\s*\d+r?\s+-?[0-9.e+-]+\s+[0-9.e+-]+\s+[0-9.e+-]+.*$",
-                log.read_text(),
-                re.MULTILINE,
-            )
-            if log.is_file()
-            else []
-        )
         model._solve = {
             "termination": "unresolved",
             "attempt": name,
             "full_nlp_evaluations": nlp.evaluations,
-            "full_nlp_evaluation_limit": 512,
-            "last_iteration": progress[-1].strip() if progress else None,
+            "full_nlp_evaluation_limit": max_evaluations,
             "reason": str(error),
             "options": options,
             "evaluation_errors": nlp.evaluation_errors,
             "last_evaluation_error": nlp.last_evaluation_error,
         }
+        if hasattr(model, "_plant_inputs"):
+            model._solve.update(progress())
+            point = nlp.last_constraints or (nlp.get_primals(), None)
+            retain_primal(*point, source="last completed constraint evaluation")
         raise
     variables, constraints = nlp.get_pyomo_variables(), nlp.get_pyomo_constraints()
     for variable, amount, zl, zu in zip(
@@ -882,56 +954,40 @@ def _bounded_fixed_solve(model, directory, options):
         "options": options,
         "attempts": [attempt],
         "full_nlp_evaluations": nlp.evaluations,
-        "full_nlp_evaluation_limit": 512,
+        "full_nlp_evaluation_limit": max_evaluations,
         "evaluation_errors": nlp.evaluation_errors,
         "last_evaluation_error": nlp.last_evaluation_error,
         "ipopt_version": ".".join(map(str, cyipopt.IPOPT_VERSION)),
         "washed_feed_l_per_raw_l": value(model.fs.washed_feed_l_per_raw_l),
     }
-    if info["status"] != 0:
+    diagnostics = None
+    if info["status"] == 0 or (info["status"] == 1 and hasattr(model, "_plant_inputs")):
+        diagnostics = _kkt(model, log)
+        model._solve["kkt"] = diagnostics
+    passes = diagnostics is not None and all(
+        np.isfinite(diagnostics[k]) and diagnostics[k] <= v
+        for k, v in KKT_LIMITS.items()
+    )
+    # The existing plant KKT limits and independent certificates determine
+    # whether an IPOPT acceptable point has adequate numerical closure.
+    if not passes:
         if hasattr(model, "_plant_inputs"):
-            model._solve["last_state"] = {
-                v.name: float(n)
-                for v, n in zip(variables, x, strict=True)
-                if np.isfinite(n)
-            }
-            # On a CPU stop the callback wrapper can return a zero-filled g.
-            # Evaluate the actual returned primal before interpreting capacity or flow bounds.
+            model._solve.update(progress())
+            # IPOPT can return a zero-filled constraint vector on a CPU stop.
+            # Re-evaluate its returned primal for diagnosis outside the solver budget.
             nlp.set_primals(x)
             try:
-                amount = nlp.evaluate_constraints()
-            except (RuntimeError, PyNumeroEvaluationError) as error:
+                amount = PyomoNLP.evaluate_constraints(nlp)
+            except PyNumeroEvaluationError as error:
+                amount = None
                 model._solve["returned_constraint_evaluation"] = str(error)
-                model._solve.update(
-                    evaluation_errors=nlp.evaluation_errors,
-                    last_evaluation_error=nlp.last_evaluation_error,
-                )
-            else:
-                lower, upper = nlp.constraints_lb(), nlp.constraints_ub()
-                violation = np.maximum(np.maximum(lower - amount, amount - upper), 0.0)
-                worst = sorted(
-                    np.flatnonzero(np.isfinite(violation)),
-                    key=lambda i: violation[i],
-                    reverse=True,
-                )[:8]
-                model._solve["largest_constraint_violations"] = {
-                    constraints[i].name: float(violation[i]) for i in worst
-                }
-        raise RuntimeError(
-            f"IPOPT unresolved: {attempt}; {nlp.evaluations} NLP evaluations"
-        )
-    diagnostics = _kkt(model, log)
-    model._solve["kkt"] = diagnostics
-    limits = {
-        "stationarity": 1e-7,
-        "complementarity": 1e-7,
-        "feasibility": 1e-8,
-        "multiplier_sign": 1e-8,
-    }
-    if any(
-        not np.isfinite(diagnostics[k]) or diagnostics[k] > v for k, v in limits.items()
-    ):
+            retain_primal(x, amount, source="IPOPT returned primal")
+        if info["status"] != 0:
+            raise RuntimeError(
+                f"IPOPT unresolved: {attempt}; {nlp.evaluations} NLP evaluations"
+            )
         raise RuntimeError(f"KKT limits failed: {diagnostics}")
+    model._solve["termination"] = "optimal"
     nlp.set_primals(x)
     try:
         model._solve.update(outlet_jacobian(model, nlp, options["constr_viol_tol"]))
@@ -958,7 +1014,8 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
         # Evaluate state sensitivity conditional on the attained operating settings.
         controls = {id(v) for v in model._decisions.values()}
         controls.add(id(model.fs.mother_liquor_return.fraction))
-        if model._plant_inputs["mvr_configuration"] is None and hasattr(
+        inputs = model._plant_inputs
+        if not (inputs["mvr_configuration"] or inputs.get("three_effect")) and hasattr(
             model.fs, "concentration"
         ):
             controls.discard(id(model.fs.strip.aqueous_to_organic))

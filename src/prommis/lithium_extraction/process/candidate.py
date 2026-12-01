@@ -160,7 +160,7 @@ def unavailable(site):
 
 
 def salt_and_recovery_bounds(job, reference, maximum_return_fraction):
-    """Necessary Ge-domain bounds over the allowed HBTA/TOPO controls."""
+    """Necessary NaCl bounds over the allowed HBTA/TOPO controls."""
     from prommis.lithium_extraction.process import carbonation, flowsheet
 
     a = reference["full_process"]["assumptions"] | job.get("process_assumptions", {})
@@ -180,57 +180,29 @@ def salt_and_recovery_bounds(job, reference, maximum_return_fraction):
     minimum_ratio = a.get("strip_aqueous_to_organic_bounds", (ratio, ratio))[0]
     concentration = a["concentrate_li_mol_kg"]
     gross_acid = dose * minimum_ratio * b["organic_to_aqueous_ratio"][0]
-    knots = tuple(float(r["nacl_mol_kg"]) for r in carbonation.nacl_rows())
-    maximum_salt = knots[-1]
-
-    def purge_limit(salts):
-        solubility = max(
-            carbonation.empirical_solubility(a["carbonation_temperature_k"], m)
-            for m in salts
+    maximum_salt = carbonation.MAX_NACL_MOL_KG
+    # Returning scrub liquor or organic Li can make stripped Li exceed one pass of the feed.
+    if a.get("scrub_return") or a.get("return_lithium_in_organic"):
+        cleaned_li = inlet_li / (1 - maximum_return_fraction)
+    else:
+        cleaned_li = transfer * min(
+            inlet_li / (1 - maximum_return_fraction * transfer), capacity
         )
-        return min(maximum_return_fraction, 2 * solubility / concentration)
-
-    def unrecovered_salt(purge):
-        cleaned_li = transfer * min(inlet_li / (1 - purge * transfer), capacity)
-        # Gross strip water must cover the water retained in concentrate.
-        return max(dose, concentration * gross_acid / cleaned_li)
-
-    initial = unrecovered_salt(maximum_return_fraction)
-    lower = initial
-    if lower <= maximum_salt:
-        lower = max(
-            lower,
-            unrecovered_salt(purge_limit((lower, *(m for m in knots if m > lower)))),
-        )
-    intervals = []
-    for lo, hi in itertools.pairwise(
-        (concentration, *(m for m in knots if m > concentration))
-    ):
-        purge = purge_limit((lo, hi))
-        salt = unrecovered_salt(purge)
-        threshold = (salt - hi) / (salt - concentration) if salt > hi else 0.0
-        intervals.append(
-            dict(
-                interval_mol_kg=[lo, hi],
-                purge_li_fraction_upper=purge,
-                salt_without_recovery_lower_mol_kg=salt,
-                acid_recovery_fraction_lower=threshold,
-            )
-        )
+    salt = max(dose, concentration * gross_acid / cleaned_li)
+    acid_recovery = (
+        (salt - maximum_salt) / (salt - concentration) if salt > maximum_salt else 0.0
+    )
     return dict(
-        no_recovery_salt_lower_mol_kg=lower,
-        unrestricted_salt_lower_mol_kg=initial,
-        maximum_measured_nacl_mol_kg=maximum_salt,
-        recovery_bounds_by_interval=intervals,
-        minimum_acid_recovery_fraction_lower_bound=min(
-            r["acid_recovery_fraction_lower"] for r in intervals
-        ),
+        no_recovery_salt_lower_mol_kg=salt,
+        unrestricted_salt_lower_mol_kg=salt,
+        maximum_modeled_nacl_mol_kg=maximum_salt,
+        minimum_acid_recovery_fraction_lower_bound=acid_recovery,
     )
 
 
 def bound_disposition(job, reference, *, maximum_return_fraction=0.0):
     """A cell is infeasible only when a bound proves it over the whole design range (#201 campaign bounds)."""
-    from prommis.lithium_extraction.process import flowsheet
+    from prommis.lithium_extraction.process import carbonation, flowsheet
 
     design = SOLVENTS[job["solvent"]]["design"]
     bounds, target = (
@@ -279,6 +251,20 @@ def bound_disposition(job, reference, *, maximum_return_fraction=0.0):
             )
             return concentration * gross_acid_min / li_max
 
+        if a.get("scrub_return") or a.get("return_lithium_in_organic"):
+            evidence = salt_and_recovery_bounds(job, reference, maximum_return_fraction)
+            salt_min = (
+                acid_credit * concentration
+                + (1 - acid_credit) * evidence["no_recovery_salt_lower_mol_kg"]
+            )
+            if salt_min > evidence["maximum_modeled_nacl_mol_kg"]:
+                return dict(
+                    status="infeasible",
+                    reason="outside the #517 NaCl sweep on the lithium-return basis",
+                    minimum_mother_nacl_mol_kg=salt_min,
+                    **evidence,
+                )
+            return None
         salt_min = concentration * acid_credit + (
             1 - acid_credit
         ) * salt_without_recovery(maximum_return_fraction)
@@ -294,14 +280,14 @@ def bound_disposition(job, reference, *, maximum_return_fraction=0.0):
             elif evidence["minimum_acid_recovery_fraction_lower_bound"] > acid_credit:
                 return dict(
                     status="infeasible",
-                    reason="outside the carbonation data range at the acid-recovery target",
+                    reason="outside the #517 NaCl sweep at the acid-recovery target",
                     minimum_mother_nacl_mol_kg=salt_min,
                     **evidence,
                 )
-        if salt_min > 3:
+        if salt_min > carbonation.MAX_NACL_MOL_KG:
             return dict(
                 status="infeasible",
-                reason="carbonation outside the measured solubility data throughout decision bounds",
+                reason="carbonation outside the #517 NaCl sweep throughout decision bounds",
                 minimum_mother_nacl_mol_kg=salt_min,
                 **evidence,
             )
@@ -360,7 +346,9 @@ def interpolated(rows, n):
     return [rows[round(k * (len(rows) - 1) / max(n - 1, 1))] for k in range(n)]
 
 
-def build(job, fixed=None, *, pinned_reference=None, fit_constants=None):
+def build(
+    job, fixed=None, *, pinned_reference=None, fit_constants=None, cascade_feed=None
+):
     from prommis.lithium_extraction.extraction import set_c, stage
     from prommis.lithium_extraction.extraction import countercurrent as cc
 
@@ -448,21 +436,27 @@ def build(job, fixed=None, *, pinned_reference=None, fit_constants=None):
             )
         design["ln_k"] = constants
         if (
-            fixed and "stages" in fixed and not job.get("cold_start")
-        ):  # cold start: a direct cascade at this design
+            fixed
+            and "stages" in fixed
+            and not job.get("cold_start")
+            and cascade_feed is None
+        ):
             direct = direct_from_result(
                 fixed, job["stages"], front_end=job.get("front_end")
             )
         else:
-            start = (
-                None
-                if job.get("cold_start") and pinned_reference is not None
-                else reference.get("starting_profile")
-            )
+            start = reference.get("starting_profile")
+            if cascade_feed is not None or (
+                job.get("cold_start") and pinned_reference is not None
+            ):
+                start = None
             if start is not None:
                 start = {
                     k: interpolated(rows, job["stages"]) for k, rows in start.items()
                 }
+            feed_li, feed_na = cascade_feed or (
+                washed["aqueous_mol"][e] / washed["feed_l"] for e in ("Li", "Na")
+            )
             direct = cc.countercurrent(
                 constants,
                 reaction_set="C",
@@ -470,8 +464,8 @@ def build(job, fixed=None, *, pinned_reference=None, fit_constants=None):
                 organic_to_aqueous=design["organic_to_aqueous_ratio"],
                 extractant=c,
                 saponification_fraction=design["saponification_ratio"],
-                feed_li=washed["aqueous_mol"]["Li"] / washed["feed_l"],
-                feed_na=washed["aqueous_mol"]["Na"] / washed["feed_l"],
+                feed_li=feed_li,
+                feed_na=feed_na,
                 feed_acidity=cc.acidity_at_ph(washed["pH"]),
                 start=start,
                 packet_id=aqueous_packet,
@@ -768,7 +762,7 @@ def build_d2(
 
 def d2_simulation(job, directory, remaining, records, brine=None, start=None):
     """Run the historical D2 fixed or released design on its declared scope."""
-    from pyomo.environ import Var, value
+    from pyomo.environ import value
     from prommis.lithium_extraction.process import (
         whole_process as full_process,
         optimization,
@@ -845,20 +839,10 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
                 "downstream_admissible": False,
                 "reason": f"no carbonate product: {error}",
             }
-        interval = full_process.carbonation_interval(initial["mother_nacl_mol_kg"])
-        if interval is None:
-            if not certified:
-                result.update(d2.report(model, case=job["case"]))
-            return result | {
-                "downstream_admissible": False,
-                "reason": "no carbonate product: outside the measured solubility data",
-            }
         extraction_strip_solve = result["solve"]
         if not recycle:
             d2.decisions(model)
-        full_process.connect_units(
-            model, initial=initial, assumptions=a, selection=interval
-        )
+        full_process.connect_units(model, initial=initial, assumptions=a)
         stopping_point = "solve"
         stage.solve(
             model,
@@ -867,8 +851,7 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
             fixed_replay=fixed_replay,
         )
         starting = optimization.rule_values(model) | {
-            "design": {k: value(v) for k, v in model._decisions.items()},
-            "carbonation_interval_mol_kg": list(interval),
+            "design": {k: value(v) for k, v in model._decisions.items()}
         }
         if job["phase"] == "selected":
             stopping_point = "optimization"
@@ -878,53 +861,6 @@ def d2_simulation(job, directory, remaining, records, brine=None, start=None):
                 minimum_li_extraction=job.get("minimum_li_extraction"),
             )
             stage.solve(model, directory / "released", wall_seconds=remaining())
-            moves = []
-            while (
-                True
-            ):  # measured intervals are enumerated outside the solver, never extrapolated
-                salt, (lo, hi) = (
-                    value(model.fs.carbonation.nacl_mol_kg),
-                    model._carbonation_interval,
-                )
-                knots = full_process.carbonation_interval
-                neighbour = (
-                    knots(hi + 1e-12)
-                    if abs(salt - hi) <= 1e-9
-                    else (
-                        knots(lo - 1e-12) if abs(salt - lo) <= 1e-9 and lo > 0 else None
-                    )
-                )
-                if neighbour is None or neighbour == [lo, hi]:
-                    break
-                kept = (
-                    [(v, v.value) for v in model.component_data_objects(Var)],
-                    value(model.rule),
-                    model._solve,
-                    model._solved_values,
-                    [lo, hi],
-                )
-                full_process.set_interval(model, neighbour)
-                try:
-                    stage.solve(
-                        model,
-                        directory / f"interval_{neighbour[0]:g}_{neighbour[1]:g}",
-                        wall_seconds=remaining(),
-                    )
-                    improved = value(model.rule) < kept[1] - 1e-9 * abs(kept[1])
-                except RuntimeError as error:
-                    improved, error_text = False, str(error)
-                else:
-                    error_text = None
-                moves.append(
-                    dict(interval=neighbour, improved=improved, error=error_text)
-                )
-                if not improved:
-                    for v, x in kept[0]:
-                        v.set_value(x, skip_validation=True)
-                    model._solve, model._solved_values = kept[2], kept[3]
-                    full_process.set_interval(model, kept[4])
-                    break
-            result["carbonation_interval_moves"] = moves
         stopping_point = "reconciliation"
         downstream_result = result | d2.report(model, case=job["case"])
         result = downstream_result
@@ -1315,7 +1251,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                     )
                     if candidate is None:
                         raise RuntimeError(
-                            "no admissible downstream interval/regime at the starting design"
+                            "no admissible scrub bound at the starting design"
                         )
                 provisional = (
                     job["phase"] in ("selected", "feasibility")
@@ -1359,7 +1295,6 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                             m.minimum_cost.deactivate()
                             m.feasibility.activate()
                     if provisional:
-                        m.fs.carbonation.interval.deactivate()
                         m.fs.scrub.other_bound.deactivate()
 
                 while True:
@@ -1386,18 +1321,14 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                         organic_to_aqueous_ratio=model._design[
                             "organic_to_aqueous_ratio"
                         ],
-                        model=model,
                     )
                     selected = next((r for r in enumeration if r["feasible"]), None)
                     if selected is None:
                         raise RuntimeError(
-                            "converged extraction has no admissible downstream interval/regime"
+                            "converged extraction has no admissible scrub bound"
                         )
                     selections.append(selected)
-                    consistent = all(
-                        selected[k] == candidate[k]
-                        for k in ("scrub_regime", "carbonation_interval_mol_kg")
-                    )
+                    consistent = selected["scrub_regime"] == candidate["scrub_regime"]
                     candidate = selected
                     model._full_process["candidate"] = candidate
                     full_process.select_units(model, candidate)
