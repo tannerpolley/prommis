@@ -267,6 +267,9 @@ def nominal_to_raw_litre(result, v):
     """Label nominal washed-feed amounts and scale conserved residuals to the raw litre."""
     result["outlet_mol_per_nominal_l"] = result.pop("outlet_mol_per_raw_l")
     residuals = result["balance_residuals_mol_per_raw_l"]
+    result["balance_inventory_mol_per_raw_l"] = {
+        k: n * v for k, n in result["balance_inventory_mol_per_raw_l"].items()
+    }
     result["balance_residuals_mol_per_nominal_l"] = residuals
     result["balance_residuals_mol_per_raw_l"] = {k: n * v for k, n in residuals.items()}
     for row in result["stages"]:

@@ -47,11 +47,6 @@ def _charge_basis():
     return a, z - a, 2 * np.abs(a).sum() + np.abs((z - a)[independent]).sum()
 
 
-def charge_limit(v):
-    """#216 amendment 3: terminal set C charge amplification, eq per raw litre."""
-    return float(v * _charge_basis()[2] * (1e-12 / max(1.0, v)) + 5e-13)
-
-
 def state_from_inlet(inlet, ratio, extractant):
     return cc.stage_state(
         "generic set C inlet",
@@ -442,7 +437,6 @@ def solve(
     wall_seconds=EXTRACTION_WALL_SECONDS,
     connect_units=None,
     hessian="exact",
-    charge_limit_eq_per_raw_l=None,
     solve_nlp=None,
     certify=None,
 ):
@@ -459,11 +453,7 @@ def solve(
             stage.solve(model, location, wall_seconds=remaining, hessian=hessian)
         else:
             solve_nlp(model, location, rebuild)
-        result = report(
-            model,
-            (certify or stage.report)(model),
-            charge_limit_eq_per_raw_l=charge_limit_eq_per_raw_l,
-        )
+        result = report(model, (certify or stage.report)(model))
         selected = [r["certificate"] for r in result["stages"]]
         changed = [
             r["stage"]
@@ -537,7 +527,7 @@ def solve(
     raise AssertionError("unreachable support loop")
 
 
-def report(model, result=None, *, charge_limit_eq_per_raw_l=None):
+def report(model, result=None):
     from prommis.lithium_extraction.process import mother_liquor_return
 
     if model.case.decisions is not None:
@@ -552,6 +542,9 @@ def report(model, result=None, *, charge_limit_eq_per_raw_l=None):
     final, feed = result["outlet_mol_per_raw_l"], mother_liquor_return.mixed_feed(model)
     raffinate = {records.SPECIES_LABELS[s]: final[s] * v for s in SUPPORTS[0]}
     residuals = {k: n * v for k, n in result["balance_residuals_mol_per_raw_l"].items()}
+    inventories = {
+        k: n * v for k, n in result["balance_inventory_mol_per_raw_l"].items()
+    }
     rows = []
     for original in result["stages"]:
         row = dict(original)
@@ -583,7 +576,7 @@ def report(model, result=None, *, charge_limit_eq_per_raw_l=None):
         raffinate,
         balance_residuals_mol_per_raw_l=residuals,
         strict_certificate=strict,
-        charge_limit_eq_per_raw_l=charge_limit_eq_per_raw_l,
+        balance_inventory_mol_per_raw_l=inventories,
     )
     a, c_charge, amplification = _charge_basis()
     terminal = result["stages"][-1]
@@ -661,6 +654,7 @@ def report(model, result=None, *, charge_limit_eq_per_raw_l=None):
             "balance_residuals_mol_per_raw_l"
         ],
         "balance_residuals_mol_per_raw_l": residuals,
+        "balance_inventory_mol_per_raw_l": inventories,
         "feed": feed,
         "R7": r7,
         "charge_diagnostics": diagnostics,

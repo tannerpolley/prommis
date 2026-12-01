@@ -20,6 +20,8 @@ from prommis.solvent_extraction.solvent_extraction import SolventExtraction
 from prommis.lithium_extraction.process import waters as brines, softening
 from prommis.lithium_extraction.extraction import stage
 
+NEUTRALIZATION_INLET_ZERO_SPECIES = ("OH", "C")
+
 
 def separator(fs, name, properties, outlets):
     fs.add_component(
@@ -114,7 +116,7 @@ def aqueous(fs, assumptions, gross_water_kg, concentrate_li):
             to_units=u.mol / u.s,
         ),
     )
-    for j in ("OH", "C"):
+    for j in NEUTRALIZATION_INLET_ZERO_SPECIES:
         t.properties_out[0].flow_mol_phase_comp["Liq", j].fix(0.0)
     neutral = mixer(fs, "neutralization", fs.neutral_properties, ["acid", "caustic"])
     neutral.feed = Arc(source=t.outlet, destination=neutral.acid)
@@ -200,6 +202,16 @@ def aqueous(fs, assumptions, gross_water_kg, concentrate_li):
         state.temperature.unfix()
         state.pressure.unfix()
     return concentration.concentrate_state[0].flow_mol_comp
+
+
+def fix_neutralization_inlet_zeros(fs):
+    """Carry the strip translator's known-zero species across the expanded acid feed arc."""
+    neutral = fs.neutralization
+    destination = neutral.acid_state[0].flow_mol_phase_comp
+    equalities = neutral.feed_expanded.flow_mol_phase_comp_equality
+    for species in NEUTRALIZATION_INLET_ZERO_SPECIES:
+        destination["Liq", species].fix(0.0)
+        equalities[0, "Liq", species].deactivate()
 
 
 def organic(fs, model, assumptions, v, free, strip_ratio, strip_li_fraction):

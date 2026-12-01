@@ -430,14 +430,19 @@ def report(model, result=None, *, case="base", reference_accounting=False):
     """Source moiety, physical raffinate and strip/loss evidence at the solved design."""
     synchronize(model)
     result = stage.report(model) if result is None else result
-    species = model.case.chemistry.species
     residuals = dict(result["balance_residuals_mol_per_raw_l"])
+    inventories = dict(result["balance_inventory_mol_per_raw_l"])
     for row in result["stages"]:
         inlet, outlet = row["inlet_mol_per_raw_l"], row["outlet_mol_per_raw_l"]
         for name, moiety in rc.MOIETIES.items():
-            residuals[f'stage{row["stage"]}/{name}'] = sum(
-                moiety.get(s, 0) * (outlet[s] - inlet[s]) for s in species
-            )
+            key = f'stage{row["stage"]}/{name}'
+            terms = [
+                sign * c * amounts.get(s, 0.0)
+                for s, c in moiety.items()
+                for sign, amounts in ((1, outlet), (-1, inlet))
+            ]
+            residuals[key] = math.fsum(terms)
+            inventories[key] = math.fsum(map(abs, terms))
     final = result["outlet_mol_per_raw_l"]
     stage_count = len(result["stages"])
     entrained = {
@@ -445,15 +450,18 @@ def report(model, result=None, *, case="base", reference_accounting=False):
         for s, n in getattr(model.fs, "raffinate_entrained_organic", {}).items()
     }
     for name, moiety in rc.MOIETIES.items():
-        residuals[f"global/{name}"] = sum(
-            moiety.get(s, 0)
-            * (
-                final[s]
-                + (entrained.get(s, 0.0) if stage_count > 1 else 0.0)
-                - sum(p.get(s, 0) for p in model.case.feeds)
-            )
-            for s in species
-        )
+        terms = [
+            c
+            * (final.get(s, 0.0) + (entrained.get(s, 0.0) if stage_count > 1 else 0.0))
+            for s, c in moiety.items()
+        ]
+        terms += [
+            -c * feed.get(s, 0.0)
+            for s, c in moiety.items()
+            for feed in model.case.feeds
+        ]
+        residuals[f"global/{name}"] = math.fsum(terms)
+        inventories[f"global/{name}"] = math.fsum(map(abs, terms))
     volume = value(model.fs.aqueous_volume)
     ratio = model.case.design["O_A"] * volume
     li_feed = model.case.feeds[0][rc.ION["Li"][0]]
@@ -466,6 +474,7 @@ def report(model, result=None, *, case="base", reference_accounting=False):
         raffinate,
         balance_residuals_mol_per_raw_l=residuals,
         strict_certificate=result["strict_certificate"],
+        balance_inventory_mol_per_raw_l=inventories,
     )
     extraction = {
         "loaded_organic": {
@@ -553,6 +562,7 @@ def report(model, result=None, *, case="base", reference_accounting=False):
     return {
         **result,
         "balance_residuals_mol_per_raw_l": residuals,
+        "balance_inventory_mol_per_raw_l": inventories,
         "R7": r7,
         "feed": feed,
         "fixed_design": model.case.design,

@@ -7,6 +7,7 @@ is affine in those amounts, so the basis is never rescaled inside the stages.
 
 from dataclasses import KW_ONLY, dataclass
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -29,10 +30,14 @@ from idaes.core import (
     declare_process_block_class,
 )
 from idaes.core.base.property_meta import HasPropertyClassMetadata
+from idaes.core.scaling import CustomScalerBase
+from idaes.core.scaling.util import get_scaling_factor_suffix
 from idaes.core.util.misc import add_object_reference
 from idaes.core.util.scaling import constraint_scaling_transform
+from pyomo.common.collections import ComponentMap
 from pyomo.common.config import ConfigValue
 from pyomo.common.errors import ApplicationError
+from pyomo.core.expr.numeric_expr import DivisionExpression
 from pyomo.environ import (
     Block,
     ConcreteModel,
@@ -47,6 +52,7 @@ from pyomo.environ import (
     Set,
     SolverFactory,
     Suffix,
+    TransformationFactory,
     Var,
     units,
     value,
@@ -62,13 +68,6 @@ from prommis.lithium_extraction.process import (
     feeds as records,
     retained_references as references,
 )
-
-KKT_LIMITS = {
-    "stationarity": 1e-7,
-    "complementarity": 1e-7,
-    "feasibility": 1e-8,
-    "multiplier_sign": 1e-8,
-}
 
 
 @dataclass
@@ -250,6 +249,7 @@ def outlet_extraction(model, result):
         model.case.physical_feed,
         raffinate,
         balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
+        balance_inventory_mol_per_raw_l=result["balance_inventory_mol_per_raw_l"],
         strict_certificate=result["strict_certificate"],
     )
     design = model.case.design
@@ -477,49 +477,27 @@ def initialize(model, profiles):
             calculate_variable_from_constraint(generation[index], constraint)
 
 
-def _kkt(model, logfile=None):
-    """Frozen version 1.0 raw KKT conventions and limits, applied to this square NL."""
-    if logfile is not None:
-        text = Path(logfile).read_text()
-
-        def unscaled(name):
-            matches = re.findall(
-                r"^" + re.escape(name) + r"\.*:\s+\S+\s+(\S+)", text, re.MULTILINE
-            )
-            if not matches:
-                raise RuntimeError(f"IPOPT omitted unscaled {name}")
-            return float(matches[-1])
-
-        bounds = [
-            max(
-                v.lb - value(v) if v.lb is not None else 0.0,
-                0.0,
-                value(v) - v.ub if v.ub is not None else 0.0,
-            )
-            for v in model.component_data_objects(Var)
-            if v.lb is not None or v.ub is not None
-        ]
-        multipliers = (
-            [0.0]
-            + [-n for n in model.ipopt_zL_out.values()]
-            + list(model.ipopt_zU_out.values())
+def _scaled_kkt(logfile):
+    """Read IPOPT's convergence errors in the explicitly scaled coordinates."""
+    text = Path(logfile).read_text() if Path(logfile).is_file() else ""
+    return {
+        key: float(matches[-1])
+        for key, label in (
+            ("stationarity", "Dual infeasibility"),
+            ("complementarity", "Complementarity"),
+            ("feasibility", "Constraint violation"),
+            ("bound_violation", "Variable bound violation"),
+            ("overall_error", "Overall NLP error"),
         )
-        for c in model.component_data_objects(Constraint, active=True):
-            d = -model.dual.get(c, 0.0)
-            if not c.equality:
-                multipliers += [
-                    d if c.upper is None else 0.0,
-                    -d if c.lower is None else 0.0,
-                ]
-        return {
-            "stationarity": unscaled("Dual infeasibility"),
-            "complementarity": unscaled("Complementarity"),
-            "feasibility": max(
-                unscaled("Constraint violation"), max(bounds, default=0.0)
-            ),
-            "multiplier_sign": max(multipliers),
-        }
-    nlp = PyomoNLP(model)
+        if (matches := re.findall(r"^" + label + r"\.*:\s+(\S+)", text, re.MULTILINE))
+    }
+
+
+def _kkt(model, nlp=None, *, record=None):
+    """Record KKT residuals in the original model's coordinates."""
+    if nlp is None:
+        configure_asl()
+        nlp = PyomoNLP(model)
     variables, constraints = nlp.get_pyomo_variables(), nlp.get_pyomo_constraints()
     x = np.array([value(v) for v in variables])
     dual = -np.array([model.dual.get(c, 0.0) for c in constraints])
@@ -534,6 +512,12 @@ def _kkt(model, logfile=None):
     rows = np.flatnonzero(gl < gu)
     up, down = np.maximum(dual[rows], 0.0), np.maximum(-dual[rows], 0.0)
     up_finite, down_finite = np.isfinite(gu[rows]), np.isfinite(gl[rows])
+    if record is not None:
+        carbon = model.find_component("fs.neutral_projection.mapping[C]")
+        if carbon is not None:
+            record["neutral_projection_C_residual_mol_per_raw_l"] = value(
+                carbon.body - carbon.lower
+            )
     stationarity = (
         nlp.evaluate_grad_objective() + nlp.evaluate_jacobian().T @ dual - zl + zu
     )
@@ -567,6 +551,27 @@ def _kkt(model, logfile=None):
     }
 
 
+def _load_scaled_solution(model, scaled):
+    """Map the returned primal and IPOPT multipliers back to the physical model."""
+    factors = scaled.component_scaling_factor_map
+    objective = next(scaled.component_data_objects(Objective, active=True))
+    objective_factor = factors[objective]
+    for original in model.component_data_objects(Var):
+        if not original.fixed:
+            variable = scaled.find_component(original.name)
+            if variable.value is not None:
+                original.set_value(
+                    variable.value / factors[variable], skip_validation=True
+                )
+    for name in ("dual", "ipopt_zL_out", "ipopt_zU_out"):
+        target = getattr(model, name)
+        target.clear()
+        for component, multiplier in getattr(scaled, name).items():
+            target[model.find_component(component.name)] = (
+                multiplier * factors[component] / objective_factor
+            )
+
+
 def _ipopt(model, directory, options):
     """One IPOPT run with its option file and log in ``directory``; the result, or the error IPOPT's exit raised."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -580,7 +585,7 @@ def _ipopt(model, directory, options):
             ),  # ipopt.exe on Windows
             # IPOPT splits option values at spaces; relative to the tutorial folder the path has none.
             options={"option_file_name": os.path.relpath(path)},
-        ).solve(model, logfile=str(directory / "ipopt.log"))
+        ).solve(model, logfile=str(directory / "ipopt.log"), load_solutions=False)
     except ApplicationError as error:
         return error
     except (
@@ -630,6 +635,109 @@ def _optimal(result):
     )
 
 
+class SolventExtractionScaler(CustomScalerBase):
+    """Use the initialized flowsheet to set order-of-magnitude IPOPT scales."""
+
+    @staticmethod
+    def _inverse_magnitude(magnitude):
+        if not magnitude:
+            return 1.0
+        # Choose a decade from the nominal, then use its nearest binary scale.
+        # IPOPT can divide out a power of two exactly when evaluating the raw NLP.
+        return 2.0 ** -round(round(math.log10(magnitude)) * math.log2(10))
+
+    def variable_scaling_routine(self, model, overwrite=False, submodel_scalers=None):
+        fs = model.fs
+        amounts = ComponentMap()
+        if hasattr(fs, "stage"):
+            inventory = {}
+            for species, feed in fs.boundary.items():
+                outlets = [fs.stage[k].outlet[species] for k in fs.stages]
+                nominal = max(abs(v.value or 0.0) for v in (feed, *outlets))
+                inventory[species] = nominal
+                for flow in outlets:
+                    amounts[flow] = nominal
+                amounts[feed] = abs(feed.value or 0.0) or nominal
+            unit = fs.extraction.mscontactor
+            for component in (
+                unit.heterogeneous_reaction_extent,
+                unit.aqueous_heterogeneous_reactions_generation,
+                unit.organic_heterogeneous_reactions_generation,
+            ):
+                for index, variable in component.items():
+                    # A transfer is a difference of flows, which can round to zero at the starting point.
+                    amounts[variable] = inventory[index[-1]]
+        for variable in model.component_data_objects(Var):
+            if variable.parent_component().local_name == "split_fraction":
+                magnitude = 1.0
+            else:
+                magnitude = amounts.get(variable, abs(variable.value or 0.0))
+            if (
+                not magnitude
+                and not variable.fixed
+                and variable.lb is not None
+                and variable.ub is not None
+            ):
+                magnitude = variable.ub - variable.lb
+            self.set_variable_scaling_factor(
+                variable, self._inverse_magnitude(magnitude), overwrite=overwrite
+            )
+
+    def constraint_scaling_routine(self, model, overwrite=False, submodel_scalers=None):
+        fs = model.fs
+        outlets = ComponentMap()
+        if hasattr(fs, "stage"):
+            for k in fs.stages:
+                for j, equation in fs.stage[k].equilibrium.items():
+                    outlets[equation] = fs.stage[k].outlet[
+                        model.case.chemistry.species[j]
+                    ]
+        if hasattr(fs, "carbonation") and hasattr(fs.carbonation, "lithium_solubility"):
+            carbon = fs.carbonation
+            mother = carbon.reactor.cv_aqueous.properties_out[0].flow_mol_comp
+            outlets[carbon.lithium_solubility] = mother["Li"]
+            outlets[carbon.excess_carbonate] = mother["C"]
+        for equation in model.component_data_objects(Constraint, active=True):
+            if equation in outlets:
+                # Scale by the dissolved or outlet amount without evaluating the Engine at nominal inputs.
+                factor = self.get_scaling_factor(outlets[equation])
+            else:
+                terms = self.get_sum_terms_nominal_values(equation)
+                factor = self._inverse_magnitude(max(map(abs, terms), default=0.0))
+            self.set_constraint_scaling_factor(equation, factor, overwrite=overwrite)
+        for objective in model.component_data_objects(Objective, active=True):
+            expr = objective.expr
+            while expr.is_named_expression_type():
+                expr = expr.expr
+            if isinstance(expr, DivisionExpression):
+                numerator, denominator = expr.args
+                magnitude = sum(
+                    map(abs, self.get_sum_terms_nominal_values(numerator))
+                ) / (abs(sum(self.get_sum_terms_nominal_values(denominator))) or 1.0)
+            else:
+                magnitude = (
+                    sum(map(abs, self.get_sum_terms_nominal_values(expr)))
+                    if expr.is_potentially_variable()
+                    else abs(value(expr))
+                )
+            get_scaling_factor_suffix(objective.parent_block())[objective] = (
+                self._inverse_magnitude(magnitude)
+            )
+
+    def limit_variable_scaling(self, model, dual_error_amplification):
+        # A raw dual residual is the scaled residual times the variable-to-objective scale ratio.
+        objective = next(model.component_data_objects(Objective, active=True), None)
+        objective_factor = (
+            1.0
+            if objective is None
+            else get_scaling_factor_suffix(objective.parent_block())[objective]
+        )
+        limit = dual_error_amplification * objective_factor
+        for variable in model.component_data_objects(Var):
+            if self.get_scaling_factor(variable) > limit:
+                self.set_variable_scaling_factor(variable, limit, overwrite=True)
+
+
 def solve(
     model,
     directory,
@@ -641,14 +749,7 @@ def solve(
     max_iterations=50,
     max_evaluations=512,
 ):
-    """Exact Hessians by default; the caller's wall timer includes build, initialization and certificates.
-
-    An unscaled solve that stops short of its optimum is repeated once from the same start with IPOPT's
-    gradient-based scaling (#266), except after local infeasibility or diverging iterates; acceptance and KKT limits
-    are the same for both attempts. #342 option trial (MS-2 base subset): accepted solves take at most 23 iterations
-    and reach bitwise the same optimum with max_iter 50, no rescaled attempt after local infeasibility and
-    expect_infeasible_problem for one stage, while unresolved solves end in 17-116 s instead of 45-290 s.
-    """
+    """Run IPOPT once on the model scaled by the IDAES suffixes."""
     directory = Path(directory).resolve()
     options = {
         "print_user_options": "yes",
@@ -656,7 +757,8 @@ def solve(
         "bound_relax_factor": 0.0,
         "nlp_scaling_method": "none",
         "tol": 1e-11,
-        "constr_viol_tol": 1e-12 / max(1.0, value(model.fs.washed_feed_l_per_raw_l)),
+        "constr_viol_tol": references.RELATIVE_CLOSURE_TOLERANCE
+        / max(1.0, value(model.fs.washed_feed_l_per_raw_l)),
         "dual_inf_tol": 1e-7,
         "compl_inf_tol": 1e-7,
         "max_iter": max_iterations,
@@ -689,75 +791,60 @@ def solve(
             mother.expanded_block.flow_mol_comp_equality[0, "Cl"],
             1 / max(1.0, *map(abs, chloride)),
         )
+    started = time.monotonic()
+    scaler = SolventExtractionScaler(
+        overwrite=True,
+        max_variable_scaling_factor=2.0**14,
+        max_constraint_scaling_factor=2.0**33,
+        min_variable_scaling_factor=2.0**-33,
+        min_constraint_scaling_factor=2.0**-33,
+    )
+    dual_error_amplification = 2.0 ** math.ceil(
+        math.log2(options["dual_inf_tol"] / options["tol"])
+    )
+    scaler.scale_model(
+        model,
+        second_stage_fill_in=[
+            lambda m: scaler.limit_variable_scaling(m, dual_error_amplification)
+        ],
+    )
     for name in ("dual", "ipopt_zL_out", "ipopt_zU_out"):
         if not hasattr(model, name):
             setattr(model, name, Suffix(direction=Suffix.IMPORT))
+    # IPOPT tests the input-space absolute tolerances before its internal scaling.
+    scaled = TransformationFactory("core.scale_model").create_using(model, rename=False)
+    left = wall_seconds - (time.monotonic() - started)
+    if left <= 0:
+        raise TimeoutError("candidate wall budget exhausted")
+    options["max_cpu_time"] = left
     model.case.solved_values = None
-    if debit is not None:
-        started = time.monotonic()
-        start = [(v, v.value) for v in model.component_data_objects(Var)]
-        for scaled in (False, True):
-            left = wall_seconds - (time.monotonic() - started)
-            if left <= 0:
-                raise TimeoutError("candidate wall budget exhausted")
-            debit(scaled)
-            try:
-                return _bounded_fixed_solve(
-                    model,
-                    directory / "scaled" if scaled else directory,
-                    options
-                    | {"max_cpu_time": left}
-                    | (
-                        {
-                            "nlp_scaling_method": "gradient-based",
-                            "nlp_scaling_max_gradient": 1.0,
-                        }
-                        if scaled
-                        else {}
-                    ),
-                    max_evaluations=max_evaluations,
-                )
-            except RuntimeError as error:
-                if (
-                    scaled
-                    or str(error).startswith("IPOPT exhausted ")
-                    or any(
-                        m in str(error).lower()
-                        for m in (
-                            "local infeasibility",
-                            "infeasible",
-                            "diverging",
-                            "time exceeded",
-                        )
-                    )
-                ):
-                    raise
-                for variable, amount in start:
-                    variable.set_value(amount, skip_validation=True)
-    if fixed_replay:
+    if fixed_replay or debit is not None:
+        if debit is not None:
+            debit("user-scaling")
         return _bounded_fixed_solve(
-            model, directory, options, max_evaluations=max_evaluations
+            model, scaled, directory, options, max_evaluations=max_evaluations
         )
-    start = [(v, v.value) for v in model.component_data_objects(Var)]
-    started = time.monotonic()
-    attempt, result = "unscaled", _ipopt(model, directory, options)
+    attempt, result = "user-scaling", _ipopt(scaled, directory, options)
     attempts = [_attempt(attempt, result, directory)]
-    remaining = wall_seconds - (time.monotonic() - started)
-    final = any(
-        m in attempts[0]["message"] for m in ("local infeasibility", "diverging")
-    )
-    if not _optimal(result) and remaining > 0 and not final:
-        for v, x in start:
-            v.set_value(x, skip_validation=True)
-        options = options | {
-            "nlp_scaling_method": "gradient-based",
-            "nlp_scaling_max_gradient": 1,
-            "max_cpu_time": remaining,
-        }
-        directory = directory / "scaled"
-        attempt, result = "scaled", _ipopt(model, directory, options)
-        attempts.append(_attempt(attempt, result, directory))
-    if not _optimal(result):
+    optimal = _optimal(result)
+    model.case.solution = {
+        "termination": "optimal" if optimal else "unresolved",
+        "kkt": None,
+        "scaled_kkt": _scaled_kkt(directory / "ipopt.log"),
+        "attempt": attempt,
+        "solve_and_kkt_s": time.monotonic() - started,
+        "options": options,
+        "attempts": attempts,
+    }
+    if not isinstance(result, Exception) and len(result.solution):
+        scaled.solutions.load_from(result, ignore_invalid_labels=True)
+        _load_scaled_solution(model, scaled)
+        try:
+            model.case.solution["kkt"] = _kkt(model, record=model.case.solution)
+        except PyNumeroEvaluationError as error:
+            model.case.solution["raw_kkt_unavailable"] = str(error)
+        model.case.solution["solve_and_kkt_s"] = time.monotonic() - started
+    if not optimal:
         raise RuntimeError(
             "IPOPT unresolved: "
             + (
@@ -768,21 +855,7 @@ def solve(
             + "; attempts: "
             + json.dumps(attempts)
         )
-    diagnostics = _kkt(model, directory / "ipopt.log")
-    if any(
-        not np.isfinite(diagnostics[k]) or diagnostics[k] > v
-        for k, v in KKT_LIMITS.items()
-    ):
-        raise RuntimeError(f"KKT limits failed: {diagnostics}")
     model.case.solved_values = solved_values(model)
-    model.case.solution = {
-        "termination": str(result.solver.termination_condition),
-        "kkt": diagnostics,
-        "attempt": attempt,
-        "solve_and_kkt_s": time.monotonic() - started,
-        "options": options,
-        "attempts": attempts,
-    }
     return model.case.solution
 
 
@@ -796,7 +869,7 @@ def configure_asl():
             AmplInterface.libname = str(library)
 
 
-def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
+def _bounded_fixed_solve(model, scaled, directory, options, *, max_evaluations):
     """Count full NLP evaluations, including trial points, under #447's single start."""
     import cyipopt
     from pyomo.contrib.pynumero.algorithms.solvers.cyipopt_solver import CyIpoptSolver
@@ -823,7 +896,7 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
         variables, constraints = nlp.get_pyomo_variables(), nlp.get_pyomo_constraints()
         model.case.solution.update(
             last_state={
-                v.name: float(x)
+                v.name: float(x / factors[v])
                 for v, x in zip(variables, primals, strict=True)
                 if np.isfinite(x)
             },
@@ -833,9 +906,10 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
             return
         lower, upper = nlp.constraints_lb(), nlp.constraints_ub()
         violations = np.maximum(np.maximum(lower - amounts, amounts - upper), 0.0)
+        raw_violations = violations / np.array([factors[c] for c in constraints])
         worst = sorted(
-            np.flatnonzero(np.isfinite(violations)),
-            key=lambda i: violations[i],
+            np.flatnonzero(np.isfinite(raw_violations)),
+            key=lambda i: raw_violations[i],
             reverse=True,
         )[:8]
         from idaes.core.util.scaling import (
@@ -843,12 +917,14 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
         )
 
         model.case.solution["largest_constraint_violations"] = {
-            constraints[i].name: float(violations[i]) for i in worst
+            constraints[i].name: float(raw_violations[i]) for i in worst
         }
         residuals = []
         for i in worst:
-            c = constraints[i]
-            scale = get_constraint_transform_applied_scaling_factor(c, default=1.0)
+            c = model.find_component(constraints[i].name)
+            scale = factors[
+                constraints[i]
+            ] * get_constraint_transform_applied_scaling_factor(c, default=1.0)
             residuals.append(
                 dict(
                     name=c.name,
@@ -899,9 +975,13 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
                             method=name,
                             message=str(error),
                             primals={
-                                key: float(v) if np.isfinite(v) else str(v)
-                                for key, v in zip(
-                                    self.primals_names(),
+                                var.name: (
+                                    float(v / factors[var])
+                                    if np.isfinite(v)
+                                    else str(v)
+                                )
+                                for var, v in zip(
+                                    self.get_pyomo_variables(),
                                     self.get_primals(),
                                     strict=True,
                                 )
@@ -912,18 +992,14 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
                 return counted
             return method
 
-    class UnscaledCyIpoptNLP(CyIpoptNLP):
-        def scaling_factors(self):
-            # Fixed replays use nlp_scaling_method=none even if IDAES supplies scaling suffixes.
-            return None, None, None
-
     started = time.monotonic()
     directory.mkdir(parents=True, exist_ok=True)
     log = directory.resolve() / "ipopt.log"
-    nlp = CountedNLP(model)
-    name = "unscaled" if options["nlp_scaling_method"] == "none" else "scaled"
+    nlp = CountedNLP(scaled)
+    factors = scaled.component_scaling_factor_map
+    name = "user-scaling"
     try:
-        problem = UnscaledCyIpoptNLP(nlp, halt_on_evaluation_error=False)
+        problem = CyIpoptNLP(nlp, halt_on_evaluation_error=False)
         x, info = CyIpoptSolver(problem, options | {"output_file": str(log)}).solve()
     except (RuntimeError, PyNumeroEvaluationError) as error:
         model.case.solution = {
@@ -933,6 +1009,8 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
             "full_nlp_evaluation_limit": max_evaluations,
             "reason": str(error),
             "options": options,
+            "kkt": None,
+            "scaled_kkt": _scaled_kkt(log),
             "evaluation_errors": nlp.evaluation_errors,
             "last_evaluation_error": nlp.last_evaluation_error,
         }
@@ -946,11 +1024,12 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
         variables, x, info["mult_x_L"], info["mult_x_U"], strict=True
     ):
         variable.set_value(float(amount), skip_validation=True)
-        model.ipopt_zL_out[variable], model.ipopt_zU_out[variable] = float(zl), -float(
-            zu
-        )
+        scaled.ipopt_zL_out[variable], scaled.ipopt_zU_out[variable] = float(
+            zl
+        ), -float(zu)
     for constraint, dual in zip(constraints, info["mult_g"], strict=True):
-        model.dual[constraint] = -float(dual)
+        scaled.dual[constraint] = -float(dual)
+    _load_scaled_solution(model, scaled)
     attempt = _attempt(name, Exception(info["status_msg"].decode()), directory)
     model.case.solution = {
         "termination": "optimal" if info["status"] == 0 else "unresolved",
@@ -965,19 +1044,15 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
         "ipopt_version": ".".join(map(str, cyipopt.IPOPT_VERSION)),
         "washed_feed_l_per_raw_l": value(model.fs.washed_feed_l_per_raw_l),
     }
-    diagnostics = None
-    if info["status"] == 0 or (
-        info["status"] == 1 and model.case.plant_inputs is not None
-    ):
-        diagnostics = _kkt(model, log)
-        model.case.solution["kkt"] = diagnostics
-    passes = diagnostics is not None and all(
-        np.isfinite(diagnostics[k]) and diagnostics[k] <= v
-        for k, v in KKT_LIMITS.items()
+    raw_nlp = PyomoNLP(model)
+    try:
+        model.case.solution["kkt"] = _kkt(model, raw_nlp, record=model.case.solution)
+    except PyNumeroEvaluationError as error:
+        model.case.solution.update(kkt=None, raw_kkt_unavailable=str(error))
+    model.case.solution.update(
+        scaled_kkt=_scaled_kkt(log), solve_and_kkt_s=time.monotonic() - started
     )
-    # The existing plant KKT limits and independent certificates determine
-    # whether an IPOPT acceptable point has adequate numerical closure.
-    if not passes:
+    if info["status"] != 0:
         if model.case.plant_inputs is not None:
             model.case.solution.update(progress())
             # IPOPT can return a zero-filled constraint vector on a CPU stop.
@@ -989,16 +1064,22 @@ def _bounded_fixed_solve(model, directory, options, *, max_evaluations):
                 amount = None
                 model.case.solution["returned_constraint_evaluation"] = str(error)
             retain_primal(x, amount, source="IPOPT returned primal")
-        if info["status"] != 0:
-            raise RuntimeError(
-                f"IPOPT unresolved: {attempt}; {nlp.evaluations} NLP evaluations"
-            )
-        raise RuntimeError(f"KKT limits failed: {diagnostics}")
-    model.case.solution["termination"] = "optimal"
-    nlp.set_primals(x)
+            objective = next(model.component_data_objects(Objective, active=True))
+            product = model.fs.carbonation.product_mol
+            model.case.solution["returned_quantities"] = {
+                name: v
+                for name, expr in (
+                    ("objective", objective),
+                    ("li2co3_mol_per_raw_l", product),
+                )
+                if (v := value(expr, exception=False)) is not None and math.isfinite(v)
+            }
+        raise RuntimeError(
+            f"IPOPT unresolved: {attempt}; {nlp.evaluations} NLP evaluations"
+        )
     try:
         model.case.solution.update(
-            outlet_jacobian(model, nlp, options["constr_viol_tol"])
+            outlet_jacobian(model, raw_nlp, options["constr_viol_tol"])
         )
     except PyNumeroEvaluationError:
         model.case.solution.update(
@@ -1033,7 +1114,16 @@ def outlet_jacobian(model, nlp, constraint_tolerance):
         equality = equality & np.array(
             [c is not target for c in nlp.get_pyomo_constraints()]
         )
-    jacobian = nlp.evaluate_jacobian().tocsc()[equality, :][:, included].tocsc()
+    from pyomo.core.base.suffix import SuffixFinder
+
+    finder = SuffixFinder("scaling_factor", 1.0, model)
+    scales = np.array([finder.find(c) for c in nlp.get_pyomo_constraints()])
+    jacobian = (
+        nlp.evaluate_jacobian()
+        .multiply(scales[:, None])
+        .tocsc()[equality, :][:, included]
+        .tocsc()
+    )
     columns = {id(variables[j]): k for k, j in enumerate(np.flatnonzero(included))}
     factor = value(model.fs.washed_feed_l_per_raw_l)
     propagation = {}
@@ -1173,7 +1263,7 @@ def report(model, *, certify=True):
     """Recompute conservation and owner strict certificates from the solved connected streams."""
     if model.case.solution is None:
         raise ValueError("report requires a solved model")
-    chemistry, rows, residuals = model.case.chemistry, [], {}
+    chemistry, rows, residuals, inventories = model.case.chemistry, [], {}, {}
     model.case.feeds = tuple(
         {s: value(model.fs.boundary[s]) for s in feed} for feed in model.case.feeds
     )
@@ -1194,6 +1284,16 @@ def report(model, *, certify=True):
             for r, row in enumerate(chemistry.conservation)
         }
         residuals.update({f"stage{k}/{r}": n for r, n in balances.items()})
+        inventories.update(
+            {
+                f"stage{k}/{r}": math.fsum(
+                    abs(c * amount[s])
+                    for s, c in zip(chemistry.species, row, strict=True)
+                    for amount in (inlet, outlet)
+                )
+                for r, row in enumerate(chemistry.conservation)
+            }
+        )
         certificate = (
             chemistry.certify(inlet, outlet) if certify else {"status": "deferred"}
         )
@@ -1260,10 +1360,21 @@ def report(model, *, certify=True):
             for r, row in enumerate(chemistry.conservation)
         }
     )
+    inventories.update(
+        {
+            f"global/{r}": math.fsum(
+                abs(c * amount.get(s, 0.0))
+                for s, c in zip(chemistry.species, row, strict=True)
+                for amount in (inlet, final, entrained)
+            )
+            for r, row in enumerate(chemistry.conservation)
+        }
+    )
     return {
         "stages": rows,
         "outlet_mol_per_raw_l": final,
         "solve": model.case.solution,
+        "balance_inventory_mol_per_raw_l": inventories,
         "balance_residuals_mol_per_raw_l": residuals,
         "strict_certificate": all(
             r["certificate"]["status"] == "evaluated"

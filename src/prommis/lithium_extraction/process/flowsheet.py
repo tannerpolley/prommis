@@ -655,6 +655,11 @@ def costs_and_balances(
         # The optional wash transfers Li within the plant boundary.
         inputs["Na"] += mother_return["conditioned"].get("NaOH_mol", 0.0)
     closure = {e: inputs[e] - outputs[e] for e in inputs}
+    from prommis.lithium_extraction.process.retained_references import relative_residual
+
+    closure_relative = {
+        e: relative_residual(n, inputs[e], outputs[e]) for e, n in closure.items()
+    }
     if max(map(abs, closure.values())) > 1e-9:
         raise RuntimeError(f"Chain balances exceed 1e-9 mol/L raw brine: {closure}")
     soda_mass = sum(m for k, m in masses.items() if "Na2CO3" in k)
@@ -687,6 +692,7 @@ def costs_and_balances(
         "inputs_mol": inputs,
         "outputs_mol": outputs,
         "closure_mol": closure,
+        "closure_relative_residuals": closure_relative,
         "assumptions": assumptions,
         "scrub_na_efficiency": scrub_eff,
         "scrub_li_loss_fraction": scrub_li,

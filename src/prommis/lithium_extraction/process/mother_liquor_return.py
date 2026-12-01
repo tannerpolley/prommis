@@ -1,7 +1,5 @@
 """External carbonation mother-liquor return with stoichiometric chloride conditioning."""
 
-import math
-
 from pyomo.environ import Block, Constraint, Expression, Expr_if, Var, value
 
 from prommis.lithium_extraction.process import (
@@ -9,6 +7,7 @@ from prommis.lithium_extraction.process import (
     strip_and_carbonation as downstream,
     flowsheet,
     feeds as records,
+    retained_references as references,
 )
 
 REACTION = "CO3^2- + 2 HCl → CO2 + H2O + 2 Cl^-"
@@ -177,45 +176,69 @@ def report(fs, *, stoichiometric_scrub=False):
             scrub_returned_mol_per_raw_l=scrub, wash_returned_mol_per_raw_l=wash
         )
     conditioned = condition(returned, liquor)
-    residuals = {f"split/{e}": value(loop.returned[e]) - returned[e] for e in purge}
-    residuals["returned charge"] = math.fsum(
-        (returned["Na"], returned["Li"], -returned["Cl"], -2 * returned["C"])
+    rows = {f"split/{e}": (value(loop.returned[e]), -returned[e]) for e in purge}
+    stock_water = (
+        conditioned["HCl31_kg"]
+        * (1 - flowsheet.hcl_stock_fraction())
+        / brines.WATER_MOLAR_MASS_KG
     )
-    residuals["conditioned charge"] = math.fsum(
-        (conditioned["Na"], conditioned["Li"], -conditioned["Cl"])
-    )
-    residuals["carbon"] = returned["C"] - conditioned["CO2"]
-    residuals["chloride"] = conditioned["Cl"] - returned["Cl"] - 2 * returned["C"]
-    residuals["water"] = (
-        conditioned["H2O"]
-        - returned["H2O"]
-        - returned["C"]
-        - (
-            conditioned["HCl31_kg"]
-            * (1 - flowsheet.hcl_stock_fraction())
-            / brines.WATER_MOLAR_MASS_KG
-        )
+    rows.update(
+        {
+            "returned charge": (
+                returned["Na"],
+                returned["Li"],
+                -returned["Cl"],
+                -2 * returned["C"],
+            ),
+            "conditioned charge": (
+                conditioned["Na"],
+                conditioned["Li"],
+                -conditioned["Cl"],
+            ),
+            "carbon": (returned["C"], -conditioned["CO2"]),
+            "chloride": (conditioned["Cl"], -returned["Cl"], -2 * returned["C"]),
+            "water": (
+                conditioned["H2O"],
+                -returned["H2O"],
+                -returned["C"],
+                -stock_water,
+            ),
+        }
     )
     if liquor is not None:
-        residuals.update(
+        rows.update(
             {
-                f"acid liquor/{e}": value(loop.acid_liquor[e]) - n
+                f"acid liquor/{e}": (value(loop.acid_liquor[e]), -n)
                 for e, n in liquor.items()
             }
         )
         acid = conditioned["HCl31_kg"] / flowsheet.MASS_KG_PER_MOL["HCl31"]
         caustic = conditioned["NaOH_mol"]
-        residuals["acid liquor charge"] = math.fsum(
-            (liquor["Li"], liquor["Na"], liquor["H"], -liquor["Cl"])
+        rows["acid liquor charge"] = (
+            liquor["Li"],
+            liquor["Na"],
+            liquor["H"],
+            -liquor["Cl"],
         )
-        residuals["chloride"] = conditioned["Cl"] - returned["Cl"] - liquor["Cl"] - acid
-        residuals["water"] -= liquor["H2O"] + caustic
-        for e in ("Li", "Na", "Cl", "H2O", "CO2", "NaOH_mol"):
-            residuals[f"conditioning/{e}"] = value(loop.conditioned[e]) - conditioned[e]
-        residuals["conditioning/HCl"] = (
-            value(loop.conditioned["HCl31_kg"]) / flowsheet.MASS_KG_PER_MOL["HCl31"]
-            - acid
+        rows["chloride"] = (conditioned["Cl"], -returned["Cl"], -liquor["Cl"], -acid)
+        rows["water"] += (-liquor["H2O"], -caustic)
+        for e in ("Li", "Na", "Cl", "H2O", "CO2"):
+            rows[f"conditioning/{e}"] = (value(loop.conditioned[e]), -conditioned[e])
+        # The NaOH and HCl doses can be zero through cancellation of carbonate and scrub acid.
+        demand = 2 * returned["C"]
+        rows["conditioning/NaOH_mol"] = (value(loop.conditioned["NaOH_mol"]), -caustic)
+        rows["conditioning/HCl"] = (
+            value(loop.conditioned["HCl31_kg"]) / flowsheet.MASS_KG_PER_MOL["HCl31"],
+            -acid,
         )
+        residuals, relative = references.closure_residuals(rows)
+        for e, dose in (("NaOH_mol", caustic), ("HCl", acid)):
+            key = f"conditioning/{e}"
+            relative[key] = references.relative_residual(
+                residuals[key], *rows[key], demand, liquor["H"]
+            )
+    else:
+        residuals, relative = references.closure_residuals(rows)
     for s, equation in loop.mixer.items():
         residuals[f"mix/{s}"] = value(equation.body - equation.lower)
     return {
@@ -225,6 +248,7 @@ def report(fs, *, stoichiometric_scrub=False):
         "bleed_mol_per_raw_l": bleed,
         "conditioned": conditioned,
         "residuals_mol_per_raw_l": residuals,
+        "relative_residuals": relative,
         "conditioning_reaction": REACTION,
         "volume_basis": "1 kg water/L nominal return volume",
     } | extra

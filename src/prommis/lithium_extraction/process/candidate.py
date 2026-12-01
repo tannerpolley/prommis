@@ -1354,7 +1354,7 @@ def solve_candidate(job, records, scratch, *, wall_seconds=EXTRACTION_WALL_SECON
                 result.update(
                     status="optimal" if not failures else "unresolved",
                     reason="; ".join(failures)
-                    or "IPOPT optimum; strict certificates, balances and version 1.0 KKT limits pass",
+                    or "Scaled IPOPT optimum with passing independent certificates and balances",
                 )
                 if job["phase"] == "feasibility" and not failures:
                     result.update(

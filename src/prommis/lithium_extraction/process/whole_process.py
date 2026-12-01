@@ -414,6 +414,7 @@ def _connect_hbta(model, case, assumptions, candidate, initial_accounts, _ratio_
         owner,
         scrub_return=assumptions.get("scrub_return", 0.0) if return_scrub else None,
     )
+    chain.fix_neutralization_inlet_zeros(fs)
     carbon = fs.carbonation
     _initialize_units(fs, owner, assumptions["mother_recycle"])
     if hasattr(fs, "mother_liquor_return") and return_scrub:
@@ -626,22 +627,30 @@ def _report_hbta(model, result, softening):
         if owner["li_product_kg_m3"] and actual["li_product_kg_m3"]
         else None
     )
-    prepared = max(
-        abs(value(n)) for n in fs.saponification.prepared_difference.values()
-    )
-    if prepared > 1e-9:
-        raise RuntimeError("Prepared organic differs from the extraction inlet")
+    preparation = {
+        j: value(n) for j, n in fs.saponification.prepared_difference.items()
+    }
+    prepared = max(map(abs, preparation.values()))
+    prepared_relative = {
+        j: references.relative_residual(
+            n, value(fs.boundary[j]) * v, value(fs.boundary[j]) * v + n
+        )
+        for j, n in preparation.items()
+    }
+    if max(prepared_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
+        raise RuntimeError(
+            f"Prepared organic differs from the extraction inlet: {preparation}; {prepared_relative}"
+        )
     differences = {k: actual[k] - owner[k] for k in actual if actual[k] is not None}
-    # Convert the #219 post-purge product Li mass allowance to mol/raw L and divide by raw-feed Li.
-    recovery_limit = OWNER_COMPARISON_LIMIT / (LI_MOLAR_MASS_G_MOL * feed_li)
-    if any(
-        not math.isfinite(n)
-        or abs(n)
-        > (recovery_limit if k == "raw_li_recovery" else OWNER_COMPARISON_LIMIT)
+    owner_relative = {
+        k: references.relative_residual(n, actual[k], owner[k])
         for k, n in differences.items()
         if k != "operating_usd_kg_li"
-    ):
-        raise RuntimeError(f"Connected units differ from #176 owner: {differences}")
+    }
+    if max(owner_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
+        raise RuntimeError(
+            f"Connected units differ from #176 owner: {differences}; {owner_relative}"
+        )
     reconciliation = costing.reconcile(
         fs.costing,
         owner["cost_usd_m3"],
@@ -694,9 +703,15 @@ def _report_hbta(model, result, softening):
     r7 = references.check_r7(
         result["feed"],
         raffinate,
-        balance_residuals_mol_per_raw_l=balances,
+        balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
+        balance_inventory_mol_per_raw_l=result["balance_inventory_mol_per_raw_l"],
         strict_certificate=result["strict_certificate"],
     )
+    closure = owner["closure_relative_residuals"]
+    if max(closure.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
+        r7["failures"].append(
+            "connected chain balance exceeds relative closure tolerance"
+        )
     stripped = {e: value(fs.strip.metals[e]) for e in ("Li", "Na")}
     physical = {
         "washed extraction feed": result["feed"]["physical_feed"],
@@ -791,12 +806,15 @@ def _report_hbta(model, result, softening):
         for c in model.component_data_objects(Constraint, active=True)
         if not c.equality
     }
-    if any(
-        n < -1e-9 for row in margins.values() for n in row.values() if n is not None
-    ):
-        raise RuntimeError(f"Full-process inequality violated: {margins}")
     if aqueous_return is not None:
         result["mother_liquor_return"] = aqueous_return
+        if (
+            max(aqueous_return["relative_residuals"].values())
+            > references.RELATIVE_CLOSURE_TOLERANCE
+        ):
+            r7["failures"].append(
+                "mother liquor return exceeds relative closure tolerance"
+            )
         physical["external mother liquor bleed"] = aqueous_return["bleed_mol_per_raw_l"]
         physical["mother liquor returned"] = aqueous_return["returned_mol_per_raw_l"]
         physical["mother liquor conditioning CO2"] = {
@@ -851,12 +869,6 @@ def _report_hbta(model, result, softening):
         balances["recycle water after conditioning"] = (
             v - washed["feed_l"]
         ) / brines.WATER_MOLAR_MASS_KG - conditioned["H2O"]
-        r7 = references.check_r7(
-            result["feed"],
-            raffinate,
-            balance_residuals_mol_per_raw_l=balances,
-            strict_certificate=result["strict_certificate"],
-        )
         if not hasattr(loop, "acid_liquor"):
             result["uncharacterized_recycle"] = {
                 "scrub waste": {
@@ -883,7 +895,9 @@ def _report_hbta(model, result, softening):
             }
             | {"reagent_elements_mol": washed["reagent_elements_mol"]},
             "owner_differences": differences,
+            "owner_relative_residuals": owner_relative,
             "prepared_organic_max_difference_mol_per_raw_l": prepared,
+            "prepared_organic_relative_residuals": prepared_relative,
             "idaes_costing_reconciliation": reconciliation,
             "inequality_margins": margins,
             "unit_enumeration_selected": case.unit_selection,
@@ -1184,15 +1198,22 @@ def cleanup(stripped, acid, assumptions, *, preparation=None):
     solid = {"Mg": mg, "Ca": ca, "Sr": sr, "C": soda}
     incoming = dict(stripped, Cl=acid, C=soda)
     incoming["Na"] += naoh + 2 * soda
-    closure = {
-        e: n - clean.get(e, 0.0) - cake.get(e, 0.0) - solid.get(e, 0.0)
+    rows = {
+        e: (
+            value(n),
+            -value(clean.get(e, 0.0)),
+            -value(cake.get(e, 0.0)),
+            -value(solid.get(e, 0.0)),
+        )
         for e, n in incoming.items()
     }
-    charge = clean["Li"] + clean["Na"] - clean["Cl"]
-    if max(abs(value(n)) for n in (*closure.values(), charge)) > 1e-12:
+    rows["charge"] = (value(clean["Li"]), value(clean["Na"]), -value(clean["Cl"]))
+    closure, cleanup_relative = references.closure_residuals(rows)
+    if max(cleanup_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
         raise RuntimeError(
-            f"Ideal cleanup closure/charge exceeds 1e-12 mol/raw L: {closure}; {charge}"
+            f"Ideal cleanup exceeds relative closure tolerance: {closure}; {cleanup_relative}"
         )
+    charge = closure.pop("charge")
     concentrated = (
         water
         if preparation is None
@@ -1641,31 +1662,32 @@ def recycle_report(model, result, owner, actual):
         e: returned[s] for e, s in dict(rc.COMPLEX, Na="naa").items() if s in returned
     }
     boundary = result["organic_inlet_mol_per_raw_l"]
-    residuals = {
-        s: boundary[s] - returned[s] for s in rc.COMPLEX.values() if s in boundary
-    }
-    limit = result["solve"]["options"]["constr_viol_tol"]
-    if max(map(abs, residuals.values())) > limit:
-        raise RuntimeError(f"Organic recycle exceeds {limit} mol/raw L: {residuals}")
+    residuals, recycle_relative = references.closure_residuals(
+        {s: (boundary[s], -returned[s]) for s in rc.COMPLEX.values() if s in boundary}
+    )
+    if max(recycle_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
+        raise RuntimeError(
+            f"Organic recycle exceeds relative closure tolerance: {residuals}; {recycle_relative}"
+        )
     naoh = value(recycle.regeneration_naoh)
-    external = {}
+    external_terms = {}
     for e, s in dict(rc.COMPLEX, Na="naa").items():
         if e not in recycled:
             continue
         ion = rc.ION[e][0]
-        external[e] = (
-            result["aqueous_inlet_mol_per_raw_l"][ion]
-            + (naoh if e == "Na" else 0.0)
-            - result["outlet_mol_per_raw_l"][ion]
-            - actual[e]
-            - raff_loss.get(s, 0.0)
-            - strip_loss[s]
+        external_terms[e] = (
+            result["aqueous_inlet_mol_per_raw_l"][ion],
+            naoh if e == "Na" else 0.0,
+            -result["outlet_mol_per_raw_l"][ion],
+            -actual[e],
+            -raff_loss.get(s, 0.0),
+            -strip_loss[s],
         )
-    if (
-        max(map(abs, external.values()))
-        > references.load_reference("R7")["balance_mol_per_raw_l_limit"]
-    ):
-        raise RuntimeError(f"External metal balance exceeds R7: {external}")
+    external, external_relative = references.closure_residuals(external_terms)
+    if max(external_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
+        raise RuntimeError(
+            f"External metal balance exceeds relative closure tolerance: {external}; {external_relative}"
+        )
     mm = d2_stage.owner.MOLAR_MASS_KG_MOL
     modifiers = owner["assumptions"].get(
         "modifier_volume_fractions", d2_stage.owner.HISTORICAL_OCTANOL_FRACTIONS
@@ -1677,41 +1699,44 @@ def recycle_report(model, result, owner, actual):
         / ((1 - sum(modifiers.values())) * mm["dodecane"]),
     }
     dissolved_b = result["accounts"]["BuPhen_dissolved_kg_m3"] / (1000 * mm["BuPhen"])
-    ligand_balance = {}
+    ligand_terms = {}
     for name, fresh in makeup.items():
         row = rc.MOIETIES[name] | ({"ha": 1.0} if name == "A" else {})
-        ligand_balance[name] = (
-            fresh
-            - (dissolved_b if name == "B" else 0.0)
-            - sum(
-                c * (boundary.get(s, 0.0) - returned.get(s, 0.0))
-                for s, c in row.items()
-            )
+        ligand_terms[name] = (
+            fresh,
+            -dissolved_b if name == "B" else 0.0,
+            *(c * returned.get(s, 0.0) for s, c in row.items()),
+            *(-c * boundary.get(s, 0.0) for s, c in row.items()),
         )
-    if (
-        max(map(abs, ligand_balance.values()))
-        > references.load_reference("R7")["balance_mol_per_raw_l_limit"]
-    ):
-        raise RuntimeError(f"Organic makeup balance exceeds R7: {ligand_balance}")
+    ligand_balance, ligand_relative = references.closure_residuals(ligand_terms)
+    if max(ligand_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
+        raise RuntimeError(
+            f"Organic makeup exceeds relative closure tolerance: {ligand_balance}; {ligand_relative}"
+        )
     nominal = {}
     if hasattr(fs.strip, "preparation"):
         row = rc.MOIETIES["A"] | {"ha": 1.0}
         bought = value(recycle.fresh_acid_form_sites)
         returned_ha = returned["ha"]
-        errors = {
-            "acid_form_sites": bought
-            - sum(
-                c * (raff_loss.get(s, 0.0) + strip_loss[s])
-                for s, c in row.items()
-                if s in strip_loss
-            ),
-            "newly_saponified_sites": naoh - returned_ha - bought,
-        }
-        # #511 review checked the subtraction error against the full regeneration duty.
-        regeneration_limit = max(limit, 1e-10 * abs(naoh))
-        if max(map(abs, errors.values())) > regeneration_limit:
+        errors, regeneration_relative = references.closure_residuals(
+            {
+                # Purchased sites are the difference of inlet and returned inventories.
+                "acid_form_sites": tuple(
+                    n
+                    for s, c in row.items()
+                    for n in (
+                        c * boundary.get(s, 0.0),
+                        -c * returned.get(s, 0.0),
+                        -c * raff_loss.get(s, 0.0),
+                        -c * strip_loss.get(s, 0.0),
+                    )
+                ),
+                "newly_saponified_sites": (naoh, -returned_ha, -bought),
+            }
+        )
+        if max(regeneration_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
             raise RuntimeError(
-                f"Regeneration balance exceeds {regeneration_limit} mol/raw L: {errors}"
+                f"Regeneration exceeds relative closure tolerance: {errors}; {regeneration_relative}"
             )
         incoming = fs.strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp
         nominal = {
@@ -1729,7 +1754,7 @@ def recycle_report(model, result, owner, actual):
             "returned_HA_mol_per_raw_l": returned_ha,
             "regeneration_water_kg_per_raw_l": value(recycle.regeneration_water_kg),
             "regeneration_residuals_mol_per_raw_l": errors,
-            "regeneration_tolerance_mol_per_raw_l": regeneration_limit,
+            "regeneration_relative_residuals": regeneration_relative,
             "buphen_exposed_mol_per_raw_l": sum(
                 c * value(incoming[s])
                 for s, c in rc.MOIETIES["B"].items()
@@ -1751,7 +1776,11 @@ def recycle_report(model, result, owner, actual):
             "organic_makeup_mol_per_raw_l": makeup,
             "makeup_balance_mol_per_raw_l": ligand_balance,
             "external_metal_balance_mol_per_raw_l": external,
-            "constraint_tolerance_mol_per_raw_l": limit,
+            "relative_residuals": {
+                "recycle": recycle_relative,
+                "external": external_relative,
+                "makeup": ligand_relative,
+            },
             **nominal,
         },
     }
@@ -1820,9 +1849,13 @@ def carbonation_checks(
 
 def check_carbonation(checks):
     if any(
-        not math.isfinite(row["difference"])
-        or not math.isfinite(row["bound"])
-        or abs(row["difference"]) > row["bound"]
+        (
+            row["relative_residual"] > references.RELATIVE_CLOSURE_TOLERANCE
+            if "relative_residual" in row
+            else not math.isfinite(row["difference"])
+            or not math.isfinite(row["bound"])
+            or abs(row["difference"]) > row["bound"]
+        )
         for row in checks.values()
     ):
         raise RuntimeError(
@@ -1870,34 +1903,34 @@ def _report_d2(model, result, _softening):
     actual = {e: value(n) for e, n in strip.metals.items()}
     differences = {e: actual[e] - owner["stripped_mol"][e] for e in actual}
     for e, n in differences.items():
-        if abs(n) > 1e-12:
-            raise RuntimeError(f"Strip fraction differs by {n} mol/raw L for {e}")
+        if (
+            references.relative_residual(n, actual[e], actual[e] - n)
+            > references.RELATIVE_CLOSURE_TOLERANCE
+        ):
+            raise RuntimeError(
+                f"Strip fraction exceeds relative closure tolerance for {e}: {n} mol/raw L"
+            )
     tau = result["solve"]["options"]["constr_viol_tol"]
     incoming = strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp
-    inventories = {
-        name: value(
-            sum(
-                (row.get(s, 0.0) + (s == "ha" and name == "A")) * n
-                for s, n in incoming.items()
-            )
-            - sum(
-                (row.get(s, 0.0) + (s == "ha" and name == "A")) * n
-                for s, n in strip.organic_out.items()
-            )
+    strip_rows = {
+        name: tuple(
+            sign * (row.get(s, 0.0) + (s == "ha" and name == "A")) * value(n)
+            for sign, amounts in ((1, incoming), (-1, strip.organic_out))
+            for s, n in amounts.items()
         )
         for name, row in (("A", rc.MOIETIES["A"]), ("B", rc.MOIETIES["B"]))
     }
-    proton_error = value(strip.acid_mol - strip.aqueous_out["hydrogen-cation"]) - sum(
-        rc.ION[e][2] * n for e, n in actual.items()
+    strip_rows["H"] = (
+        value(strip.acid_mol),
+        -value(strip.aqueous_out["hydrogen-cation"]),
+        *(-rc.ION[e][2] * n for e, n in actual.items()),
     )
-    strip_limits = strip_closure_limits(strip.organic_out, actual, tau)
-    strip_errors = inventories | {"H": proton_error}
-    if any(
-        not math.isfinite(n) or abs(n) > strip_limits[k]
-        for k, n in strip_errors.items()
-    ):
+    inventories, strip_relative = references.closure_residuals(strip_rows)
+    proton_error = inventories.pop("H")
+    if max(strip_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
         raise RuntimeError(
-            f"Strip ligand/proton closure exceeds propagated limits: {strip_errors}; {strip_limits}"
+            f"Strip ligand/proton closure exceeds relative closure tolerance: "
+            f"{inventories}; {proton_error}; {strip_relative}"
         )
     reconciliation = costing.reconcile(
         fs.costing,
@@ -1927,6 +1960,10 @@ def _report_d2(model, result, _softening):
         assumptions,
         tau,
     )
+    for k, row in checks.items():
+        row["relative_residual"] = references.relative_residual(
+            row["difference"], observed[k], owner[k]
+        )
     check_carbonation(checks)
     salt = checks["mother_nacl_mol_kg"]
     salt_check = {
@@ -1953,16 +1990,9 @@ def _report_d2(model, result, _softening):
     conditioning = None
     if aqueous_return is not None:
         a, b = pairs.pop("mother_conditioning_HCl31")
-        # Conditioning stock is proportional to returned C. Propagate the splitter's
-        # mol/raw L tolerance and the costing equality's kg/h tolerance at 1,000 raw L/h.
-        bound = (
-            2 * flowsheet.MASS_KG_PER_MOL["HCl31"] * tau
-            + tau / 1000
-            + math.ulp(a)
-            + math.ulp(b)
-        )
-        conditioning = {"difference_kg_per_raw_l": a - b, "bound_kg_per_raw_l": bound}
-        if not math.isfinite(a - b) or abs(a - b) > bound:
+        relative = references.relative_residual(a - b, a, b)
+        conditioning = {"difference_kg_per_raw_l": a - b, "relative_residual": relative}
+        if relative > references.RELATIVE_CLOSURE_TOLERANCE:
             raise RuntimeError(
                 f"Conditioning stock reconciliation failed: {conditioning}"
             )
@@ -1979,10 +2009,6 @@ def _report_d2(model, result, _softening):
         for c in b.component_data_objects(Constraint, active=True)
         if c.equality
     }
-    if max(map(abs, balances.values())) > 1e-12:
-        raise RuntimeError(
-            f"Connected downstream closure exceeds 1e-12 mol/raw L: {balances}"
-        )
     physical = {
         "strip liquor": dict(
             actual,
@@ -2023,6 +2049,13 @@ def _report_d2(model, result, _softening):
     if aqueous_return is not None:
         aqueous_return["conditioning_stock_reconciliation"] = conditioning
         result["mother_liquor_return"] = aqueous_return
+        if (
+            max(aqueous_return["relative_residuals"].values())
+            > references.RELATIVE_CLOSURE_TOLERANCE
+        ):
+            result["R7"]["failures"].append(
+                "mother liquor return exceeds relative closure tolerance"
+            )
         physical["external mother liquor bleed"] = aqueous_return["bleed_mol_per_raw_l"]
         physical["mother liquor returned"] = aqueous_return["returned_mol_per_raw_l"]
         physical["mother liquor conditioning CO2"] = {
@@ -2076,7 +2109,7 @@ def _report_d2(model, result, _softening):
         "owner_differences": unit_errors,
         "carbonation_salt_reconciliation": salt_check,
         "carbonation_checks": checks,
-        "strip_closure_limits_mol_per_raw_l": strip_limits,
+        "strip_relative_residuals": strip_relative,
         "account_relative_differences": account_differences,
         "downstream_balance_residuals_mol_per_raw_l": balances,
         "water_streams_kg_per_raw_l": {

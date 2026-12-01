@@ -315,7 +315,6 @@ def solve(model, arm, directory, target, release, hessian="exact"):
             started=time.monotonic(),
             connect_units=connect,
             hessian=hessian,
-            charge_limit_eq_per_raw_l=set_c.charge_limit(model.case.washed["feed_l"]),
         )
     connect(model)
     stage.solve(model, directory, hessian=hessian)
@@ -341,11 +340,7 @@ def physical_check(model, result, arm):
         raffinate,
         balance_residuals_mol_per_raw_l=result["balance_residuals_mol_per_raw_l"],
         strict_certificate=result["strict_certificate"],
-        charge_limit_eq_per_raw_l=(
-            None
-            if arm == "acid_A" or arm.startswith("D2")
-            else set_c.charge_limit(model.case.washed["feed_l"])
-        ),
+        balance_inventory_mol_per_raw_l=result["balance_inventory_mol_per_raw_l"],
     )
 
 

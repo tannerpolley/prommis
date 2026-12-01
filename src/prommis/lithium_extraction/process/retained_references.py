@@ -7,6 +7,27 @@ import math
 from prommis.lithium_extraction.paths import REPO_ROOT
 from prommis.lithium_extraction.process.waters import CHARGE
 
+# A closure row divided by its inventory has the same dimensionless tolerance as the scaled NLP.
+RELATIVE_CLOSURE_TOLERANCE = 1e-12
+
+
+def relative_residual(residual, *terms):
+    magnitude = math.fsum(map(abs, terms))
+    if not math.isfinite(residual) or not math.isfinite(magnitude):
+        return math.inf
+    return abs(residual) / magnitude if magnitude else (math.inf if residual else 0.0)
+
+
+def closure_residuals(rows, *, inventories=None):
+    """Return signed closures and relative errors using supplied stream inventories where available."""
+    raw = {name: math.fsum(terms) for name, terms in rows.items()}
+    inventories = {} if inventories is None else inventories
+    return raw, {
+        name: relative_residual(raw[name], *inventories.get(name, terms))
+        for name, terms in rows.items()
+    }
+
+
 MS2 = "analyses/prototypes/hbta_topo_ms2_prototype/results"
 BRINES = "analyses/prototypes/produced_water_sx_brines/results"
 D2 = "analyses/prototypes/d2ehdtpa_buphen_ms2_prototype/results"
@@ -260,15 +281,10 @@ def check_r7(
     *,
     balance_residuals_mol_per_raw_l,
     strict_certificate,
-    charge_limit_eq_per_raw_l=None,
+    balance_inventory_mol_per_raw_l=None,
 ):
     """Check supplied owner-certified quantities; cannot certify an equilibrium state itself."""
     physical, model = feed["physical_feed"], feed["model_feed"]
-    charge_limit = (
-        load_reference("R7")["physical_charge_eq_l_limit"]
-        if charge_limit_eq_per_raw_l is None
-        else charge_limit_eq_per_raw_l
-    )
     required = set(model)
     if required - model_raffinate.keys():
         raise ValueError(
@@ -279,11 +295,6 @@ def check_r7(
     errors = []
     if strict_certificate is not True:
         errors.append("owner strict certificate does not hold")
-    if any(
-        not math.isfinite(n) or abs(n) > 1e-9
-        for n in balance_residuals_mol_per_raw_l.values()
-    ):
-        errors.append("balance exceeds 1e-9 mol per raw litre or is nonfinite")
     adjustment = {
         e: model.get(e, 0.0) - physical.get(e, 0.0)
         for e in physical.keys() | model.keys()
@@ -297,7 +308,9 @@ def check_r7(
     charge = math.fsum(charges[e] * n for e, n in raffinate.items())
     feed_charge = math.fsum(charges[e] * n for e, n in physical.items())
     difference = charge - feed_charge
-    if "washed_feed_l_per_raw_l" in feed:
+    washed = "washed_feed_l_per_raw_l" in feed
+    charge_terms = [charges[e] * n for e, n in raffinate.items()]
+    if washed:
         limit = load_reference("R7")["washed_feed_charge_eq_per_raw_l_limit"]
         if feed["aqueous_charge_tolerance_eq_per_raw_l"] != limit:
             errors.append(
@@ -307,19 +320,29 @@ def check_r7(
             errors.append(
                 "washed feed charge exceeds the softening owner limit or is nonfinite"
             )
-        if not math.isfinite(difference) or abs(difference) > charge_limit:
-            errors.append(
-                f"extraction charge change exceeds {charge_limit:g} eq per raw litre or is nonfinite"
-            )
-    elif not math.isfinite(charge) or abs(charge) > charge_limit:
-        errors.append(
-            f"physical raffinate charge exceeds {charge_limit:g} eq/L or is nonfinite"
+        charge_terms.extend(charges[e] * n for e, n in physical.items())
+    charge_error = relative_residual(difference if washed else charge, *charge_terms)
+    if charge_error > RELATIVE_CLOSURE_TOLERANCE:
+        name = "extraction charge change" if washed else "physical raffinate charge"
+        errors.append(f"{name} exceeds relative closure tolerance")
+    inventories = balance_inventory_mol_per_raw_l
+    balance_errors = {
+        key: (
+            relative_residual(n, inventories[key])
+            if inventories is not None
+            else relative_residual(n, physical.get(key, 0.0), raffinate.get(key, 0.0))
         )
+        for key, n in balance_residuals_mol_per_raw_l.items()
+    }
+    if max(balance_errors.values()) > RELATIVE_CLOSURE_TOLERANCE:
+        errors.append("balance exceeds relative closure tolerance")
     return {
         "physical_raffinate": raffinate,
         "charge_eq_l": charge,
         "failures": errors,
         "feed_charge_eq_per_raw_l": feed_charge,
         "extraction_charge_change_eq_per_raw_l": difference,
-        "charge_limit_eq_per_raw_l": charge_limit,
+        "charge_relative_residual": charge_error,
+        "balance_relative_residuals": balance_errors,
+        "relative_tolerance": RELATIVE_CLOSURE_TOLERANCE,
     }
