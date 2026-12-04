@@ -1,8 +1,9 @@
 """Display the retained five-water whole-process comparison in the tutorial."""
 
 import logging
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -82,23 +83,8 @@ def cost_basis():
     return table["value"]
 
 
-def replay_mars_hill(plants):
-    """Solve the four-stage Mars Hill D2 plant with the selected controls and installed equipment."""
-    from pyomo.environ import Var, assert_optimal_termination, value
-
-    from idaes.core.solvers import get_solver
-    from idaes.core.util.model_statistics import degrees_of_freedom
-
-    from prommis.produced_water.lithium_extraction.process import (
-        candidate,
-        levelized_costing,
-    )
-    from prommis.produced_water.lithium_extraction.process import (
-        whole_process as full_process,
-    )
-
-    selected, start = plants["MarsHill", "all_data"]
-    job = start["candidate"]
+@contextmanager
+def costing_output():
     # REECosting prints its parameter register on construction. IDAES also warns about loose
     # symbolic bounds on purchase expressions; check their actual solved rates below.
     logger = logging.getLogger("idaes.core.base.costing_base")
@@ -118,17 +104,41 @@ def replay_mars_hill(plants):
 
     currency_logger.addFilter(repeated_currency)
     try:
-        with redirect_stdout(StringIO()):
-            model, raw, _, assumptions = candidate.build_d2(
-                job, retained=start, replay=True
-            )
-            full_process.connect_units(
-                model, initial=start["full_process"], assumptions=assumptions
-            )
-            levelized_costing.attach(model, job["objective"])
+        # IDAES QGESS retains the output stream it imported when the kernel started.
+        with StringIO() as sink, redirect_stdout(sink), patch(
+            "idaes.models.costing.QGESS.stdout", sink
+        ):
+            yield
     finally:
         logger.removeFilter(bounds_notice)
         currency_logger.removeFilter(repeated_currency)
+
+
+def replay_mars_hill(plants):
+    """Solve the four-stage Mars Hill D2 plant with the selected controls and installed equipment."""
+    from pyomo.environ import Var, assert_optimal_termination, value
+
+    from idaes.core.solvers import get_solver
+    from idaes.core.util.model_statistics import degrees_of_freedom
+
+    from prommis.produced_water.lithium_extraction.process import (
+        candidate,
+        levelized_costing,
+    )
+    from prommis.produced_water.lithium_extraction.process import (
+        whole_process as full_process,
+    )
+
+    selected, start = plants["MarsHill", "all_data"]
+    job = start["candidate"]
+    with costing_output():
+        model, raw, _, assumptions = candidate.build_d2(
+            job, retained=start, replay=True
+        )
+        full_process.connect_units(
+            model, initial=start["full_process"], assumptions=assumptions
+        )
+        levelized_costing.attach(model, job["objective"])
     # Warm-start the connected recycle and cost equations; design variables stay at the selected settings.
     for variable in model.component_data_objects(Var):
         if not variable.fixed and variable.name in start["state_at_release"]:

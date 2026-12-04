@@ -1,14 +1,8 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction-solution.ipynb` is a PrOMMiS tutorial on lithium recovery from oilfield
-produced water. It builds a three-stage PrOMMiS `SolventExtraction` cascade for softened Smackover MS-2 brine, solves it
-first with fixed distribution coefficients and then with ePC-SAFT phase and chemical equilibrium in every stage from the
-[epcsaft](https://github.com/tannerpolley/epcsaft) Engine, and uses the ePC-SAFT model for a sensitivity analysis and
-an optimization. It then compares four solvent systems and follows lithium through scrubbing, stripping and carbonation
-to plant-gate crude lithium carbonate. The notebook reproduces the manuscript figures and solves the selected Mars Hill
-plant live. The remaining plant comparisons and the five-water battery-grade costs use retained study results. The cold and hot bicarbonate equilibria run live.
+`lithium_produced_water_solvent_extraction-solution.ipynb` follows seven checkpoints from site selection to battery-grade lithium carbonate. The tutorial compares technology and solvent options, solves four extraction cascades, and follows the selected Mars Hill D2EHDTPA/BuPhen plant through stripping, crude carbonation, bicarbonation and recrystallization. It solves the ten-control plant live, including an optional finishing-bleed return. Sensitivities and resource-recovery comparisons use retained study records.
 
-The models are in `prommis.produced_water.lithium_extraction`, with the source data, fitted parameters and retained results they read
+The staged API is in `prommis.produced_water.produced_water_flowsheet`. Its unit models are in `prommis.produced_water.lithium_extraction`, with the source data, fitted parameters and retained results they read
 under its `data/` folder. The notebook checks its stage results and annual-cost reconciliations against those retained
 results, which come from the [Lithium_Extraction](https://github.com/tannerpolley/Lithium_Extraction) project,
 and stops with an error if one is outside its limit. The exported five-water campaign archive keeps the selected
@@ -23,7 +17,7 @@ Open the notebook in a 64-bit Linux or Windows conda kernel and choose **Run All
 
 Public Engine 0.2.1 packages ship for `linux-64` and `win-64`. On macOS, use an x86-64 Linux VM, Linux container (linux/amd64), or a remote Linux host, and follow the Linux steps there.
 
-The Engine supports Python 3.12–3.14. Use Python 3.13 for this tutorial. From a Miniforge prompt in the root of the PrOMMiS Git checkout, run
+Use Python 3.13 for epcsaft-pse 0.2.0. From a Miniforge prompt in the root of the PrOMMiS Git checkout, run
 
 ```sh
 conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.1 reaktoro=2.13.0
@@ -46,7 +40,7 @@ cd docs/tutorials/produced_water
 jupyter lab
 ```
 
-Open the notebook and choose *Run All*; it takes under a minute. To run it without opening it:
+Open the notebook and choose *Run All*. To run it without opening it:
 
 ```sh
 jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction-solution.ipynb

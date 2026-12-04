@@ -313,11 +313,11 @@ def stage_distribution(m):
     return pd.DataFrame(
         {
             k: {
-                "$D_{Li}$": value(o["lithium-carrier"])
+                "D_Li": value(o["lithium-carrier"])
                 / (ratio * value(o["lithium-cation"])),
-                "$D_{Na}$": value(o["sodium-carrier"])
+                "D_Na": value(o["sodium-carrier"])
                 / (ratio * value(o["sodium-cation"])),
-                "aqueous H$^+$ (mol/L)": value(o["hydrogen-cation"]),
+                "aqueous H⁺ (mol/L)": value(o["hydrogen-cation"]),
             }
             for k, o in out.items()
         }
@@ -375,11 +375,11 @@ def sweep_organic_to_aqueous(m, brine, solver, ratios):
         rows.append(
             {
                 "O/A": ratio,
-                "$E_{Li}$": 1
+                "E_Li": 1
                 - value(m.fs.stage[last].outlet["lithium-cation"])
                 / brine["lithium-cation"],
-                "$D_{Li}$, stage 1": stage_distribution(m)["$D_{Li}$"][1],
-                "raffinate H$^+$ (mol/L)": value(
+                "D_Li, stage 1": stage_distribution(m)["D_Li"][1],
+                "raffinate H⁺ (mol/L)": value(
                     m.fs.stage[last].outlet["hydrogen-cation"]
                 ),
             }
@@ -393,7 +393,7 @@ def plot_sweep(table):
         {"font.size": 10, "axes.spines.top": False, "axes.spines.right": False}
     )
     fig, axes = plt.subplots(1, 2, figsize=(9, 3.4), layout="constrained")
-    for ax, column in zip(axes, ("$E_{Li}$", "raffinate H$^+$ (mol/L)")):
+    for ax, column in zip(axes, ("E_Li", "raffinate H⁺ (mol/L)")):
         ax.plot(table.index, table[column], "o-", color=COLORS["acid_A"])
         ax.set(xlabel="Organic-to-aqueous ratio, O/A", ylabel=column, ylim=(0, None))
     plt.show()
@@ -404,7 +404,7 @@ def optimum_table(m, brine, starting):
     d, row = m.fs.design, retained()["acid_A"][0]
     names = {"organic_to_aqueous_ratio": "O/A", "extractant_mol_l": "c (mol/L organic)"}
     optimized = {names[k]: value(getattr(d, k)) for k in names}
-    optimized["$E_{Li}$"] = (
+    optimized["E_Li"] = (
         1
         - value(m.fs.stage[len(m.fs.stages)].outlet["lithium-cation"])
         / brine["lithium-cation"]
@@ -415,7 +415,7 @@ def optimum_table(m, brine, starting):
             "optimized here": optimized,
             "study's optimum": {
                 **{names[k]: float(row[k]) for k in names},
-                "$E_{Li}$": float(row["recovery_raw"]),
+                "E_Li": float(row["recovery_raw"]),
             },
         }
     )
@@ -803,16 +803,16 @@ def _stage_amounts(arm, entry):
 
 
 HEADLINE = {
-    "recovery_raw": r"$E_{Li}$",
-    "selectivity": r"$\beta = D_{Li}/D_{Na}$",
-    "loaded_na_fraction": r"$x_{Na,org}$",
-    "net_na_mol_m3": r"$\Delta n_{Na,org}$ (mol/m$^3$)",
-    "raffinate_li_mol_L": r"$n_{Li,aq,N}$ (mol/L)",
+    "recovery_raw": r"E_Li",
+    "selectivity": r"β = D_Li/D_Na",
+    "loaded_na_fraction": r"x_Na,org",
+    "net_na_mol_m3": r"Δn_Na,org (mol/m³)",
+    "raffinate_li_mol_L": r"n_Li,aq,N (mol/L)",
 }
 
 
 def headline(solved):
-    """The study's headline quantities, reproduced for each system (LaTeX row names).
+    """The study's headline quantities, reproduced for each system (plain-text row names).
 
     A raffinate below the comparison amount is not resolved, so its recovery is shown as indistinguishable from 1.
     """
@@ -821,10 +821,8 @@ def headline(solved):
         row = reproduced_quantities(arm, entry)
         cells = {HEADLINE[k]: number(row[k]) for k in HEADLINE}
         if row["raffinate_li_mol_L"] <= AMOUNT_LIMIT:
-            cells[HEADLINE["recovery_raw"]] = r"$\approx 1$"
-            cells[HEADLINE["raffinate_li_mol_L"]] = (
-                rf"$< 10^{{{np.log10(AMOUNT_LIMIT):.0f}}}$"
-            )
+            cells[HEADLINE["recovery_raw"]] = r"≈ 1"
+            cells[HEADLINE["raffinate_li_mol_L"]] = f"< {AMOUNT_LIMIT:g}"
         rows[SYSTEMS[arm][0]] = cells
     return pd.DataFrame(rows)
 

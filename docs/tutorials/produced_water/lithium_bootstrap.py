@@ -28,7 +28,7 @@ PACKAGES = {
     "scipy": ("scipy", "scipy"),
 }
 GUIDE = (
-    "Use an x86-64 Linux or Windows conda kernel with Python 3.12–3.14. "
+    "Use an x86-64 Linux or Windows conda kernel with Python 3.13. "
     "On macOS use an x86-64 Linux VM or remote Linux kernel. See lithium_setup.md."
 )
 
@@ -150,7 +150,7 @@ def setup():
     ) or platform.machine().lower() not in ("amd64", "x86_64"):
         raise RuntimeError(GUIDE)
     colab = "google.colab" in sys.modules
-    if not (3, 12) <= sys.version_info[:2] <= (3, 14):
+    if sys.version_info[:2] != (3, 13):
         raise RuntimeError(GUIDE)
     local = (root / "lithium_extraction").is_dir()
     checkout = (root / "src/prommis").is_dir()

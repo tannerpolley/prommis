@@ -6,7 +6,6 @@ import lithium_solvent_comparison_tools as sc
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.ticker import StrMethodFormatter
 
 from prommis.produced_water.lithium_extraction.paths import REPO_ROOT
 
@@ -218,131 +217,47 @@ def solvent_gate(plants):
     plt.show()
 
 
-def plant_costs(plants):
-    phase = read_json(FIVE / "mars_hill_phase3_summary.json")
-    shared = {r["water"]: r for r in phase["tier_1_3_softening_shared"]}
-    fig, axes = plt.subplots(
-        1, 2, figsize=(11, 4.5), layout="constrained", sharey=True, sharex=True
-    )
-    for ax, allocation in zip(axes, ["Stand-alone", "Shared softening"]):
-        for k, (fit, label, marker) in enumerate(
-            [
-                ("all_data", "D2/BuPhen", "o"),
-                ("low", "HBTA single-stage fit", "s"),
-                ("high", "HBTA cascade fit", "^"),
-            ]
-        ):
-            costs = [float(plants[w, fit][0]["usd_t"]) for w in WATERS]
-            if allocation.startswith("Shared") and k:
-                key = "single_stage_fit" if fit == "low" else "cascade_fit"
-                costs = [shared[w][key]["equipment_kept_usd_t"] for w in WATERS]
-            ax.scatter(
-                costs,
-                np.arange(5) + 0.17 * (k - 1),
-                marker=marker,
-                color=BLUE if not k else ORANGE,
-                label=label,
-            )
-        for case, ls in zip(scenarios(), ["-", "--", ":"]):
-            ax.axvline(case["carbonate_price_usd_t"], color="0.45", ls=ls, lw=1)
-        ax.set(
-            yticks=range(5),
-            yticklabels=LABELS,
-            xlabel=COST,
-            title=allocation,
-            ylim=(4.6, -0.6),
-        )
-        ax.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
-    fig.legend(
-        *axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=3
-    )
-    plt.show()
-
-
 def accounts(plants):
-    groups = {}
-    for fit in ["all_data", "low", "high"]:
-        row, plant = plants["MarsHill", fit]
-        account = plant["levelized"]
-        lines = (
-            pd.Series(account["annual_cost_lines_usd"]) / account["annual_production_t"]
-        )
-        groups[fit] = {
-            "BuPhen makeup": lines.get("BuPhen", 0),
-            "HBTA makeup": lines.get("HBTA", 0),
-            "Soda ash and sludge": lines.filter(regex="Na2CO3|^sludge$").sum(),
-            "Equipment capital": lines.equipment_capital_recovery,
-            "First fill": lines.first_fill_capital_recovery,
-            "Chemical and waste overhead": lines.chemical_waste_overhead,
-            "Fixed costs": lines.filter(
-                regex="labor_cost|maintenance_and_material|quality_assurance|taxes_and_insurance|other_fixed|fixed_overhead"
-            ).sum(),
-        }
-        groups[fit]["Other purchases and charges"] = lines.sum() - sum(
-            groups[fit].values()
-        )
-        assert round(lines.sum(), -1) == round(float(row["usd_t"]), -1)
-    table = pd.DataFrame(groups)
-    fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    for k, (fit, label, marker) in enumerate(
-        zip(table, ["D2/BuPhen", "HBTA single-stage fit", "HBTA cascade fit"], "os^")
-    ):
-        ax.scatter(
-            table[fit],
-            np.arange(len(table)) + 0.15 * (k - 1),
-            marker=marker,
-            label=label,
-        )
-    ax.set(
-        yticks=range(len(table)),
-        yticklabels=table.index,
-        xlabel="Annual account / carbonate production (USD/t LCE)",
-    )
-    ax.invert_yaxis()
-    ax.legend(loc="lower right")
+    """Reconcile the selected Mars Hill extraction-to-crude annual accounts."""
+    row, plant = plants["MarsHill", "all_data"]
+    account = plant["levelized"]
+    lines = pd.Series(account["annual_cost_lines_usd"]) / account["annual_production_t"]
+    assert round(lines.sum(), -1) == round(float(row["usd_t"]), -1)
+    largest = lines.nlargest(5).copy()
+    largest["Remaining accounts"] = lines.sum() - largest.sum()
+    ax = largest.sort_values().plot.barh(color=BLUE, figsize=(8, 3.5))
+    ax.set(xlabel="2023 USD/t crude carbonate", title="Mars Hill · D2EHDTPA/BuPhen")
+    plt.tight_layout()
     plt.show()
 
 
 def control_ladder():
-    data = pd.read_csv(
-        STUDIES / "modular_process/exploratory/mars_hill_uky_unfix/summary.csv"
-    ).set_index("case")
-    groups = [
-        (
-            "Individual releases",
-            ["square", "O/A only", "BuPhen only", "S only", "strip A/O only"],
-        ),
-        (
-            "Cumulative releases",
-            ["square", "O/A only", "+ BuPhen", "+ S", "+ strip A/O"],
-        ),
+    rows = pd.read_csv(FINISH / "unified_mars_hill/summary.csv").set_index("case")
+    cases = [
+        "Square",
+        "O_A only",
+        "O_A + B",
+        "O_A + B + S",
+        "O_A + B + S + strip_aqueous_to_organic",
+        "All controls",
     ]
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.6), layout="constrained", sharex=True)
-    for ax, (title, names) in zip(axes, groups, strict=True):
-        rows = data.loc[names]
-        assert rows.status.eq("solved").all() and rows.strict_stage_certificate.all()
-        for i, (name, row) in enumerate(rows.iterrows()):
-            ax.plot(
-                row.levelized_usd_t,
-                i,
-                marker="s" if name == "square" else "o",
-                color=INK,
-            )
-            ax.text(
-                row.levelized_usd_t + 320,
-                i,
-                f"{round(row.levelized_usd_t,-1):,.0f} · {row.recovery:.1%}",
-                va="center",
-                fontsize=9,
-            )
-        ax.set(
-            yticks=range(len(names)),
-            yticklabels=names,
-            ylim=(len(names) - 0.5, -0.5),
-            xlim=(14500, 29000),
-            title=title,
-            xlabel=COST,
-        )
+    costs = rows.loc[cases, "total_usd_t"]
+    fig, ax = plt.subplots(figsize=(8, 3.6), layout="constrained")
+    bars = ax.barh(
+        [
+            "Fixed design",
+            "Release O/A",
+            "+ BuPhen",
+            "+ Site supply",
+            "+ Strip A/O",
+            "+ Finishing",
+        ],
+        costs,
+        color=BLUE,
+    )
+    ax.bar_label(bars, fmt="{:,.0f}", padding=3)
+    ax.invert_yaxis()
+    ax.set(xlim=(0, costs.max() * 1.15), xlabel="2023 USD/t finished carbonate")
     plt.show()
 
 
@@ -493,82 +408,42 @@ def bridge_and_literature():
     plt.show()
 
 
-def finishing():
-    results = pd.read_csv(FINISH / "five_water_battery_grade.csv")
-    checks = read_json(FINISH / "end_to_end_summary.json")["diagnostics"]
-    expected = {(c["water"], c["route"]) for c in checks if c["status"] == "optimal"}
-    assert set(zip(results.water, results.route)) == expected
-    for _, group in results.groupby("water"):
-        assert list(group.sort_values("gate_usd_t").route) == list(
-            group.sort_values("total_usd_t").route
-        )
-    mars = (
-        results[results.water == "MarsHill"]
-        .sort_values("gate_usd_t")
-        .reset_index(drop=True)
-    )
-    fig, (ax, sites) = plt.subplots(1, 2, figsize=(12.6, 4.4), layout="constrained")
-    ax.hlines(mars.index, mars.gate_usd_t, mars.total_usd_t, color="0.6")
-    ax.scatter(
-        mars.gate_usd_t,
-        mars.index,
-        marker="s",
-        facecolor="none",
-        edgecolor=BLUE,
-        label="Crude plant gate",
-    )
-    ax.scatter(
-        mars.total_usd_t, mars.index, marker="D", color=INK, label="Finished carbonate"
-    )
-    for i, cost in enumerate(mars.total_usd_t):
-        ax.annotate(
-            f"{cost:,.0f}",
-            (cost, i),
-            xytext=(6, 0),
-            textcoords="offset points",
-            va="center",
-            fontsize=9,
-        )
-    ax.set(
-        yticks=mars.index,
-        yticklabels=mars.route,
-        xlabel="USD/t of respective carbonate product",
-        xlim=(7500, 24500),
-        title="Mars Hill · five-step finishing extension",
-    )
-    # Offset each route within a water so neighboring costs remain distinguishable.
-    routes = [
-        "D2",
-        "HBTA single-stage",
-        "HBTA cascade",
-        "HBTA single-stage shared",
-        "HBTA cascade shared",
+def sensitivity_table():
+    rows = pd.read_csv(FINISH / "pse_sensitivity/sensitivity_matrix.csv")
+    subset = rows[rows.variable.isin(["bleed_fraction", "strip_yield"])]
+    return subset[
+        ["name", "point", "value", "overall_pct", "Na_ppm", "total_usd_t"]
+    ].round(2)
+
+
+def shared_softening():
+    rows = read_json(FIVE / "mars_hill_phase3_summary.json")[
+        "tier_1_3_softening_shared"
     ]
-    labels = ["D2", "HBTA single", "HBTA cascade", "Shared single", "Shared cascade"]
-    for route, label, marker, shift in zip(
-        routes,
-        labels,
-        ["o", "s", "^", "D", "v"],
-        np.linspace(-0.28, 0.28, 5),
-        strict=True,
-    ):
-        five = results[results.route == route].set_index("water").loc[WATERS]
-        sites.scatter(
-            five.total_usd_t,
-            np.arange(5) + shift,
-            marker=marker,
-            facecolor="white",
-            edgecolor=INK,
-            label=label,
-        )
-    sites.set(
-        yticks=range(5),
-        yticklabels=LABELS,
-        ylim=(4.6, -0.6),
-        title="Five waters · finished carbonate",
-        xlabel="USD/t finished LCE",
+    mars = next(row for row in rows if row["water"] == "MarsHill")
+    return pd.Series(
+        {
+            fit: mars[fit]["equipment_kept_usd_t"]
+            for fit in ("single_stage_fit", "cascade_fit")
+        },
+        name="USD/t crude carbonate with host softening",
+    ).round(2)
+
+
+def finishing(result):
+    """Show the live cold-to-hot loading change that drives crystallization."""
+    fig, ax = plt.subplots(figsize=(7, 2.5), layout="constrained")
+    labels = [
+        f"Bicarbonation · {result['cold_C']:.0f} °C",
+        f"Crystallization · {result['hot_C']:.0f} °C",
+    ]
+    bars = ax.barh(
+        labels, [result["cold_g_L"], result["hot_g_L"]], color=[BLUE, ORANGE]
     )
-    sites.xaxis.set_major_formatter(StrMethodFormatter("{x:,.0f}"))
-    ax.legend(loc="upper left", fontsize=8)
-    sites.legend(loc="upper center", bbox_to_anchor=(0.5, -0.2), ncols=3, fontsize=8)
+    ax.bar_label(bars, fmt="%.2f", padding=4)
+    ax.invert_yaxis()
+    ax.set(
+        xlim=(0, 1.15 * result["cold_g_L"]),
+        xlabel="Dissolved lithium (g Li₂CO₃ equivalent/L)",
+    )
     plt.show()

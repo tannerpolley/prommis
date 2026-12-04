@@ -62,7 +62,7 @@ def equilibrium_output():
             messages.seek(0)
             for line in messages:
                 if not re.fullmatch(
-                    rb"epcsaft_equilibrium prepared record [0-9]+\s*", line
+                    rb"epcsaft_(?:equilibrium|property) prepared record [0-9]+\s*", line
                 ):
                     os.write(2, line)
 
