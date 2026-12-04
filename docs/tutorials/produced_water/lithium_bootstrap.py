@@ -5,12 +5,19 @@ import importlib.util
 import os
 import platform
 import shutil
+import site
 import subprocess
 import sys
+import sysconfig
+import tarfile
+import urllib.request
 from importlib import metadata
 from pathlib import Path
 
 ENGINE_VERSION = "0.2.1"
+COLAB_PREFIX = Path("/opt/prommis-lithium")
+MICROMAMBA = Path("/usr/local/bin/micromamba")
+MICROMAMBA_URL = "https://micro.mamba.pm/api/micromamba/linux-64/latest"
 PACKAGES = {
     "jinja2": ("Jinja2", "Jinja2>=3.1"),
     "epcsaft_pse": ("epcsaft-pse", "epcsaft-pse==0.2.0"),
@@ -44,6 +51,84 @@ def run(command, *, check=True):
     return proc
 
 
+def idaes_command():
+    """Find the idaes script beside Python, in pip's scripts folder (Scripts on Windows, /usr/local/bin on Colab) or on PATH."""
+    folders = [
+        str(Path(sys.executable).parent),
+        sysconfig.get_path("scripts"),
+        *os.get_exec_path(),
+    ]
+    exe = shutil.which("idaes", path=os.pathsep.join(folders))
+    if exe is None:
+        raise RuntimeError(
+            f"The idaes command is missing from this environment. {GUIDE}"
+        )
+    return exe
+
+
+class KernelRestart(Exception):
+    """Stop the cell and abort the queued ones without showing a traceback while the kernel restarts."""
+
+    def _render_traceback_(self):
+        return []
+
+
+def conda_specs():
+    return [
+        "-c",
+        "conda-forge",
+        "-c",
+        "tannerwpolley",
+        f"python={sys.version_info.major}.{sys.version_info.minor}",
+        f"epcsaft={ENGINE_VERSION}",
+        "reaktoro=2.13.0",
+    ]
+
+
+def install_in_colab():
+    """Add the conda builds to Colab's own Python, then restart its kernel."""
+    print(
+        "Installing epcsaft and reaktoro for Colab. This takes a minute or two.",
+        flush=True,
+    )
+    if not MICROMAMBA.is_file():
+        try:
+            with urllib.request.urlopen(
+                MICROMAMBA_URL, timeout=120
+            ) as response, tarfile.open(fileobj=response, mode="r|bz2") as archive:
+                binary = next(
+                    archive.extractfile(m).read()
+                    for m in archive
+                    if m.name == "bin/micromamba"
+                )
+        except (OSError, tarfile.TarError, EOFError, StopIteration) as error:
+            raise RuntimeError(
+                f"Could not download micromamba from {MICROMAMBA_URL}: {error!r}"
+            ) from error
+        MICROMAMBA.write_bytes(binary)
+        MICROMAMBA.chmod(0o755)
+    run([str(MICROMAMBA), "create", "-y", "-p", str(COLAB_PREFIX), *conda_specs()])
+    # A .pth entry goes after Colab's packages, so the kernel keeps its own IPython and NumPy; PYTHONPATH would replace
+    # them. Loading conda's newer libstdc++ first replaces LD_LIBRARY_PATH, which every child process would inherit.
+    lib = COLAB_PREFIX / "lib"
+    packages = (
+        lib / f"python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    )
+    (Path(site.getsitepackages()[0]) / "prommis_lithium.pth").write_text(
+        f"import ctypes; ctypes.CDLL('{lib}/libstdc++.so.6')\n{packages}\n"
+    )
+    run([sys.executable, "-c", "import epcsaft, reaktoro"])
+    print(
+        f"Installed epcsaft {ENGINE_VERSION} and reaktoro into {COLAB_PREFIX}. Restarting kernel — "
+        "click Runtime -> Run all once more to run the tutorial.",
+        flush=True,
+    )
+    from IPython import get_ipython
+
+    get_ipython().kernel.do_shutdown(True)
+    raise KernelRestart
+
+
 def setup():
     # Small equilibrium solves use one numerical-library thread per kernel and IPOPT process.
     os.environ["OMP_NUM_THREADS"] = os.environ["OPENBLAS_NUM_THREADS"] = "1"
@@ -65,7 +150,7 @@ def setup():
     ) or platform.machine().lower() not in ("amd64", "x86_64"):
         raise RuntimeError(GUIDE)
     colab = "google.colab" in sys.modules
-    if not colab and not (3, 12) <= sys.version_info[:2] <= (3, 14):
+    if not (3, 12) <= sys.version_info[:2] <= (3, 14):
         raise RuntimeError(GUIDE)
     local = (root / "lithium_extraction").is_dir()
     checkout = (root / "src/prommis").is_dir()
@@ -80,34 +165,10 @@ def setup():
             None,
         )
         if colab and not (Path(sys.prefix) / "conda-meta").is_dir():
-            # This revision supports choosing the kernel Python and installing both channels together.
-            archive = "https://github.com/conda-incubator/condacolab/archive/96739bc7a2a028714cf02e998884faf56386d555.zip"
-            run([sys.executable, "-m", "pip", "install", "-q", archive])
-            importlib.import_module("condacolab").install(
-                python_version="3.13",
-                channels=("conda-forge", "tannerwpolley"),
-                dependencies={"epcsaft": f"=={ENGINE_VERSION}", "reaktoro": "==2.13.0"},
-            )
-
-            return
+            install_in_colab()
         if not manager or not (Path(sys.prefix) / "conda-meta").is_dir():
             raise RuntimeError(GUIDE)
-        run(
-            [
-                manager,
-                "install",
-                "-y",
-                "--prefix",
-                sys.prefix,
-                "-c",
-                "conda-forge",
-                "-c",
-                "tannerwpolley",
-                f"python={sys.version_info.major}.{sys.version_info.minor}",
-                f"epcsaft={ENGINE_VERSION}",
-                "reaktoro=2.13.0",
-            ]
-        )
+        run([manager, "install", "-y", "--prefix", sys.prefix, *conda_specs()])
     missing = [
         spec
         for mod, (dist, spec) in PACKAGES.items()
@@ -134,12 +195,8 @@ def setup():
     from pyomo.environ import SolverFactory
 
     if not SolverFactory("ipopt").available(exception_flag=False):
-        exe = Path(sys.executable).parent / (
-            "idaes.exe" if os.name == "nt" else "idaes"
-        )
-        if not exe.exists() and os.name == "nt":
-            exe = Path(sys.prefix) / "Scripts/idaes.exe"
-        proc = run([str(exe), "get-extensions"], check=False)
+        exe = idaes_command()
+        proc = run([exe, "get-extensions"], check=False)
         Executable.rehash()
         if not SolverFactory("ipopt").available(exception_flag=False):
             release = (
@@ -151,7 +208,7 @@ def setup():
                 "ubuntu"
                 in (release.get("ID", "") + " " + release.get("ID_LIKE", "")).split()
             ):
-                run([str(exe), "get-extensions", "--distro", "ubuntu2204"])
+                run([exe, "get-extensions", "--distro", "ubuntu2204"])
                 Executable.rehash()
             if not SolverFactory("ipopt").available(exception_flag=False):
                 raise RuntimeError(
