@@ -4,13 +4,16 @@ Each function takes the flowsheet model `m` (or its results) and does one piece 
 flowsheet steps if it were written out in the notebook.
 """
 
+import logging
 import os
 import re
 import tempfile
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from importlib.metadata import version
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from pyomo.common.config import ConfigValue  # noqa: E402
 from pyomo.environ import Block, NonNegativeReals, RangeSet, Reference, Var
@@ -65,6 +68,37 @@ def equilibrium_output():
                     rb"epcsaft_(?:equilibrium|property) prepared record [0-9]+\s*", line
                 ):
                     os.write(2, line)
+
+
+@contextmanager
+def costing_output():
+    # REECosting prints its parameter register on construction. IDAES also warns about loose
+    # symbolic bounds on purchase expressions; check their actual solved rates below.
+    logger = logging.getLogger("idaes.core.base.costing_base")
+
+    def bounds_notice(record):
+        return not record.getMessage().startswith(
+            "flow_expr is an expression with a lower bound"
+        )
+
+    logger.addFilter(bounds_notice)
+    currency_logger = logging.getLogger(
+        "idaes.prommis.costing.ree_costing_dictionaries"
+    )
+
+    def repeated_currency(record):
+        return "already appear in Pyomo unit registry" not in record.getMessage()
+
+    currency_logger.addFilter(repeated_currency)
+    try:
+        # IDAES QGESS retains the output stream it imported when the kernel started.
+        with StringIO() as sink, redirect_stdout(sink), patch(
+            "idaes.models.costing.QGESS.stdout", sink
+        ):
+            yield
+    finally:
+        logger.removeFilter(bounds_notice)
+        currency_logger.removeFilter(repeated_currency)
 
 
 def number(x):

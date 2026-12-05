@@ -1,13 +1,8 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction-solution.ipynb` follows six decisions from produced-water selection through optimization against the Low, Medium and High carbonate prices. The tutorial compares separation technologies and thermodynamic models before selecting a solvent, solves four extraction cascades, and follows the selected Mars Hill D2EHDTPA/BuPhen plant through stripping, crude carbonation, bicarbonation and recrystallization. It solves the ten-control plant live, including an optional finishing-bleed return. Sensitivities and resource-recovery comparisons use retained study records.
+`lithium_produced_water_solvent_extraction-solution.ipynb` builds two coupled bicarbonation flashes, solves a three-stage extraction cascade and connects ten operations from Mars Hill brine to finished carbonate. Use the square solve as your baseline, optimize ten controls, then edit the bleed return, purge or BuPhen price.
 
-The staged API is in `prommis.produced_water.produced_water_flowsheet`. Its unit models are in `prommis.produced_water.lithium_extraction`, with the source data, fitted parameters and retained results they read
-under its `data/` folder. The notebook checks its stage results and annual-cost reconciliations against those retained
-results, which come from the [Lithium_Extraction](https://github.com/tannerpolley/Lithium_Extraction) project,
-and stops with an error if one is outside its limit. The exported five-water campaign archive keeps the selected
-records’ stream quantities and annual cost and production accounts. That project owns the models and data; this copy is written by its
-`scripts/export_prommis.py`.
+The staged API is in `prommis.produced_water.produced_water_flowsheet`. Its models, source data and fitted parameters live under `prommis.produced_water.lithium_extraction`. The notebook computes stage profiles and cost accounts from the live models. Four PNGs under `assets/` show the Mars Hill process, market benchmarks, sensitivity and cost targets.
 
 ## Run All
 
@@ -46,5 +41,4 @@ Open the notebook and choose *Run All*. To run it without opening it:
 jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction-solution.ipynb
 ```
 
-The helper functions the notebook calls are the `lithium_*_tools.py` files beside it. The public epcsaft 0.2.1
-conda release was built from Engine commit `bee4ae80`.
+The public epcsaft 0.2.1 conda release was built from Engine commit `bee4ae80`.

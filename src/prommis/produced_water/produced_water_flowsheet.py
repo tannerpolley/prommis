@@ -16,18 +16,45 @@ from prommis.produced_water.lithium_extraction.finishing.unified_flowsheet impor
 )
 
 
-def build(*, bleed_return="none"):
+def build(
+    *,
+    finishing_return_route="none",
+    capacity_m3_h=1000,
+    square_start=False,
+    bleed_return=None,
+):
     """Connect the plant. A return line, when requested, starts at zero flow."""
-    model, controls = build_unified(bleed_return=bleed_return)
+    # The public conda installation includes the executable IPOPT interface.
+    # Keep the fixed upstream recipe near its initialized bound values.
+    solver = pe.SolverFactory(
+        "ipopt",
+        options=dict(
+            tol=1e-9,
+            bound_relax_factor=0,
+            bound_push=1e-11,
+            bound_frac=1e-11,
+            mu_init=1e-8,
+            max_iter=90,
+        ),
+    )
+    model, controls = build_unified(
+        square=square_start,
+        square_solver=solver,
+        bleed_return=bleed_return or finishing_return_route,
+        objective_inputs={"capacity_m3_h": capacity_m3_h},
+    )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
     return model
 
 
-def set_operating_conditions(model):
-    """Fix four upstream and six finishing controls at the sequential design."""
+def set_operating_conditions(model, **settings):
+    """Fix four upstream and six finishing controls at the build recipe, with optional overrides."""
+    unknown = settings.keys() - model.operating_controls.keys()
+    if unknown:
+        raise ValueError(f"Unknown controls: {sorted(unknown)}")
     for name, var in model.operating_controls.items():
-        var.fix(model.operating_basis[name])
+        var.fix(settings.get(name, model.operating_basis[name]))
 
 
 def set_scaling(model):
@@ -80,8 +107,10 @@ def add_costing(model):
     )
 
 
-def optimize_model(model, *, bleed_return_fraction=0.0):
+def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fraction=None):
     """Release the ten controls and minimize cost per tonne of finished carbonate."""
+    if bleed_return_fraction is None:
+        bleed_return_fraction = finishing_return_fraction
     if not 0 <= bleed_return_fraction <= 1:
         raise ValueError("Bleed return fraction must lie in [0, 1]")
     loop = model.fs.component("finishing_return")

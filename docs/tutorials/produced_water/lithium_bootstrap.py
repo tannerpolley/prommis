@@ -239,22 +239,3 @@ def _installed_distribution(package):
         return True
     except metadata.PackageNotFoundError:
         return False
-
-
-def tutorial_modules():
-    """Load the companion modules from a Lithium checkout or a standalone PrOMMiS export."""
-    if (Path(__file__).parent / "tutorial_tools").is_dir():
-        names = (
-            "tutorial_tools",
-            "tutorial_tools.solvent_comparison",
-            "tutorial_tools.produced_water_process",
-            "tutorial_tools.paper_figures",
-        )
-    else:
-        names = (
-            "lithium_tutorial_tools",
-            "lithium_solvent_comparison_tools",
-            "lithium_produced_water_tools",
-            "lithium_paper_figures_tools",
-        )
-    return tuple(importlib.import_module(name) for name in names)

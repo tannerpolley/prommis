@@ -38,6 +38,7 @@ UPSTREAM = ("O_A", "B", "S", "strip_aqueous_to_organic")
 def build_unified(
     *,
     square=False,
+    square_solver=None,
     upstream_free=(),
     initialize=False,
     finish_inputs=None,
@@ -86,8 +87,11 @@ def build_unified(
         for key, setting in zip(UPSTREAM, (1.50, 1.0, 1.20, 0.22), strict=True):
             if key not in upstream_free:
                 model.case.decisions[key].fix(setting)
-        with TemporaryDirectory() as scratch:
-            stage.solve(model, scratch, wall_seconds=120, debit=lambda _: None)
+        if square_solver is None:
+            with TemporaryDirectory() as scratch:
+                stage.solve(model, scratch, wall_seconds=120, debit=lambda _: None)
+        else:
+            pe.assert_optimal_termination(square_solver.solve(model))
     for objective in model.component_data_objects(pe.Objective, active=True):
         objective.deactivate()
     fs.crude_mol_h = pe.Expression(
@@ -155,7 +159,7 @@ def build_unified(
             {k: pe.value(v) for k, v in mother.items()},
         )
         for key, var in finishing_controls(finish_seed.fs).items():
-            var.fix(settings[key])
+            var.fix(pe.value(controls[key]))
         solve_model(finish_seed)
         for v in finish_seed.component_data_objects(pe.Var):
             target = model.find_component(v.name)
