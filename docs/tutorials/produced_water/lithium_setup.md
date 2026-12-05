@@ -1,6 +1,6 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction-solution.ipynb` follows seven checkpoints from site selection to battery-grade lithium carbonate. The tutorial compares technology and solvent options, solves four extraction cascades, and follows the selected Mars Hill D2EHDTPA/BuPhen plant through stripping, crude carbonation, bicarbonation and recrystallization. It solves the ten-control plant live, including an optional finishing-bleed return. Sensitivities and resource-recovery comparisons use retained study records.
+`lithium_produced_water_solvent_extraction-solution.ipynb` follows six decisions from produced-water selection through optimization against the Low, Medium and High carbonate prices. The tutorial compares separation technologies and thermodynamic models before selecting a solvent, solves four extraction cascades, and follows the selected Mars Hill D2EHDTPA/BuPhen plant through stripping, crude carbonation, bicarbonation and recrystallization. It solves the ten-control plant live, including an optional finishing-bleed return. Sensitivities and resource-recovery comparisons use retained study records.
 
 The staged API is in `prommis.produced_water.produced_water_flowsheet`. Its unit models are in `prommis.produced_water.lithium_extraction`, with the source data, fitted parameters and retained results they read
 under its `data/` folder. The notebook checks its stage results and annual-cost reconciliations against those retained

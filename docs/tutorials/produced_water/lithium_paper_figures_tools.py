@@ -15,7 +15,7 @@ FIVE = PROCESS / "levelized_cost/second_draft/five_water"
 FINISH = STUDIES / "end_to_end_battery_grade_sx/results"
 PAPER = REPO_ROOT / "docs/scientific/latex/hbta_topo_lithium_extraction/shared"
 BLUE, ORANGE, INK = "#0072B2", "#B54F00", "#303840"
-COST = "Cost (2023 USD/t LCE)"
+COST = "Cost (USD/t LCE)"
 WATERS = ["45903", "MarsHill", "BR2", "MS2", "Westmoreland"]
 LABELS = ["USGS 45903", "Mars Hill", "BR-2", "MS-2", "Westmoreland"]
 
@@ -205,14 +205,32 @@ def solvent_gate(plants):
         costs,
         color=[BLUE, "0.65", "0.65"],
     )
-    ax.bar_label(bars, labels=[f"{round(v,-1):,.0f}" for v in costs], padding=4)
-    ax.axvline(9000, color=INK, ls="--", label="2025 price · 9,000")
+    for bar, cost in zip(bars, costs, strict=True):
+        ax.annotate(
+            f"{round(cost, -1):,.0f}",
+            (cost, bar.get_y() + bar.get_height() / 2),
+            xytext=(-4, 0),
+            textcoords="offset points",
+            ha="right",
+            va="center",
+            color="white" if bar is bars[0] else INK,
+        )
+    for case, label, style in zip(
+        scenarios(), ["Low", "Medium", "High"], ["--", "-.", ":"], strict=True
+    ):
+        price = case["carbonate_price_usd_t"]
+        ax.axvline(
+            price, color=INK, ls=style, zorder=0, label=f"{label} · {price:,.0f}"
+        )
     ax.set(
         xlim=(0, 26000), xlabel=COST, title="Mars Hill · stand-alone crude carbonate"
     )
     ax.invert_yaxis()
     fig.legend(
-        *ax.get_legend_handles_labels(), loc="outside lower center", frameon=False
+        *ax.get_legend_handles_labels(),
+        loc="outside lower center",
+        ncols=3,
+        frameon=False,
     )
     plt.show()
 
@@ -226,7 +244,7 @@ def accounts(plants):
     largest = lines.nlargest(5).copy()
     largest["Remaining accounts"] = lines.sum() - largest.sum()
     ax = largest.sort_values().plot.barh(color=BLUE, figsize=(8, 3.5))
-    ax.set(xlabel="2023 USD/t crude carbonate", title="Mars Hill · D2EHDTPA/BuPhen")
+    ax.set(xlabel="USD/t crude carbonate", title="Mars Hill · D2EHDTPA/BuPhen")
     plt.tight_layout()
     plt.show()
 
@@ -257,7 +275,7 @@ def control_ladder():
     )
     ax.bar_label(bars, fmt="{:,.0f}", padding=3)
     ax.invert_yaxis()
-    ax.set(xlim=(0, costs.max() * 1.15), xlabel="2023 USD/t finished carbonate")
+    ax.set(xlim=(0, costs.max() * 1.15), xlabel="USD/t finished carbonate")
     plt.show()
 
 
@@ -411,9 +429,25 @@ def bridge_and_literature():
 def sensitivity_table():
     rows = pd.read_csv(FINISH / "pse_sensitivity/sensitivity_matrix.csv")
     subset = rows[rows.variable.isin(["bleed_fraction", "strip_yield"])]
-    return subset[
-        ["name", "point", "value", "overall_pct", "Na_ppm", "total_usd_t"]
-    ].round(2)
+    table = subset[
+        [
+            "name",
+            "point",
+            "value",
+            "bleed_fraction",
+            "overall_pct",
+            "Na_ppm",
+            "total_usd_t",
+        ]
+    ].copy()
+    for column in ("value", "bleed_fraction"):
+        table[column] = table[column].map("{:.4f}".format)
+    return table.rename(
+        columns={
+            "value": "Perturbed fraction",
+            "bleed_fraction": "Actual bleed fraction",
+        }
+    ).round(2)
 
 
 def shared_softening():
