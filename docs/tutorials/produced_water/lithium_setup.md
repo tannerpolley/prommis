@@ -2,7 +2,7 @@
 
 `lithium_produced_water_solvent_extraction-solution.ipynb` walks through a 3-stage solvent-extraction cascade, two coupled $\text{CO}_2$ bicarbonation–decarbonation flashes, and a 10-unit produced-water plant from oilfield brine to battery-grade lithium carbonate. Solve the square baseline, optimize all ten controls simultaneously, explore sodium grade limits, bleed return, BuPhen pricing, and cost uncertainty, then plug in a custom brine and solvent.
 
-The staged API and visualization helpers live in `prommis.produced_water.produced_water_flowsheet`, with supporting models, source data, and fitted parameters under `prommis.produced_water`. Four summary figures under `assets/` show the process flowsheet, LCE market benchmarks, 33-input sensitivity, and engineering cost targets.
+The staged API and visualization helpers live in `prommis.produced_water.produced_water_flowsheet`, with supporting models, source data, and fitted parameters under `prommis.produced_water`. Figures under `assets/` provide the reusable flowsheet locators (`plot_flowsheet`), 33-input sensitivity, and engineering cost targets.
 
 ## Environment (64-bit Windows or Linux)
 
