@@ -458,14 +458,15 @@ def plot_flowsheet(
     subtitle=None,
     feed_label="Produced water",
     product_label="Battery-grade\nLi₂CO₃",
-    figsize=(11.2, 5.85),
+    figsize=(11.2, 5.5),
     ax=None,
     show=True,
 ):
     """Render the unified 10-unit produced-water lithium PFD with optional spotlighting.
 
-    Pass ``highlight`` (e.g. ``("extract",)`` or ``("cold_bicarb", "hot_recryst", "bleed_return")``)
-    to dim inactive equipment and spotlight the active tutorial section.
+    Draws crisp equipment symbols directly on the flow lines with filled-blue unit pills
+    for ePC-SAFT equilibrium units, outlined white pills for algebraic balance units, and
+    a quiet dashed frame around the modular, extraction-agnostic finishing package.
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import FancyBboxPatch
@@ -480,29 +481,45 @@ def plot_flowsheet(
     def stream_active(*keys):
         return (not is_spotlight) or any(k in hl_set for k in keys)
 
+    # Half-widths of the raw equipment glyphs so pipes connect cleanly to vessel walls
+    icon_half_w = {
+        "mixer_settler": 0.44,
+        "clarifier": 0.30,
+        "evaporator": 0.29,
+        "crystallizer": 0.31,
+        "bicarb": 0.30,
+        "filter": 0.24,
+        "column": 0.18,
+        "dryer": 0.41,
+    }
+
     with plt.rc_context(_base_rc()):
         if ax is None:
             fig, ax = plt.subplots(figsize=figsize, dpi=180)
         else:
             fig = ax.figure
 
-        ax.set_xlim(0.0, 12.90)
-        ax.set_ylim(0.15, 6.72 if title else 6.05)
+        ax.set_xlim(0.0, 13.15)
+        ax.set_ylim(-0.05, 6.45 if title else 5.80)
         ax.set_aspect("equal")
         ax.axis("off")
 
         x_cols = [2.35, 4.45, 6.55, 8.65, 10.75]
-        y_rows = [4.55, 1.38]
-        card_w, card_h = 1.38, 1.48
+        y_rows = [4.55, 1.48]
+        pill_w, pill_h = 1.42, 0.38
+        pill_dy = -0.58  # pill center below equipment center
 
         def center(key):
             u = _UNIT_MAP[key]
             return x_cols[u.col], y_rows[u.row]
 
+        def hw(key):
+            return icon_half_w[_UNIT_MAP[key].icon]
+
         if title:
             ax.text(
                 0.22,
-                6.46,
+                6.22,
                 title,
                 fontsize=12.6,
                 fontweight="bold",
@@ -514,7 +531,7 @@ def plot_flowsheet(
             if subtitle:
                 ax.text(
                     0.22,
-                    6.13,
+                    5.88,
                     subtitle,
                     fontsize=8.6,
                     color=_PALETTE["muted"],
@@ -523,73 +540,71 @@ def plot_flowsheet(
                     parse_math=False,
                 )
 
-        leg_y = y_rows[0] + card_h / 2 + 0.30
-        lx1, lx2, lx3 = (5.05, 7.95, 10.55) if draw_bleed else (6.75, 9.65, None)
-        sw, sh = 0.42, 0.17
-        # Wide mini-card swatch with top accent rule for ePC-SAFT equilibrium
+        # Clean pill-badge legend matching the unit pills directly (zero checkbox look)
+        leg_y = y_rows[0] + 0.88
+        pw_leg, ph_leg = 1.38, 0.28
+        if draw_bleed:
+            lx1, lx2, lx3 = 5.45, 7.20, 9.55
+        else:
+            lx1, lx2, lx3 = 7.45, 9.30, None
+
         ax.add_patch(
             FancyBboxPatch(
-                (lx1, leg_y - sh / 2),
-                sw,
-                sh,
-                boxstyle="round,pad=0.0,rounding_size=0.035",
-                facecolor=_PALETTE["eos_fill"],
+                (lx1, leg_y - ph_leg / 2),
+                pw_leg,
+                ph_leg,
+                boxstyle="round,pad=0.0,rounding_size=0.08",
+                facecolor=_PALETTE["eos_accent"],
                 edgecolor=_PALETTE["eos_accent"],
-                lw=1.25,
+                lw=1.1,
             )
         )
-        ax.plot(
-            [lx1 + 0.05, lx1 + sw - 0.05],
-            [leg_y + sh / 2 - 0.02, leg_y + sh / 2 - 0.02],
-            color=_PALETTE["eos_accent"],
-            lw=2.0,
-            solid_capstyle="round",
-        )
         ax.text(
-            lx1 + sw + 0.14,
+            lx1 + pw_leg / 2,
             leg_y,
-            "ePC-SAFT equilibrium",
-            fontsize=8.1,
-            color=_PALETTE["ink_secondary"],
+            "ePC-SAFT",
+            fontsize=7.8,
+            fontweight="bold",
+            color="#FFFFFF",
             va="center",
-            ha="left",
+            ha="center",
             parse_math=False,
         )
-        # Wide neutral card swatch for algebraic balance
         ax.add_patch(
             FancyBboxPatch(
-                (lx2, leg_y - sh / 2),
-                sw,
-                sh,
-                boxstyle="round,pad=0.0,rounding_size=0.035",
-                facecolor=_PALETTE["alg_fill"],
+                (lx2, leg_y - ph_leg / 2),
+                pw_leg + 0.14,
+                ph_leg,
+                boxstyle="round,pad=0.0,rounding_size=0.08",
+                facecolor="#FFFFFF",
                 edgecolor=_PALETTE["alg_border"],
-                lw=1.05,
+                lw=1.1,
             )
         )
         ax.text(
-            lx2 + sw + 0.14,
+            lx2 + (pw_leg + 0.14) / 2,
             leg_y,
-            "Algebraic balance",
-            fontsize=8.1,
-            color=_PALETTE["ink_secondary"],
+            "Algebraic",
+            fontsize=7.8,
+            fontweight="bold",
+            color=_PALETTE["ink"],
             va="center",
-            ha="left",
+            ha="center",
             parse_math=False,
         )
         if draw_bleed and lx3 is not None:
             ax.plot(
-                [lx3, lx3 + 0.34],
+                [lx3, lx3 + 0.42],
                 [leg_y, leg_y],
                 color=_PALETTE["pipe_bleed"],
-                lw=1.8,
-                ls=(0, (4, 2.4)),
+                lw=1.9,
+                ls=(0, (4.5, 2.5)),
             )
             ax.text(
-                lx3 + 0.44,
+                lx3 + 0.52,
                 leg_y,
                 "Bleed return",
-                fontsize=8.1,
+                fontsize=8.0,
                 color=_PALETTE["pipe_bleed"],
                 fontweight="bold",
                 va="center",
@@ -597,8 +612,9 @@ def plot_flowsheet(
                 parse_math=False,
             )
 
+        # Quiet section eyebrow labels
         for row_idx, sec_label in enumerate(["UPSTREAM", "FINISHING"]):
-            eyebrow_y = y_rows[row_idx] + card_h / 2 + 0.30
+            eyebrow_y = y_rows[row_idx] + (0.88 if row_idx == 0 else 0.94)
             ax.text(
                 0.22,
                 eyebrow_y,
@@ -617,32 +633,63 @@ def plot_flowsheet(
                 lw=0.95,
             )
 
+        # Quiet dashed frame grouping the modular, extraction-agnostic finishing package
+        fin_keys = ("wash", "cold_bicarb", "ix_resin", "hot_recryst", "dry_mill")
+        fin_active = (not is_spotlight) or any(k in hl_set for k in fin_keys)
+        pkg_x0 = x_cols[0] - pill_w / 2 - 0.18
+        pkg_x1 = x_cols[-1] + pill_w / 2 + 0.14
+        pkg_y0 = y_rows[1] + pill_dy - pill_h / 2 - 0.30
+        pkg_y1 = y_rows[1] + 0.62
+        ax.add_patch(
+            FancyBboxPatch(
+                (pkg_x0, pkg_y0),
+                pkg_x1 - pkg_x0,
+                pkg_y1 - pkg_y0,
+                boxstyle="round,pad=0.0,rounding_size=0.18",
+                facecolor="#F8FAFC" if (is_spotlight and fin_active) else "none",
+                edgecolor=(
+                    _PALETTE["eos_accent"]
+                    if (is_spotlight and fin_active)
+                    else _PALETTE["rule_strong"]
+                ),
+                linewidth=1.25 if (is_spotlight and fin_active) else 1.0,
+                linestyle=(0, (4.5, 3.0)),
+                zorder=1.0,
+            )
+        )
+        ax.text(
+            pkg_x0 + 0.14,
+            pkg_y0 - 0.14,
+            "Modular battery-grade Li₂CO₃ finishing package (extraction-agnostic: SX, DLE, or NF)",
+            fontsize=7.7,
+            color=(
+                _PALETTE["eos_accent"]
+                if (is_spotlight and fin_active)
+                else _PALETTE["muted"]
+            ),
+            ha="left",
+            va="top",
+            parse_math=False,
+        )
+
+        # Draw crisp equipment glyphs directly on the flow line + filled/outlined pills below
         for u in _UNITS:
             cx, cy = x_cols[u.col], y_rows[u.row]
-            x0, y0 = cx - card_w / 2, cy - card_h / 2
             active = unit_active(u.key)
             if active:
+                icon_col = _PALETTE["ink"]
+                icon_fill = "#F8FAFC"
                 if u.kind == "eos":
-                    fill, border, icon_col = (
-                        _PALETTE["eos_fill"],
-                        _PALETTE["eos_accent"],
-                        _PALETTE["eos_accent"],
-                    )
-                    name_col, sub_col = _PALETTE["ink"], _PALETTE["eos_accent"]
-                    lw = 2.0 if is_spotlight else 1.55
+                    pill_fill = _PALETTE["eos_accent"]
+                    pill_edge = _PALETTE["eos_accent"]
+                    pill_txt = "#FFFFFF"
+                    sub_col = _PALETTE["eos_accent"]
                 else:
-                    fill = _PALETTE["alg_fill"]
-                    border = (
-                        _PALETTE["alg_accent"]
-                        if is_spotlight
-                        else _PALETTE["alg_border"]
-                    )
-                    icon_col, name_col, sub_col = (
-                        _PALETTE["alg_accent"],
-                        _PALETTE["ink"],
-                        _PALETTE["muted"],
-                    )
-                    lw = 1.8 if is_spotlight else 1.2
+                    pill_fill = "#FFFFFF"
+                    pill_edge = _PALETTE["alg_accent"]
+                    pill_txt = _PALETTE["ink"]
+                    sub_col = _PALETTE["muted"]
+                lw = 1.45 if is_spotlight else 1.3
                 if is_spotlight:
                     halo_col = (
                         _PALETTE["eos_halo"]
@@ -651,65 +698,54 @@ def plot_flowsheet(
                     )
                     ax.add_patch(
                         FancyBboxPatch(
-                            (x0 - 0.06, y0 - 0.06),
-                            card_w + 0.12,
-                            card_h + 0.12,
+                            (cx - pill_w / 2 - 0.10, cy + pill_dy - pill_h / 2 - 0.10),
+                            pill_w + 0.20,
+                            pill_h + 1.08,
                             boxstyle="round,pad=0.0,rounding_size=0.16",
                             facecolor=halo_col,
                             edgecolor="none",
-                            alpha=0.12,
-                            zorder=2.5,
+                            alpha=0.09,
+                            zorder=1.8,
                         )
                     )
             else:
-                fill, border = _PALETTE["dim_fill"], _PALETTE["dim_border"]
-                icon_col, name_col, sub_col = (
-                    _PALETTE["dim_ink"],
-                    _PALETTE["dim_ink"],
-                    _PALETTE["dim_sub"],
-                )
+                icon_col = _PALETTE["dim_ink"]
+                icon_fill = _PALETTE["dim_fill"]
+                pill_fill = _PALETTE["dim_fill"]
+                pill_edge = _PALETTE["dim_border"]
+                pill_txt = _PALETTE["dim_ink"]
+                sub_col = _PALETTE["dim_sub"]
                 lw = 1.0
 
-            ax.add_patch(
-                FancyBboxPatch(
-                    (x0, y0),
-                    card_w,
-                    card_h,
-                    boxstyle="round,pad=0.0,rounding_size=0.12",
-                    facecolor=fill,
-                    edgecolor=border,
-                    linewidth=lw,
-                    zorder=3,
-                )
-            )
-            if u.kind == "eos":
-                bar_col = _PALETTE["eos_accent"] if active else _PALETTE["dim_border"]
-                ax.plot(
-                    [x0 + 0.18, x0 + card_w - 0.18],
-                    [y0 + card_h - 0.04, y0 + card_h - 0.04],
-                    color=bar_col,
-                    lw=2.6,
-                    solid_capstyle="round",
-                    zorder=3.5,
-                )
-            icon_fill = "#FFFFFF" if (active and u.kind == "eos") else fill
             _draw_equipment_icon(
                 ax,
                 u.icon,
                 cx,
-                cy + 0.25,
+                cy + 0.04,
                 color=icon_col,
                 fill=icon_fill,
-                lw=1.2 if active else 0.95,
+                lw=lw,
                 zorder=4,
+            )
+            ax.add_patch(
+                FancyBboxPatch(
+                    (cx - pill_w / 2, cy + pill_dy - pill_h / 2),
+                    pill_w,
+                    pill_h,
+                    boxstyle="round,pad=0.0,rounding_size=0.09",
+                    facecolor=pill_fill,
+                    edgecolor=pill_edge,
+                    linewidth=1.3 if active else 0.95,
+                    zorder=4.5,
+                )
             )
             ax.text(
                 cx,
-                cy - 0.29,
+                cy + pill_dy,
                 u.label,
-                fontsize=9.3,
+                fontsize=8.9,
                 fontweight="bold",
-                color=name_col,
+                color=pill_txt,
                 ha="center",
                 va="center",
                 zorder=5,
@@ -717,9 +753,9 @@ def plot_flowsheet(
             )
             ax.text(
                 cx,
-                cy - 0.53,
+                cy + pill_dy - pill_h / 2 - 0.15,
                 u.subtitle,
-                fontsize=7.3,
+                fontsize=7.2,
                 color=sub_col,
                 ha="center",
                 va="center",
@@ -727,22 +763,23 @@ def plot_flowsheet(
                 parse_math=False,
             )
 
+        # Feed & Raffinate (left of Extract)
         ex_x, ex_y = center("extract")
         feed_act = stream_active("extract", "feed")
         feed_col = _PALETTE["eos_accent"] if feed_act else _PALETTE["dim_pipe"]
         _draw_poly_arrow(
             ax,
-            [(0.22, ex_y + 0.18), (ex_x - card_w / 2 - 0.03, ex_y + 0.18)],
+            [(0.22, ex_y + 0.12), (ex_x - hw("extract") - 0.02, ex_y + 0.12)],
             color=feed_col,
             lw=2.1 if feed_act else 1.2,
             mutation_scale=13,
-            zorder=2.2,
+            zorder=2.5,
         )
         ax.text(
             0.22,
-            ex_y + 0.40,
+            ex_y + 0.34,
             feed_label,
-            fontsize=8.4,
+            fontsize=8.5,
             fontweight="bold" if feed_act else "normal",
             color=_PALETTE["ink"] if feed_act else _PALETTE["dim_ink"],
             ha="left",
@@ -751,15 +788,15 @@ def plot_flowsheet(
         )
         _draw_poly_arrow(
             ax,
-            [(ex_x - card_w / 2 - 0.03, ex_y - 0.18), (0.22, ex_y - 0.18)],
+            [(ex_x - hw("extract") - 0.02, ex_y - 0.12), (0.22, ex_y - 0.12)],
             color=feed_col,
             lw=1.45 if feed_act else 1.0,
             mutation_scale=11,
-            zorder=2.2,
+            zorder=2.5,
         )
         ax.text(
             0.22,
-            ex_y - 0.40,
+            ex_y - 0.34,
             "Raffinate",
             fontsize=8.0,
             color=_PALETTE["ink_secondary"] if feed_act else _PALETTE["dim_ink"],
@@ -768,33 +805,34 @@ def plot_flowsheet(
             parse_math=False,
         )
 
+        # Organic recycle loop between Extract & Strip
         st_x, st_y = center("strip")
         org_act = stream_active("extract", "strip", "organic_recycle")
         org_col = _PALETTE["pipe_organic"] if org_act else _PALETTE["dim_pipe"]
-        x_l, x_r = ex_x + card_w / 2 + 0.03, st_x - card_w / 2 - 0.03
+        x_l, x_r = ex_x + hw("extract") + 0.03, st_x - hw("strip") - 0.03
         _draw_poly_arrow(
             ax,
-            [(x_l, ex_y + 0.18), (x_r, st_y + 0.18)],
+            [(x_l, ex_y + 0.11), (x_r, st_y + 0.11)],
             color=org_col,
             lw=1.65 if org_act else 1.1,
             ls=(0, (4, 2.2)),
             mutation_scale=11,
-            zorder=2.2,
+            zorder=2.5,
         )
         _draw_poly_arrow(
             ax,
-            [(x_r, st_y - 0.18), (x_l, ex_y - 0.18)],
+            [(x_r, st_y - 0.11), (x_l, ex_y - 0.11)],
             color=org_col,
             lw=1.65 if org_act else 1.1,
             ls=(0, (4, 2.2)),
             mutation_scale=11,
-            zorder=2.2,
+            zorder=2.5,
         )
         ax.text(
             (x_l + x_r) / 2,
-            ex_y + 0.44,
+            ex_y + 0.30,
             "Organic\nrecycle",
-            fontsize=7.2,
+            fontsize=7.3,
             color=org_col,
             ha="center",
             va="bottom",
@@ -802,6 +840,7 @@ def plot_flowsheet(
             parse_math=False,
         )
 
+        # Horizontal forward pipes connecting directly to vessel walls
         for u1, u2 in [
             ("strip", "clean"),
             ("clean", "evaporate"),
@@ -816,26 +855,27 @@ def plot_flowsheet(
             act = (not is_spotlight) or (unit_active(u1) and unit_active(u2))
             _draw_poly_arrow(
                 ax,
-                [(x1 + card_w / 2 + 0.03, y1), (x2 - card_w / 2 - 0.03, y2)],
+                [(x1 + hw(u1) + 0.02, y1), (x2 - hw(u2) - 0.02, y2)],
                 color=_PALETTE["pipe_main"] if act else _PALETTE["dim_pipe"],
                 lw=1.65 if act else 1.1,
                 mutation_scale=11.5,
-                zorder=2.2,
+                zorder=2.5,
             )
 
+        # Product outlet (right of Dry & mill)
         dm_x, dm_y = center("dry_mill")
         prod_act = stream_active("dry_mill", "product")
         _draw_poly_arrow(
             ax,
-            [(dm_x + card_w / 2 + 0.03, dm_y), (12.68, dm_y)],
+            [(dm_x + hw("dry_mill") + 0.03, dm_y), (12.96, dm_y)],
             color=_PALETTE["eos_accent"] if prod_act else _PALETTE["dim_pipe"],
             lw=2.1 if prod_act else 1.2,
             mutation_scale=13,
-            zorder=2.2,
+            zorder=2.5,
         )
         ax.text(
-            12.68,
-            dm_y + 0.22,
+            12.96,
+            dm_y + 0.20,
             product_label,
             fontsize=8.3,
             fontweight="bold" if prod_act else "normal",
@@ -846,6 +886,7 @@ def plot_flowsheet(
             parse_math=False,
         )
 
+        # Middle corridor: Crude Li2CO3 transfer, CO2/liquor recycle, optional Bleed return
         carb_x, carb_y = center("carbonate")
         wash_x, wash_y = center("wash")
         cb_x, cb_y = center("cold_bicarb")
@@ -854,23 +895,24 @@ def plot_flowsheet(
         crude_act = (not is_spotlight) or (
             ("carbonate" in hl_set and "wash" in hl_set) or "crude_transfer" in hl_set
         )
-        crude_x_exit, crude_lane_y, crude_left_x = carb_x - 0.30, 3.28, 1.20
+        crude_lane_y, crude_left_x = 3.12, 1.15
         _draw_poly_arrow(
             ax,
             [
-                (crude_x_exit, carb_y - card_h / 2 - 0.02),
-                (crude_x_exit, crude_lane_y),
+                (carb_x + hw("carbonate") + 0.02, carb_y),
+                (carb_x + 0.92, carb_y),
+                (carb_x + 0.92, crude_lane_y),
                 (crude_left_x, crude_lane_y),
                 (crude_left_x, wash_y),
-                (wash_x - card_w / 2 - 0.03, wash_y),
+                (wash_x - hw("wash") - 0.03, wash_y),
             ],
             color=_PALETTE["pipe_main"] if crude_act else _PALETTE["dim_pipe"],
             lw=1.7 if crude_act else 1.1,
             mutation_scale=12,
-            zorder=2.1,
+            zorder=2.4,
         )
         ax.text(
-            (crude_left_x + crude_x_exit) / 2,
+            (crude_left_x + carb_x + 0.92) / 2,
             crude_lane_y,
             "  Crude Li₂CO₃  ",
             fontsize=8.2,
@@ -881,7 +923,7 @@ def plot_flowsheet(
             bbox=dict(
                 boxstyle="round,pad=0.14", facecolor=_PALETTE["bg"], edgecolor="none"
             ),
-            zorder=2.4,
+            zorder=2.6,
         )
 
         co2_act = (not is_spotlight) or (
@@ -889,20 +931,20 @@ def plot_flowsheet(
             or "co2_recycle" in hl_set
         )
         co2_col = _PALETTE["pipe_co2"] if co2_act else _PALETTE["dim_pipe"]
-        co2_lane_y = 2.64
+        co2_lane_y = 2.48
         _draw_poly_arrow(
             ax,
             [
-                (hr_x, hr_y + card_h / 2 + 0.02),
+                (hr_x, hr_y + 0.36),
                 (hr_x, co2_lane_y),
                 (cb_x, co2_lane_y),
-                (cb_x, cb_y + card_h / 2 + 0.03),
+                (cb_x, cb_y + 0.38),
             ],
             color=co2_col,
             lw=1.65 if co2_act else 1.1,
             ls=(0, (4.5, 2.5)),
             mutation_scale=11.5,
-            zorder=2.2,
+            zorder=2.5,
         )
         ax.text(
             (cb_x + hr_x) / 2,
@@ -916,13 +958,13 @@ def plot_flowsheet(
             bbox=dict(
                 boxstyle="round,pad=0.14", facecolor=_PALETTE["bg"], edgecolor="none"
             ),
-            zorder=2.4,
+            zorder=2.6,
         )
 
         if draw_bleed:
             bleed_act = (not is_spotlight) or ("bleed_return" in hl_set)
             bleed_col = _PALETTE["pipe_bleed"] if bleed_act else _PALETTE["dim_pipe"]
-            bleed_x_in = carb_x + 0.30
+            bleed_x_in = carb_x
             ax.scatter(
                 [hr_x],
                 [co2_lane_y],
@@ -937,26 +979,25 @@ def plot_flowsheet(
                 [
                     (hr_x, co2_lane_y),
                     (bleed_x_in, co2_lane_y),
-                    (bleed_x_in, carb_y - card_h / 2 - 0.03),
+                    (bleed_x_in, carb_y + pill_dy - pill_h / 2 - 0.30),
                 ],
                 color=bleed_col,
                 lw=1.9 if bleed_act else 1.2,
                 ls=(0, (5, 2.5)),
                 mutation_scale=12,
-                zorder=2.3,
+                zorder=2.6,
             )
             ax.text(
                 (hr_x + bleed_x_in) / 2,
-                co2_lane_y - 0.22,
-                "Bleed return\n(cooled)",
+                co2_lane_y + 0.14,
+                "Bleed return (cooled)",
                 fontsize=7.6,
                 fontweight="bold" if bleed_act else "normal",
                 color=bleed_col,
                 ha="center",
-                va="top",
-                linespacing=1.12,
+                va="bottom",
                 parse_math=False,
-                zorder=2.5,
+                zorder=2.7,
             )
 
         fig.tight_layout(pad=0.32)

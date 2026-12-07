@@ -168,7 +168,7 @@ def _interpolated(rows, n):
     return [rows[round(k * (len(rows) - 1) / max(n - 1, 1))] for k in range(n)]
 
 
-def build_d2(job, retained, *, brine=None, custom=False):
+def build_d2(job, retained, *, brine=None, custom=False, model=None):
     """Build the D2EHDTPA/BuPhen extraction cascade and connect the strip recycle.
 
     When ``brine`` is supplied (or ``custom=True``), the cascade initializes from the
@@ -217,6 +217,7 @@ def build_d2(job, retained, *, brine=None, custom=False):
         raffinate_entrainment_l=assumptions["entrainment_l_per_l"],
         packet_id=job["d2_aqueous"]["packet"],
         aqueous_return=True,
+        model=model,
     )
     model.case.name = job["case"]
     if anchor is not design:

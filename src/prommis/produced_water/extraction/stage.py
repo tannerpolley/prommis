@@ -220,6 +220,7 @@ def build_stages(
     organic_feed,
     stages,
     *,
+    model=None,
     maximum_stages=5,
     raffinate_diluent_loss=0.0,
     raffinate_water_basis=None,
@@ -274,9 +275,10 @@ def build_stages(
     }
     if any(not np.isfinite(n) or n < 0 for n in inlet.values()):
         raise ValueError("owner feed must be finite and nonnegative")
-    model = ConcreteModel()
+    model = ConcreteModel() if model is None else model
     model.case = records.Case()
-    model.fs = FlowsheetBlock(dynamic=False)
+    if model.component("fs") is None:
+        model.fs = FlowsheetBlock(dynamic=False)
     fs = model.fs
     names = ("aqueous", "organic")
     fs.aqueous_properties = MolarFlowParameters(

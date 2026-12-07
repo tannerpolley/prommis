@@ -33,7 +33,8 @@ HERE = REPO_ROOT / "mars_hill"
 UPSTREAM = ("O_A", "B", "S", "strip_aqueous_to_organic")
 
 
-def build_unified(
+def build_upstream(
+    model=None,
     *,
     brine=None,
     site="MarsHill",
@@ -42,23 +43,12 @@ def build_unified(
     square=False,
     square_solver=None,
     objective_inputs=None,
-    bleed_return: Literal["none", "extraction", "carbonation"] = "none",
-    bleed_return_fraction: float = 0.0,
 ):
-    """Build the coupled plant and optionally return a fraction of the finishing bleed.
+    """Build the upstream extraction, strip, cleanup, MVR, and crude carbonation train onto ``model``.
 
-    Supplying a custom ``brine`` dict (from ``BrineFeed.to_raw_feed()``), alternate ``site``,
-    ``solvent`` (``SolventSystem``), or ``stages`` switches automatically to cold-start
-    initialization from the user's feed and solvent configuration.
+    Attaches upstream units onto a caller-supplied Pyomo ``ConcreteModel`` (creating one if
+    omitted) so downstream battery-grade finishing packages can be attached modularly.
     """
-    if bleed_return not in ("none", "extraction", "carbonation"):
-        raise ValueError(f"Unknown finishing bleed destination: {bleed_return!r}")
-    if not 0 <= bleed_return_fraction <= 1:
-        raise ValueError("Finishing bleed return fraction must lie in [0, 1]")
-    if bleed_return == "none" and bleed_return_fraction:
-        raise ValueError(
-            "A positive finishing bleed return fraction requires a destination"
-        )
     _, record = levelized_designs.selected_plants()["MarsHill", "all_data"]
     job = record["candidate"].copy()
     job["d2_aqueous"] = dict(job["d2_aqueous"])
@@ -95,7 +85,7 @@ def build_unified(
                 "unit_prices", {}
             ) | dict(solvent.unit_prices)
     model, raw, assumptions = candidate.build_d2(
-        job, record, brine=brine, custom=custom
+        job, record, brine=brine, custom=custom, model=model
     )
     fs = model.fs
     full_process.connect_cleanup(model, record["full_process"], assumptions)
@@ -111,9 +101,55 @@ def build_unified(
         pe.assert_optimal_termination(square_solver.solve(model))
     for objective in model.component_data_objects(pe.Objective, active=True):
         objective.deactivate()
+    pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
+        fs.plant_costing
+    )
+    upstream_controls = {k: model.case.decisions[k] for k in UPSTREAM}
+    for key, var in upstream_controls.items():
+        var.fix(pe.value(var) if (square or custom) else record["fixed_design"][key])
     fs.crude_mol_h = pe.Expression(
         expr=fs.carbonation.product_mol * 1000 * job["objective"]["capacity_m3_h"]
     )
+    fs.raw_to_crude = pe.Expression(
+        expr=2 * fs.carbonation.product_mol / raw["mol"]["Li"]
+    )
+    model.unified_candidate = job
+    model._upstream_context = {
+        "raw": raw,
+        "record": record,
+        "job": job,
+        "custom": custom,
+        "square": square,
+    }
+    return model, upstream_controls
+
+
+def add_finishing_package(
+    model,
+    *,
+    bleed_return: Literal["none", "extraction", "carbonation"] = "none",
+    bleed_return_fraction: float = 0.0,
+    square=None,
+):
+    """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
+
+    Connects cake wash, cold CO2 bicarbonation, IX polishing, hot thermal decarbonation with
+    economizer, and drying/milling to the crude Li2CO3 stream produced upstream.
+    """
+    if bleed_return not in ("none", "extraction", "carbonation"):
+        raise ValueError(f"Unknown finishing bleed destination: {bleed_return!r}")
+    if not 0 <= bleed_return_fraction <= 1:
+        raise ValueError("Finishing bleed return fraction must lie in [0, 1]")
+    if bleed_return == "none" and bleed_return_fraction:
+        raise ValueError(
+            "A positive finishing bleed return fraction requires a destination"
+        )
+    ctx = getattr(model, "_upstream_context", None)
+    if ctx is None:
+        raise ValueError("Build the upstream flowsheet before attaching finishing")
+    use_square = ctx["square"] if square is None else square
+    custom = ctx["custom"]
+    fs = model.fs
     production = (
         fs.plant_production
         * fs.plant_costing.capacity_factor
@@ -140,7 +176,7 @@ def build_unified(
     ) - water_saturation_bar(t)
     settings = (
         dict(zip(FINISH, SQUARE_FINISH, strict=True))
-        if (square or custom)
+        if (use_square or custom)
         else {k: float(baseline[k]) for k in FINISH}
     )
     build_model(
@@ -155,21 +191,9 @@ def build_unified(
     )
     controls = {k: model.case.decisions[k] for k in UPSTREAM}
     controls.update(finishing_controls(fs))
-    pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
-        fs.plant_costing
-    )
-    for key, var in controls.items():
-        if key in UPSTREAM:
-            var.fix(
-                pe.value(var) if (square or custom) else record["fixed_design"][key]
-            )
-        else:
-            var.fix(settings[key])
-    fs.raw_to_crude = pe.Expression(
-        expr=2 * fs.carbonation.product_mol / raw["mol"]["Li"]
-    )
+    for key in FINISH:
+        controls[key].fix(settings[key])
     fs.crude_kg_h = pe.Expression(expr=fs.finishing_feed_t_y * 1000 / HOURS)
-    model.unified_candidate = job
     if bleed_return != "none":
         _connect_finishing_return(model, bleed_return, bleed_return_fraction)
 
@@ -190,6 +214,38 @@ def build_unified(
 
     model.initialize_finishing = initialize_finishing
     return model, controls
+
+
+def build_unified(
+    model=None,
+    *,
+    brine=None,
+    site="MarsHill",
+    solvent=None,
+    stages=None,
+    square=False,
+    square_solver=None,
+    objective_inputs=None,
+    bleed_return: Literal["none", "extraction", "carbonation"] = "none",
+    bleed_return_fraction: float = 0.0,
+):
+    """Build the coupled upstream and finishing plant onto ``model`` (creating one if omitted)."""
+    model, _ = build_upstream(
+        model,
+        brine=brine,
+        site=site,
+        solvent=solvent,
+        stages=stages,
+        square=square,
+        square_solver=square_solver,
+        objective_inputs=objective_inputs,
+    )
+    return add_finishing_package(
+        model,
+        bleed_return=bleed_return,
+        bleed_return_fraction=bleed_return_fraction,
+        square=square,
+    )
 
 
 # A conservative bleed keeps the fixed finishing specification attainable as cake assay changes.

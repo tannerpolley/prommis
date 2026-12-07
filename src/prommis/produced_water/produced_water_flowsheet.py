@@ -243,30 +243,10 @@ def solve_extraction_cascade(model):
     return result
 
 
-def build(
-    *,
-    brine=None,
-    site="MarsHill",
-    solvent=None,
-    stages=None,
-    finishing_return_route="none",
-    capacity_m3_h=1000,
-    square_start=False,
-    bleed_return=None,
-):
-    """Connect the plant. A return line, when requested, starts at zero flow.
-
-    Pass ``brine`` (a :class:`BrineFeed` or ``{ion: mg_L}`` dict), an alternate
-    ``site`` name, ``solvent`` (:class:`SolventSystem`), or ``stages`` to customize
-    the plant for a different produced-water feed or solvent parameter set.
-    """
-    from prommis.produced_water.finishing.unified_flowsheet import (
-        build_unified,
-    )
-
+def _square_solver():
     # The public conda installation includes the executable IPOPT interface.
     # Keep the fixed upstream recipe near its initialized bound values.
-    solver = pe.SolverFactory(
+    return pe.SolverFactory(
         "ipopt",
         options=dict(
             tol=1e-9,
@@ -277,19 +257,101 @@ def build(
             max_iter=90,
         ),
     )
-    model, controls = build_unified(
+
+
+def build_upstream(
+    model=None,
+    *,
+    brine=None,
+    site="MarsHill",
+    solvent=None,
+    stages=None,
+    capacity_m3_h=1000,
+    square_start=False,
+):
+    """Build the upstream SX, strip, cleanup, MVR, and crude carbonation train onto ``model``.
+
+    Pass a Pyomo ``ConcreteModel`` (with or without an existing ``FlowsheetBlock`` at ``m.fs``)
+    or omit ``model`` to create one automatically.
+    """
+    from prommis.produced_water.finishing.unified_flowsheet import (
+        build_upstream as _build_upstream,
+    )
+
+    model, controls = _build_upstream(
+        model,
         brine=_resolve_brine(brine),
         site=site,
         solvent=solvent,
         stages=stages,
         square=square_start,
-        square_solver=solver,
-        bleed_return=bleed_return or finishing_return_route,
+        square_solver=_square_solver(),
         objective_inputs={"capacity_m3_h": capacity_m3_h},
     )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
     return model
+
+
+def add_finishing_package(
+    model,
+    *,
+    finishing_return_route="none",
+    bleed_return=None,
+    square_start=None,
+):
+    """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
+
+    Connects cake wash, cold CO2 bicarbonation, ion-exchange polishing, hot thermal decarbonation
+    with economizer, and drying/milling to the crude Li2CO3 stream produced upstream.
+    """
+    from prommis.produced_water.finishing.unified_flowsheet import (
+        add_finishing_package as _add_finishing_package,
+    )
+
+    model, controls = _add_finishing_package(
+        model,
+        bleed_return=bleed_return or finishing_return_route,
+        square=square_start,
+    )
+    model.operating_controls = controls
+    model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
+    return model
+
+
+def build(
+    model=None,
+    *,
+    brine=None,
+    site="MarsHill",
+    solvent=None,
+    stages=None,
+    finishing_return_route="none",
+    capacity_m3_h=1000,
+    square_start=False,
+    bleed_return=None,
+):
+    """Build the complete upstream + finishing plant onto ``model`` (creating one if omitted).
+
+    Pass a Pyomo ``ConcreteModel`` as ``model`` (standard IDAES/PrOMMiS pattern), plus optional
+    ``brine`` (:class:`BrineFeed` or ``{ion: mg_L}`` dict), ``site``, ``solvent``
+    (:class:`SolventSystem`), or ``stages`` to customize the plant.
+    """
+    model = build_upstream(
+        model,
+        brine=brine,
+        site=site,
+        solvent=solvent,
+        stages=stages,
+        capacity_m3_h=capacity_m3_h,
+        square_start=square_start,
+    )
+    return add_finishing_package(
+        model,
+        finishing_return_route=finishing_return_route,
+        bleed_return=bleed_return,
+        square_start=square_start,
+    )
 
 
 def set_operating_conditions(model, **settings):

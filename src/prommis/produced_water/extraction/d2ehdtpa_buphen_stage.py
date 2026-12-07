@@ -55,6 +55,7 @@ def build_flowsheet(
     packet_id=None,
     aqueous_return=False,
     first_order=False,
+    model=None,
 ):
     """One basis per process; chemistry assembly and direct certificates remain source-owned."""
     if solvent not in records.SOLVENTS or scope not in records.SCOPES:
@@ -233,6 +234,7 @@ def build_flowsheet(
         aqueous,
         organic,
         stages,
+        model=model,
         maximum_stages=max(design_range["stages"]) if design_range else 5,
         raffinate_diluent_loss=raffinate_entrainment_l * organic["diluent"] / ratio,
         raffinate_water_basis=aqueous["water"] if aqueous_return else None,
