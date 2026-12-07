@@ -513,6 +513,274 @@ def sweep_finishing_bleed(model, bleeds):
     return rows
 
 
+def input_register(model):
+    """Return a complete audit table of operating controls, fixed assumptions, limits, and prices."""
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_acc
+    from prommis.produced_water.finishing import accounts as fin_acc
+    from prommis.produced_water.finishing.finishing import K_FIT
+    from prommis.produced_water.process import carbonation
+
+    fs = model.fs
+    job = model.unified_candidate
+    assumptions = model.case.process_assumptions
+    chem = model.case.chemistry
+    rows = []
+
+    def add(section, name, val, units, status, why):
+        rows.append(
+            {
+                "Section": section,
+                "Input": name,
+                "Value": val,
+                "Units": units,
+                "Status / Bounds": status,
+                "Origin & Why": why,
+            }
+        )
+
+    # 1. Feed & plant scale
+    add(
+        "Feed & scale",
+        "Raw brine site",
+        job["site"],
+        "—",
+        "Fixed input",
+        "Given produced-water brine assay (MarsHill default: 423 mg/L Li)",
+    )
+    add(
+        "Feed & scale",
+        "Raw brine feed capacity",
+        f"{job['objective']['capacity_m3_h']:,.0f}",
+        "m3/h",
+        "Fixed input",
+        "Common commercial-scale throughput basis (SW Arkansas DFS)",
+    )
+    add(
+        "Feed & scale",
+        "Operating hours",
+        f"{fin_acc.HOURS:,.0f}",
+        "h/y",
+        "Fixed input",
+        "Annual operating factor from TEA financial basis",
+    )
+    add(
+        "Feed & scale",
+        "Extraction stages",
+        str(len(fs.stages)),
+        "stages",
+        "Fixed structure",
+        "Countercurrent PrOMMiS SolventExtraction cascade",
+    )
+
+    # 2. All 10 operating controls (DOFs)
+    control_meta = {
+        "O_A": (
+            "L org / L aq",
+            "Square start (1.50) gives high initial extraction before optimization",
+        ),
+        "B": (
+            "mol/L org",
+            "Square start (1.00 M) at upper bound of calibrated BuPhen range",
+        ),
+        "S": (
+            "mol sites / mol Li",
+            "Square start (1.20) provides modest excess extractant over feed Li",
+        ),
+        "strip_aqueous_to_organic": (
+            "L aq / L org",
+            "Square start (0.22) sits safely above lower bound and below 0.30 M HCl cap",
+        ),
+        "cold_C": (
+            "C",
+            "Square start (25 C) uses ambient cooling before optimizing chiller duty",
+        ),
+        "cold_total_bar": (
+            "bar",
+            "Square start (2.0 bar) ensures CO2 partial pressure >= 1 bar in cold flash",
+        ),
+        "hot_C": (
+            "C",
+            "Square start (90 C) drives rapid thermal bicarbonate decomposition",
+        ),
+        "hot_excess_bar": (
+            "bar",
+            "Square start (0.20 bar) keeps headspace safely above steam saturation",
+        ),
+        "bleed_fraction": (
+            "fraction",
+            "Conservative square start (0.16) keeps product Na well below 100 mg/kg",
+        ),
+        "sensible_recovery": (
+            "fraction",
+            "Square start (0.85) sets realistic economizer effectiveness before optimization",
+        ),
+    }
+    for name, var in model.operating_controls.items():
+        unit, why = control_meta.get(name, ("—", "Flowsheet operating control"))
+        lo, hi = var.bounds
+        state = "Fixed (DOF=0)" if var.fixed else "Free (DOF)"
+        add(
+            "Operating control",
+            f"{name} ({var.name})",
+            f"{pe.value(var):.4g}",
+            unit,
+            f"{state}; [{lo:g}, {hi:g}]",
+            why,
+        )
+
+    # 3. Fixed upstream process & ePC-SAFT parameters
+    strip_f = d2_acc.BASIS["strip_fractions"][job["case"]]
+    ln_k = job["d2_aqueous"]["ln_k"]
+    add(
+        "2.1 Extract (ePC-SAFT)",
+        "Extraction T / P",
+        f"{chem.temperature_k:.2f} / {chem.pressure_pa / 1e5:.3f}",
+        "K / bar",
+        "Fixed thermodynamic",
+        "Ambient 25 C, 1 atm ePC-SAFT reactive-LLE calibration basis",
+    )
+    add(
+        "2.1 Extract (ePC-SAFT)",
+        "Calibrated ln K (Li, Mg, Ca)",
+        f"[{ln_k[0]:.3f}, {ln_k[1]:.3f}, {ln_k[2]:.3f}]",
+        "—",
+        "Fixed thermodynamic",
+        "Fitted D2EHDTPA/BuPhen exchange constants for ePC-SAFT LLE",
+    )
+    add(
+        "2.1 Extract (ePC-SAFT)",
+        "Raffinate & strip entrainment",
+        f"{assumptions['entrainment_l_per_l'] * 0.831 * 1e6:.0f} ({assumptions['entrainment_l_per_l']:.2e})",
+        "mg/L (L/L)",
+        "Fixed assumption",
+        "Base SX plant entrainment loss (Sole & Tinkler 2016; rho=0.831 kg/L)",
+    )
+    add(
+        "2.2 Strip (algebraic)",
+        "Fixed strip transfer fractions",
+        f"Li/Na {strip_f['Li']:.0%}; Mg/Ca/Sr {strip_f['Mg']:.0%}",
+        "fraction",
+        "Fixed assumption",
+        "Single-pass HCl acid-strip recovery on closed organic recycle",
+    )
+    add(
+        "2.2 Strip (algebraic)",
+        "Max strip HCl strength",
+        f"{assumptions.get('strip_hcl_limit_mol_l', 0.30):.2f}",
+        "mol/L",
+        "Constraint upper bound",
+        "Caps strip acid concentration via 31 wt% HCl stock dilution balance",
+    )
+    add(
+        "2.3 Clean & Evap (alg.)",
+        "Sludge moisture / wash",
+        f"{assumptions['moisture']:.0%} / {assumptions['wash_volumes']} vol",
+        "wt% / vol",
+        "Fixed assumption",
+        "Divalent precipitation filter cake wetness and displacement wash",
+    )
+    add(
+        "2.3 Clean & Evap (alg.)",
+        "MVR concentrate Li target",
+        f"{assumptions['concentrate_li_mol_kg']:.2f}",
+        "mol Li / kg H2O",
+        "Fixed assumption",
+        "Evaporator outlet concentration feeding primary carbonation",
+    )
+    add(
+        "2.4 Carbonate (ePC-SAFT)",
+        "Carbonation T / P / excess CO3",
+        f"{assumptions['carbonation_temperature_k'] - 273.15:.0f} C / {carbonation.PRESSURE_PA / 1e5:.1f} bar / {carbonation.EXCESS_CARBONATE_MOL_KG:.2f} mol/kg",
+        "—",
+        "Fixed thermodynamic",
+        "70 C Li2CO3 precipitation SLE (Wang/Zhou ePC-SAFT fit)",
+    )
+    add(
+        "2.4 Carbonate (ePC-SAFT)",
+        "Mother recycle / upstream return",
+        f"{assumptions['mother_recycle']:.0%} / {assumptions['mother_liquor_return']:.0%}",
+        "fraction",
+        "Fixed assumption",
+        "90% internal crystallizer recycle; purge conditioned with HCl to SX",
+    )
+
+    # 4. Fixed finishing parameters & grade constraints
+    add(
+        "2.5 Finishing (ePC-SAFT)",
+        "Bicarbonate k_Li,HCO3",
+        f"{K_FIT:.4f}",
+        "—",
+        "Fixed thermodynamic",
+        "Fitted binary interaction parameter in epcsaft_pse EpcsaftBlock flashes",
+    )
+    add(
+        "2.5 Finishing (alg.)",
+        "Cake wash ratio / displacement",
+        "0.25 / 90%",
+        "kg/kg / %",
+        "Fixed assumption",
+        "Hot-water crude cake wash; 10.5 wt% cake wetness; 1% IX divalent slip",
+    )
+    add(
+        "2.5 Finishing (alg.)",
+        "CO2 gas recycle capture",
+        f"{pe.value(fs.decarbonation.co2_capture):.0%}",
+        "fraction",
+        "Fixed parameter",
+        "Recycles 95% of decarbonation CO2 overhead back to cold bicarbonation",
+    )
+    ph = fs.product_handling
+    add(
+        "Grade limit",
+        "Minimum Li2CO3 purity",
+        f">= {pe.value(ph.purity.lower) * 100:.1f}",
+        "wt%",
+        "Inequality constraint",
+        "Battery-grade lithium carbonate purity specification",
+    )
+    add(
+        "Grade limit",
+        "Max Na / K / Cl impurities",
+        f"<= {pe.value(ph.limit_Na.upper):.0f} / {pe.value(ph.limit_K.upper):.0f} / {pe.value(ph.limit_Cl.upper):.0f}",
+        "mg/kg Li2CO3",
+        "Inequality constraints",
+        "Battery-grade impurity ceilings (Na <= 100 mg/kg is active at optimum)",
+    )
+
+    # 5. Economic & reagent price basis
+    purchases = model.case.plant_inputs["purchases"]
+    add(
+        "Economics (QGESS)",
+        "Discount rate / plant life",
+        f"{fin_acc.RATE:.0%} / {fin_acc.FINANCE['operating_life']:.0f} y (CRF {fin_acc.CRF:.4f})",
+        "—",
+        "Fixed financial",
+        "2023 USD constant-dollar capital recovery factor",
+    )
+    for key, label in (
+        ("BuPhen", "BuPhen synergist price"),
+        ("D2EHDTPA", "D2EHDTPA extractant price"),
+        ("octanol_entrainment", "Octanol modifier price"),
+        ("diluent", "Diluent (dodecane) price"),
+        ("regeneration_NaOH", "NaOH price"),
+        ("strip_HCl31", "HCl (31 wt%) price"),
+        ("carbonation_Na2CO3", "Na2CO3 (soda ash) price"),
+        ("purchased_power", "Electricity price"),
+        ("purchased_heat", "Steam / heat price"),
+    ):
+        if key in purchases:
+            _, price = purchases[key]
+            add(
+                "Economics (QGESS)",
+                label,
+                f"{pe.value(price):.4g}",
+                str(pe.units.get_units(price)),
+                "Fixed unit price",
+                "Active QGESS / REECosting price basis on this model",
+            )
+    return rows
+
+
 def stream_table(model, row=None):
     """Return key process-boundary stream flows and lithium balances as a list of dicts."""
     fs = model.fs

@@ -161,6 +161,10 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
     assert len(streams) == 5
     assert streams[0]["Stream"] == "Raw brine feed"
     assert streams[-1]["Stream"] == "Battery-grade Li2CO3"
+    inputs = plant.input_register(model)
+    assert len(inputs) >= 30
+    assert any("O_A" in item["Input"] for item in inputs)
+    assert any("BuPhen" in item["Input"] for item in inputs)
 
 
 @pytest.mark.unit
