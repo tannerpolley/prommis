@@ -69,18 +69,18 @@ class _UnitSpec:
 
 
 _UNITS = (
-    _UnitSpec("extract", "Extract", "ePC-SAFT · LLE", 0, 0, "eos", "mixer_settler"),
+    _UnitSpec("extract", "Extract", "Liquid–liquid", 0, 0, "eos", "mixer_settler"),
     _UnitSpec("strip", "Strip", "Acid strip", 0, 1, "alg", "mixer_settler"),
-    _UnitSpec("clean", "Clean", "Stoichiometry", 0, 2, "alg", "clarifier"),
-    _UnitSpec("evaporate", "Evaporate", "MVR balance", 0, 3, "alg", "evaporator"),
-    _UnitSpec("carbonate", "Carbonate", "ePC-SAFT · SLE", 0, 4, "eos", "crystallizer"),
+    _UnitSpec("clean", "Clean", "Impurity removal", 0, 2, "alg", "clarifier"),
+    _UnitSpec("evaporate", "Evaporate", "MVR concentration", 0, 3, "alg", "evaporator"),
+    _UnitSpec("carbonate", "Carbonate", "Solid–liquid", 0, 4, "eos", "crystallizer"),
     _UnitSpec("wash", "Wash", "Cake wash", 1, 0, "alg", "filter"),
-    _UnitSpec("cold_bicarb", "Cold bicarb", "ePC-SAFT · VLSE", 1, 1, "eos", "bicarb"),
+    _UnitSpec("cold_bicarb", "Cold bicarb", "CO₂ dissolution", 1, 1, "eos", "bicarb"),
     _UnitSpec("ix_resin", "IX resin", "Polishing", 1, 2, "alg", "column"),
     _UnitSpec(
-        "hot_recryst", "Hot recryst", "ePC-SAFT · VLSE", 1, 3, "eos", "crystallizer"
+        "hot_recryst", "Hot recryst", "Decarbonation", 1, 3, "eos", "crystallizer"
     ),
-    _UnitSpec("dry_mill", "Dry & mill", "Mass balance", 1, 4, "alg", "dryer"),
+    _UnitSpec("dry_mill", "Dry & mill", "Product finishing", 1, 4, "alg", "dryer"),
 )
 
 _UNIT_MAP = {u.key: u for u in _UNITS}
@@ -486,7 +486,7 @@ def plot_flowsheet(
         else:
             fig = ax.figure
 
-        ax.set_xlim(0.0, 12.65)
+        ax.set_xlim(0.0, 12.90)
         ax.set_ylim(0.15, 6.72 if title else 6.05)
         ax.set_aspect("equal")
         ax.axis("off")
@@ -524,44 +524,54 @@ def plot_flowsheet(
                 )
 
         leg_y = y_rows[0] + card_h / 2 + 0.30
-        lx1, lx2, lx3 = (5.45, 8.20, 10.65) if draw_bleed else (7.10, 9.85, None)
+        lx1, lx2, lx3 = (5.05, 7.95, 10.55) if draw_bleed else (6.75, 9.65, None)
+        sw, sh = 0.42, 0.17
+        # Wide mini-card swatch with top accent rule for ePC-SAFT equilibrium
         ax.add_patch(
             FancyBboxPatch(
-                (lx1, leg_y - 0.10),
-                0.22,
-                0.20,
-                boxstyle="round,pad=0.0,rounding_size=0.045",
+                (lx1, leg_y - sh / 2),
+                sw,
+                sh,
+                boxstyle="round,pad=0.0,rounding_size=0.035",
                 facecolor=_PALETTE["eos_fill"],
                 edgecolor=_PALETTE["eos_accent"],
-                lw=1.4,
+                lw=1.25,
             )
         )
+        ax.plot(
+            [lx1 + 0.05, lx1 + sw - 0.05],
+            [leg_y + sh / 2 - 0.02, leg_y + sh / 2 - 0.02],
+            color=_PALETTE["eos_accent"],
+            lw=2.0,
+            solid_capstyle="round",
+        )
         ax.text(
-            lx1 + 0.30,
+            lx1 + sw + 0.14,
             leg_y,
-            "ePC-SAFT equilibrium (4)",
-            fontsize=8.0,
+            "ePC-SAFT equilibrium",
+            fontsize=8.1,
             color=_PALETTE["ink_secondary"],
             va="center",
             ha="left",
             parse_math=False,
         )
+        # Wide neutral card swatch for algebraic balance
         ax.add_patch(
             FancyBboxPatch(
-                (lx2, leg_y - 0.10),
-                0.22,
-                0.20,
-                boxstyle="round,pad=0.0,rounding_size=0.045",
+                (lx2, leg_y - sh / 2),
+                sw,
+                sh,
+                boxstyle="round,pad=0.0,rounding_size=0.035",
                 facecolor=_PALETTE["alg_fill"],
                 edgecolor=_PALETTE["alg_border"],
-                lw=1.1,
+                lw=1.05,
             )
         )
         ax.text(
-            lx2 + 0.30,
+            lx2 + sw + 0.14,
             leg_y,
-            "Algebraic balance (6)",
-            fontsize=8.0,
+            "Algebraic balance",
+            fontsize=8.1,
             color=_PALETTE["ink_secondary"],
             va="center",
             ha="left",
@@ -569,17 +579,17 @@ def plot_flowsheet(
         )
         if draw_bleed and lx3 is not None:
             ax.plot(
-                [lx3, lx3 + 0.30],
+                [lx3, lx3 + 0.34],
                 [leg_y, leg_y],
                 color=_PALETTE["pipe_bleed"],
                 lw=1.8,
                 ls=(0, (4, 2.4)),
             )
             ax.text(
-                lx3 + 0.38,
+                lx3 + 0.44,
                 leg_y,
                 "Bleed return",
-                fontsize=8.0,
+                fontsize=8.1,
                 color=_PALETTE["pipe_bleed"],
                 fontweight="bold",
                 va="center",
@@ -817,14 +827,14 @@ def plot_flowsheet(
         prod_act = stream_active("dry_mill", "product")
         _draw_poly_arrow(
             ax,
-            [(dm_x + card_w / 2 + 0.03, dm_y), (12.42, dm_y)],
+            [(dm_x + card_w / 2 + 0.03, dm_y), (12.68, dm_y)],
             color=_PALETTE["eos_accent"] if prod_act else _PALETTE["dim_pipe"],
             lw=2.1 if prod_act else 1.2,
             mutation_scale=13,
             zorder=2.2,
         )
         ax.text(
-            12.42,
+            12.68,
             dm_y + 0.22,
             product_label,
             fontsize=8.3,
