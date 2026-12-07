@@ -1,0 +1,534 @@
+#####################################################################################################
+# “PrOMMiS” was produced under the DOE Process Optimization and Modeling for Minerals Sustainability
+# (“PrOMMiS”) initiative, and is copyright (c) 2023-2026 by the software owners: The Regents of the
+# University of California, through Lawrence Berkeley National Laboratory, et al. All rights reserved.
+# Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
+#####################################################################################################
+r"""
+Produced-Water Lithium Solvent-Extraction Plant
+===============================================
+
+Author: Tanner Polley
+
+This flowsheet models an integrated produced-water lithium extraction and refining plant
+converting Mars Hill oilfield brine into battery-grade lithium carbonate
+(:math:`\ge 99.5\%\;\text{Li}_2\text{CO}_3`, :math:`\text{Na} < 100\;\text{ppm}`).
+
+Implementation
+--------------
+
+The plant couples ten steady-state process sections in a single Pyomo/IDAES model:
+
+1. Four-stage countercurrent solvent extraction using D2EHDTPA/BuPhen with live ePC-SAFT
+   liquid-liquid phase equilibrium
+2. Acid stripping and organic cleanup with closed organic recycle
+3. Plant-scale sizing and REE-style capital and operating costing
+4. Crude lithium carbonate precipitation and hot-water cake washing
+5. Bicarbonation flash (:math:`\text{CO}_2` dissolution), ion-exchange polishing,
+   thermal decarbonation flash, and finished carbonate drying and packaging
+6. Optional bleed-return recycle from bicarbonation back to crude carbonation
+
+Degrees of Freedom
+------------------
+
+Ten operating controls specify the plant when fixed for a square solve (0 degrees of freedom)
+and are released during levelized-cost optimization (10 degrees of freedom):
+
+* Upstream extraction and stripping: organic-to-aqueous ratio ``O_A``, BuPhen molarity ``B``,
+  extractant-to-lithium supply ratio ``S``, and strip aqueous-to-organic ratio
+  ``strip_aqueous_to_organic``
+* Downstream carbonate finishing: bicarbonation temperature ``cold_C`` and total pressure
+  ``cold_total_bar``, decarbonation temperature ``hot_C`` and CO2 excess pressure
+  ``hot_excess_bar``, purge fraction ``bleed_fraction``, and heat-recovery effectiveness
+  ``sensible_recovery``
+
+Default Flowsheet Specifications
+--------------------------------
+
+============================================================= ========== ====================
+Description                                                   Value      Units
+============================================================= ========== ====================
+Raw brine feed capacity                                       1000       :math:`\text{m}^3/\text{h}`
+Extraction stages                                             4          :math:`\text{stages}`
+Target product purity                                         >= 99.5    :math:`\text{wt}\%`
+Target product sodium impurity                                < 100      :math:`\text{ppm}`
+============================================================= ========== ====================
+
+Live solves require the optional ``epcsaft`` (conda) and ``epcsaft-pse`` (PyPI) packages
+documented in ``docs/tutorials/produced_water/lithium_setup.md``.
+"""
+
+import json
+import logging
+import os
+import re
+import tempfile
+from contextlib import contextmanager, redirect_stdout
+from dataclasses import dataclass, field
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import pyomo.environ as pe
+
+from idaes.core.util.model_statistics import degrees_of_freedom
+
+from prommis.produced_water.finishing.finishing import (
+    HOURS,
+    failed_checks,
+)
+
+
+@dataclass(frozen=True)
+class BrineFeed:
+    """Produced-water site chemistry (ion concentrations in mg/L).
+
+    Provide measured concentrations for at least ``Li``, ``Na``, ``Ca``, ``Mg``,
+    and ``Cl`` (or omit ``Cl`` to compute it by charge balance).
+    """
+
+    name: str
+    ions_mg_l: dict[str, float]
+    close_with: str = "Cl"
+    water_kg_per_l: float = 1.0
+
+    @classmethod
+    def from_site(cls, site: str = "MarsHill"):
+        """Load one of the retained USGS produced-water brines by site name."""
+        from prommis.produced_water.process import waters as brines
+
+        raw = brines.raw_feed(site)
+        ions_mg_l = {
+            ion: mol * brines.MOLAR_MASS[ion] * 1000.0
+            for ion, mol in raw["mol"].items()
+            if ion in brines.MOLAR_MASS
+        }
+        return cls(
+            name=site,
+            ions_mg_l=ions_mg_l,
+            water_kg_per_l=raw.get("water_kg", 1.0),
+        )
+
+    def to_raw_feed(self):
+        """Convert mg/L assay into the charge-balanced mol/L feed dictionary."""
+        from prommis.produced_water.process import waters as brines
+
+        assay = dict(self.ions_mg_l)
+        assay.setdefault(self.close_with, 0.0)
+        missing = [k for k in ("Li", "Na", "Ca", "Mg") if k not in assay]
+        if missing:
+            raise ValueError(f"BrineFeed missing required ions (mg/L): {missing}")
+        mol = brines.feed(assay, close_with=self.close_with)
+        return {
+            "name": self.name,
+            "site": self.name,
+            "water_kg": self.water_kg_per_l,
+            "mol": mol,
+            "labels": [],
+        }
+
+
+@dataclass(frozen=True)
+class SolventSystem:
+    """Solvent-extraction chemistry, stage count, and economic parameter overrides."""
+
+    name: str = "D2EHDTPA-Figiel"
+    stages: int = 4
+    ln_K_Li_Mg_Ca: tuple[float, float, float] | None = None
+    packet_id: str | None = None
+    entrainment_l_per_l: float | None = None
+    unit_prices: dict[str, float] = field(default_factory=dict)
+
+
+D2EHDTPA_BUPHEN = SolventSystem()
+
+
+def _resolve_brine(brine):
+    if brine is None:
+        return None
+    if isinstance(brine, BrineFeed):
+        return brine.to_raw_feed()
+    if isinstance(brine, dict):
+        if "mol" in brine:
+            return brine
+        return BrineFeed(name="custom", ions_mg_l=brine).to_raw_feed()
+    raise TypeError(f"Unsupported brine specification: {type(brine).__name__}")
+
+
+def build_extraction_cascade(
+    stages=3,
+    *,
+    O_A=1.8153,
+    B=1.0,
+    S=1.5,
+    solvent="D2EHDTPA-Figiel",
+    site="MS2",
+    brine=None,
+):
+    """Build and initialize a standalone countercurrent D2EHDTPA/BuPhen extraction cascade."""
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
+    from prommis.produced_water.extraction import stage
+    from prommis.produced_water.process import feeds as records
+    from prommis.produced_water.process import waters as brines
+    from prommis.produced_water.thermodynamics import d2ehdtpa_buphen_reactions as rc
+
+    solvent_obj = solvent if isinstance(solvent, SolventSystem) else None
+    solvent_name = solvent_obj.name if solvent_obj is not None else solvent
+    raw = _resolve_brine(brine) or brines.raw_feed(site)
+    feed = records.extraction_feed(
+        raw,
+        solvent_name,
+        synthetic_softened=True,
+    )
+    folder = (
+        rc.INPUTS.parent
+        / "results"
+        / ("" if solvent_name == "D2EHDTPA-Held" else "conditional_figiel_packet")
+    )
+    ln_k = (
+        list(solvent_obj.ln_K_Li_Mg_Ca)
+        if solvent_obj is not None and solvent_obj.ln_K_Li_Mg_Ca is not None
+        else json.loads((folder / "fig7_exchange_start0.json").read_text())[
+            "ln_K_Li_Mg_Ca"
+        ]
+    )
+    design = {
+        "B": B,
+        "S": S,
+        "O_A": O_A,
+        "Sr_decade": 0.0,
+        "site_basis_li_mol_l": feed["model_feed"]["Li"],
+        "ln_K_Li_Mg_Ca": ln_k,
+    }
+    model = d2_stage.build_flowsheet(
+        feed,
+        solvent=solvent_name,
+        stages=stages,
+        scenario=design,
+        packet_id=solvent_obj.packet_id if solvent_obj is not None else None,
+    )
+    initial = rc.solve(
+        {e: feed["model_feed"].get(e, 0) for e in rc.ION if e != "Cl"},
+        design["S"] * design["site_basis_li_mol_l"] / design["O_A"],
+        design["B"],
+        design["ln_K_Li_Mg_Ca"],
+        organic_to_aqueous=design["O_A"],
+        packet_id=model.case.packet_id,
+    )
+    profile = {
+        s: sum(p.get(s, 0) for p in initial["amounts_mol"])
+        for s in model.case.chemistry.species
+    }
+    stage.initialize(model, [profile] * stages)
+    d2_stage.decisions(model)
+    return model
+
+
+def solve_extraction_cascade(model):
+    """Solve a standalone D2EHDTPA/BuPhen extraction cascade and return the solver result."""
+    from prommis.produced_water.extraction import stage
+
+    with TemporaryDirectory() as logs:
+        result = stage.solve(model, Path(logs) / "extraction_cascade.log")
+    return result
+
+
+def build(
+    *,
+    brine=None,
+    site="MarsHill",
+    solvent=None,
+    stages=None,
+    finishing_return_route="none",
+    capacity_m3_h=1000,
+    square_start=False,
+    bleed_return=None,
+):
+    """Connect the plant. A return line, when requested, starts at zero flow.
+
+    Pass ``brine`` (a :class:`BrineFeed` or ``{ion: mg_L}`` dict), an alternate
+    ``site`` name, ``solvent`` (:class:`SolventSystem`), or ``stages`` to customize
+    the plant for a different produced-water feed or solvent parameter set.
+    """
+    from prommis.produced_water.finishing.unified_flowsheet import (
+        build_unified,
+    )
+
+    # The public conda installation includes the executable IPOPT interface.
+    # Keep the fixed upstream recipe near its initialized bound values.
+    solver = pe.SolverFactory(
+        "ipopt",
+        options=dict(
+            tol=1e-9,
+            bound_relax_factor=0,
+            bound_push=1e-11,
+            bound_frac=1e-11,
+            mu_init=1e-8,
+            max_iter=90,
+        ),
+    )
+    model, controls = build_unified(
+        brine=_resolve_brine(brine),
+        site=site,
+        solvent=solvent,
+        stages=stages,
+        square=square_start,
+        square_solver=solver,
+        bleed_return=bleed_return or finishing_return_route,
+        objective_inputs={"capacity_m3_h": capacity_m3_h},
+    )
+    model.operating_controls = controls
+    model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
+    return model
+
+
+def set_operating_conditions(model, **settings):
+    """Fix four upstream and six finishing controls at the build recipe, with optional overrides."""
+    unknown = settings.keys() - model.operating_controls.keys()
+    if unknown:
+        raise ValueError(f"Unknown controls: {sorted(unknown)}")
+    for name, var in model.operating_controls.items():
+        var.fix(settings.get(name, model.operating_basis[name]))
+
+
+def set_scaling(model):
+    """Use IPOPT gradient scaling for the coupled balances and cost objective."""
+    model.ipopt_scaling = {"nlp_scaling_method": "gradient-based"}
+
+
+def initialize_system(model):
+    """Initialize the finishing units from the retained upstream feed and cake assay."""
+    model.initialize_finishing()
+
+
+def solve_system(model):
+    """Solve the coupled balances and return the finished product and cost accounts."""
+    options = dict(
+        tol=1e-8,
+        max_iter=180,
+        bound_relax_factor=0,
+        bound_push=1e-11,
+        bound_frac=1e-11,
+        mu_init=1e-8,
+        hessian_approximation="exact",
+    )
+    if degrees_of_freedom(model) == 0:
+        # The closure report converts the flash residual to kg/h at plant scale.
+        options.update(tol=1e-10, constr_viol_tol=1e-10, OF_acceptable_iter=0)
+    with TemporaryDirectory() as scratch:
+        log = Path(scratch) / "ipopt.log"
+        result = pe.SolverFactory("ipopt").solve(
+            model, options=options | model.ipopt_scaling, logfile=str(log)
+        )
+        pe.assert_optimal_termination(result)
+        row, costs, diagnostics = model.report_solution(log.read_text())
+    errors = failed_checks(row, diagnostics)
+    if errors:
+        raise ValueError(", ".join(errors))
+    return row | {
+        "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
+        "dof": degrees_of_freedom(model),
+        "finishing_accounts": costs,
+    }
+
+
+def add_costing(model):
+    """Combine the attached upstream and finishing accounts on an annual finished-product basis."""
+    fs = model.fs
+    fs.finished_t_y = pe.Expression(expr=fs.decarbonation.cake.lce_kg_h * HOURS / 1000)
+    fs.delivered_cost_usd_y = pe.Expression(
+        expr=model.obj.expr * 1000 * fs.finished_t_y
+    )
+
+
+def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fraction=None):
+    """Release the ten controls and minimize cost per tonne of finished carbonate."""
+    if bleed_return_fraction is None:
+        bleed_return_fraction = finishing_return_fraction
+    if not 0 <= bleed_return_fraction <= 1:
+        raise ValueError("Bleed return fraction must lie in [0, 1]")
+    loop = model.fs.component("finishing_return")
+    if loop is not None:
+        loop.fraction.set_value(bleed_return_fraction)
+    elif bleed_return_fraction:
+        raise ValueError("Build with a bleed return destination first")
+    for var in model.operating_controls.values():
+        var.unfix()
+    return solve_system(model)
+
+
+def costing_summary(model, row):
+    """Return a unified QGESS/REECosting summary combining upstream and finishing blocks."""
+    fs = model.fs
+    pc, fc = fs.plant_costing, fs.finishing_costing
+    finished_t_y = pe.value(fs.finished_t_y)
+    tpc_musd = pe.value(pc.total_TPC) + pe.value(fc.total_TPC)
+    ann_capex_musd = pe.value(pc.annualized_cost) + pe.value(fc.annualized_cost)
+    fom_musd = pe.value(pc.total_fixed_OM_cost) + pe.value(fc.total_fixed_OM_cost)
+    capex_usd_t = ann_capex_musd * 1e6 / finished_t_y
+    fom_usd_t = fom_musd * 1e6 / finished_t_y
+    total_usd_t = float(row["total_usd_t"])
+    vom_usd_t = total_usd_t - capex_usd_t - fom_usd_t
+    return {
+        "finished_lce_t_y": finished_t_y,
+        "total_tpc_musd": tpc_musd,
+        "capex_usd_t": capex_usd_t,
+        "fom_usd_t": fom_usd_t,
+        "vom_usd_t": vom_usd_t,
+        "total_usd_t": total_usd_t,
+    }
+
+
+def stream_table(model, row=None):
+    """Return key process-boundary stream flows and lithium balances as a list of dicts."""
+    fs = model.fs
+    q_l_h = float(model.unified_candidate["objective"]["capacity_m3_h"]) * 1000.0
+    li_mw = 6.941e-3  # kg/mol
+    na_mw = 22.9898e-3  # kg/mol
+    feed_aq = model.case.feeds[0]
+    raff = fs.stage[len(fs.stages)].outlet
+    raw_li_kg_h = feed_aq["lithium-cation"] * q_l_h * li_mw
+    raw_na_kg_h = feed_aq["sodium-cation"] * q_l_h * na_mw
+    raff_li_kg_h = pe.value(raff["lithium-cation"]) * q_l_h * li_mw
+    raff_na_kg_h = pe.value(raff["sodium-cation"]) * q_l_h * na_mw
+    strip_li_kg_h = pe.value(fs.strip.metals["Li"]) * q_l_h * li_mw
+    strip_na_kg_h = pe.value(fs.strip.metals["Na"]) * q_l_h * na_mw
+    crude_lce_kg_h = pe.value(fs.crude_kg_h)
+    crude_li_kg_h = crude_lce_kg_h * (2 * 6.941 / 73.891)
+    finished_lce_kg_h = pe.value(fs.decarbonation.cake.lce_kg_h)
+    finished_li_kg_h = finished_lce_kg_h * (2 * 6.941 / 73.891)
+    return [
+        {
+            "Stream": "Raw brine feed",
+            "Total flow": f"{q_l_h / 1000:.0f} m3/h",
+            "Li (kg/h)": round(raw_li_kg_h, 2),
+            "Na (kg/h)": round(raw_na_kg_h, 1),
+            "Notes": model.unified_candidate["site"],
+        },
+        {
+            "Stream": "Extraction raffinate",
+            "Total flow": f"{q_l_h / 1000:.0f} m3/h",
+            "Li (kg/h)": round(raff_li_kg_h, 2),
+            "Na (kg/h)": round(raff_na_kg_h, 1),
+            "Notes": f"{100 * (1 - raff_li_kg_h / raw_li_kg_h):.1f}% Li extracted",
+        },
+        {
+            "Stream": "Loaded strip liquor",
+            "Total flow": "Concentrated HCl strip",
+            "Li (kg/h)": round(strip_li_kg_h, 2),
+            "Na (kg/h)": round(strip_na_kg_h, 2),
+            "Notes": "To cleanup & MVR",
+        },
+        {
+            "Stream": "Crude Li2CO3 cake",
+            "Total flow": f"{crude_lce_kg_h:.1f} kg/h",
+            "Li (kg/h)": round(crude_li_kg_h, 2),
+            "Na (kg/h)": "—",
+            "Notes": "To bicarbonation finishing",
+        },
+        {
+            "Stream": "Battery-grade Li2CO3",
+            "Total flow": f"{finished_lce_kg_h:.1f} kg/h",
+            "Li (kg/h)": round(finished_li_kg_h, 2),
+            "Na (kg/h)": (
+                f"{row['Na_ppm']:.1f} ppm" if row and "Na_ppm" in row else "—"
+            ),
+            "Notes": (
+                f"{row['purity_pct']:.3f} wt% Li2CO3"
+                if row and "purity_pct" in row
+                else "Finished product"
+            ),
+        },
+    ]
+
+
+def display_results(row, model=None):
+    """Print key product purity, lithium recovery, and degree-of-freedom metrics."""
+    print(f"Product purity:          {row['purity_pct']:.3f} wt% Li2CO3")
+    print(f"Product sodium:          {row['Na_ppm']:.1f} ppm")
+    if "overall_pct" in row:
+        print(f"Overall Li recovery:     {row['overall_pct']:.2f} %")
+    print(f"Degrees of freedom:      {row['dof']}")
+    if model is not None:
+        for entry in stream_table(model, row):
+            print(
+                f"  {entry['Stream']:22s} | {entry['Total flow']:22s} | Li={entry['Li (kg/h)']:>7.2f} kg/h"
+            )
+
+
+def display_costing(row, model=None):
+    """Print the delivered levelized cost of battery-grade lithium carbonate."""
+    if model is not None:
+        summary = costing_summary(model, row)
+        print(f"Total Plant Cost (TPC):  {summary['total_tpc_musd']:,.2f} MUSD_2023")
+        print(f"Annualized CAPEX:        {summary['capex_usd_t']:,.2f} USD/t Li2CO3")
+        print(f"Fixed O&M (FOM):         {summary['fom_usd_t']:,.2f} USD/t Li2CO3")
+        print(f"Variable O&M (VOM):      {summary['vom_usd_t']:,.2f} USD/t Li2CO3")
+    print(f"Delivered cost:          {row['total_usd_t']:,.2f} USD/t Li2CO3")
+
+
+@contextmanager
+def equilibrium_output():
+    """Suppress routine ePC-SAFT ASL record-registration stderr messages while keeping errors."""
+    with tempfile.TemporaryFile() as messages:
+        stderr = os.dup(2)
+        try:
+            os.dup2(messages.fileno(), 2)
+            yield
+        finally:
+            os.dup2(stderr, 2)
+            os.close(stderr)
+            messages.seek(0)
+            for line in messages:
+                if not re.fullmatch(
+                    rb"epcsaft_(?:equilibrium|property) prepared record [0-9]+\s*",
+                    line,
+                ):
+                    os.write(2, line)
+
+
+@contextmanager
+def costing_output():
+    """Silence verbose REECosting parameter-register printing and symbolic-bound notices."""
+    logger = logging.getLogger("idaes.core.base.costing_base")
+
+    def bounds_notice(record):
+        return not record.getMessage().startswith(
+            "flow_expr is an expression with a lower bound"
+        )
+
+    logger.addFilter(bounds_notice)
+    currency_logger = logging.getLogger(
+        "idaes.prommis.costing.ree_costing_dictionaries"
+    )
+
+    def repeated_currency(record):
+        return "already appear in Pyomo unit registry" not in record.getMessage()
+
+    currency_logger.addFilter(repeated_currency)
+    try:
+        with StringIO() as sink, redirect_stdout(sink), patch(
+            "idaes.models.costing.QGESS.stdout", sink
+        ):
+            yield
+    finally:
+        logger.removeFilter(bounds_notice)
+        currency_logger.removeFilter(repeated_currency)
+
+
+def main(*, bleed_return="none", bleed_return_fraction=0.0):
+    """Build, solve, cost, and optimize the produced-water lithium extraction plant."""
+    model = build(bleed_return=bleed_return)
+    set_operating_conditions(model)
+    set_scaling(model)
+    initialize_system(model)
+    solve_system(model)
+    add_costing(model)
+    return model, optimize_model(model, bleed_return_fraction=bleed_return_fraction)
+
+
+if __name__ == "__main__":
+    _, result = main()
+    display_results(result)
+    display_costing(result)
