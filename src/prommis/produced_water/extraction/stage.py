@@ -31,7 +31,6 @@ from pyomo.environ import (
     ConcreteModel,
     Constraint,
     Expression,
-    ExternalFunction,
     NonNegativeReals,
     Objective,
     Param,
@@ -85,15 +84,15 @@ class Chemistry:
     control_species: tuple
     feed_offset: tuple
     feed_matrix: tuple
-    record: str
-    library: Path
+    mixture: object
+    problem: object
     certify: object
-    record_species: tuple = ()
     parameters: tuple = ()
     _: KW_ONLY
-    # The record problem's fixed T [K] and P [Pa]: the Engine callback's leading arguments (ePC-SAFT,).
-    temperature_k: float
-    pressure_pa: float
+    # Fixed-T/P two-liquid ePC-SAFT record: continuation, phase-identity species and minimum gap.
+    continuation: object
+    identity_component: str
+    minimum_gap: float
 
 
 UNITS = {
@@ -227,6 +226,14 @@ def build_stages(
     first_order=False,
 ):
     """Aqueous flows forward from stage 1, organic backward from stage N; Engine outlets close each stage."""
+    try:
+        from epcsaft_pse import EpcsaftBlock
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"epcsaft", "epcsaft_pse"}:
+            raise
+        raise ModuleNotFoundError(
+            "Install the lithium tutorial environment (lithium_setup.md)."
+        ) from exc
     if type(stages) is not int or stages not in range(1, maximum_stages + 1):
         raise ValueError(
             f"stage count must be an integer from 1 through {maximum_stages}"
@@ -335,12 +342,6 @@ def build_stages(
     )
     for s, n in parameters.items():
         fs.parameters[s].fix(n)
-    if chemistry.library is not None:
-        function = "epcsaft_equilibrium_phase_component_amount"
-        fs.response = ExternalFunction(
-            library=str(chemistry.library),
-            function=function + "_first_order" if first_order else function,
-        )
     model.case.chemistry = chemistry
     model.case.chemistries = chemistries
     model.case.feeds = (dict(aqueous_feed), dict(organic_feed))
@@ -380,29 +381,33 @@ def build_stages(
     model.case.incoming = incoming
     # Engine arguments are the entering flows themselves: a metal-free boundary feed is a fixed constant,
     # never a zero-bounded copy held by an equality, so the square model stays regular (version 1.0 fix).
+    # Each stage record anchors at the declared feed inventory; initialize() then sets the stage profiles.
+    for (_, s), flow in flows.items():
+        flow.set_value(inlet[s])
     for k in fs.stages:
         chemistry = chemistries[k - 1]
-        block = fs.stage[k]
-        record_species = chemistry.record_species or species
-        for s in set(species) - set(record_species):
-            block.outlet[s].fix(0.0)
-        block.equilibrium = Constraint(
-            [
-                j
+        engine_phases = [p.name for p in chemistry.problem.phases]
+        fs.stage[k].equilibrium = EpcsaftBlock(
+            mode="equilibrium",
+            model=chemistry.mixture,
+            problem=chemistry.problem,
+            state={"temperature": chemistry.problem.T, "pressure": chemistry.problem.P},
+            feed_controls=[incoming(k, s) for s in chemistry.control_species],
+            feed_offset=chemistry.feed_offset,
+            feed_matrix=chemistry.feed_matrix,
+            continuation=chemistry.continuation,
+            identity_component=chemistry.identity_component,
+            minimum_gap=chemistry.minimum_gap,
+            derivatives="first_order" if first_order else "exact",
+            # The moiety-reduced feed map closes charge through its chloride row.
+            _allow_uneliminated_charge=True,
+            outputs={
+                (
+                    "phase_comp_amount",
+                    (engine_phases[phases[species[j]]], species[j]),
+                ): fs.stage[k].outlet[species[j]]
                 for j in independent
-                if species[j] in record_species and chemistry.library
-            ],
-            rule=lambda b, j, k=k, c=chemistry, names=record_species: b.outlet[
-                species[j]
-            ]
-            == fs.response(
-                c.temperature_k,
-                c.pressure_pa,
-                *(incoming(k, s) for s in c.control_species),
-                c.record,
-                str(phases[species[j]]),
-                str(names.index(species[j])),
-            ),
+            },
         )
     model.feasibility = Objective(expr=0.0)
     return model
@@ -641,17 +646,18 @@ class SolventExtractionScaler(CustomScalerBase):
     def constraint_scaling_routine(self, model, overwrite=False, submodel_scalers=None):
         fs = model.fs
         outlets = ComponentMap()
-        if hasattr(fs, "stage"):
-            for k in fs.stages:
-                for j, equation in fs.stage[k].equilibrium.items():
-                    outlets[equation] = fs.stage[k].outlet[
-                        model.case.chemistry.species[j]
-                    ]
+        engine = (
+            [fs.stage[k].equilibrium for k in fs.stages] if hasattr(fs, "stage") else []
+        )
         if hasattr(fs, "carbonation") and hasattr(fs.carbonation, "lithium_solubility"):
             carbon = fs.carbonation
             mother = carbon.reactor.cv_aqueous.properties_out[0].flow_mol_comp
             outlets[carbon.lithium_solubility] = mother["Li"]
             outlets[carbon.excess_carbonate] = mother["C"]
+            engine.append(carbon.equilibrium)
+        for block in engine:
+            for key, output in block.outputs.items():
+                outlets[block.output_constraints[key]] = output
         for equation in model.component_data_objects(Constraint, active=True):
             if equation in outlets:
                 # Scale by the dissolved or outlet amount without evaluating the Engine at nominal inputs.

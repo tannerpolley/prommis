@@ -375,6 +375,8 @@ def set_scaling(model):
 
 def initialize_system(model):
     """Initialize the finishing units from the retained upstream feed and cake assay."""
+    # Start the carbonation Li2CO3 solid amount at the Engine value for the current NaCl molality.
+    model.fs.carbonation.equilibrium.initialize()
     model.initialize_finishing()
 
 
@@ -634,7 +636,7 @@ def input_register(model):
     add(
         "2.1 Extract (ePC-SAFT)",
         "Extraction T / P",
-        f"{chem.temperature_k:.2f} / {chem.pressure_pa / 1e5:.3f}",
+        f"{chem.problem.T:.2f} / {chem.problem.P / 1e5:.3f}",
         "K / bar",
         "Fixed thermodynamic",
         "Ambient 25 C, 1 atm ePC-SAFT reactive-LLE calibration basis",

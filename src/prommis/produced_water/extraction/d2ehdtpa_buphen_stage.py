@@ -7,18 +7,9 @@
 """D2EHDTPA/BuPhen fixed simulation on Held or conditional Figiel chemistry."""
 
 import math
-from pathlib import Path
 
 from pyomo.environ import Block, Constraint, Expression, Objective, Var
 
-try:
-    import epcsaft
-except ModuleNotFoundError as exc:
-    if exc.name != "epcsaft":
-        raise
-    raise ModuleNotFoundError(
-        "Install the lithium tutorial environment (lithium_setup.md)."
-    ) from exc
 import numpy as np
 
 try:
@@ -32,7 +23,6 @@ except ModuleNotFoundError as exc:
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as owner
 from prommis.produced_water.extraction import stage
-from prommis.produced_water.paths import ENGINE_ASL_LIBRARY
 from prommis.produced_water.process import feeds as records
 from prommis.produced_water.thermodynamics import (
     d2ehdtpa_buphen_figiel_chloride as ion_basis,
@@ -157,16 +147,6 @@ def build_flowsheet(
     ):
         raise ValueError("reduced controls do not reproduce the source inventory")
     offset, matrix = tuple(offset), tuple(matrix)
-    record = eq.asl_record(
-        mixture,
-        problem,
-        CONTINUATION,
-        offset,
-        matrix,
-        anchor,
-        species.index("water"),
-        0.001,
-    )
     conserved, rows, omitted = [], [], {}
     for name, row in rc.MOIETIES.items():
         values = tuple(row.get(s, 0) for s in species)
@@ -222,12 +202,13 @@ def build_flowsheet(
         controls,
         offset,
         matrix,
-        record,
-        Path(epcsaft.__file__).resolve().parent / ENGINE_ASL_LIBRARY,
+        mixture,
+        problem,
         certify,
         parameters=tuple(totals.items()),
-        temperature_k=problem.T,
-        pressure_pa=problem.P,
+        continuation=CONTINUATION,
+        identity_component="water",
+        minimum_gap=0.001,
     )
     model = stage.build_stages(
         chemistry,

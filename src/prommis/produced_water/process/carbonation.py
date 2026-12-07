@@ -9,6 +9,8 @@
 import json
 from functools import cache
 
+from pyomo.environ import value
+
 try:
     from epcsaft import Mixture
 except ModuleNotFoundError as exc:
@@ -26,9 +28,9 @@ except ModuleNotFoundError as exc:
         "Install the lithium tutorial environment (lithium_setup.md)."
     ) from exc
 try:
-    from epcsaft.idaes import PropertyExternalFunction, asl_library
+    from epcsaft_pse import EpcsaftBlock
 except ModuleNotFoundError as exc:
-    if exc.name != "epcsaft":
+    if exc.name not in {"epcsaft", "epcsaft_pse"}:
         raise
     raise ModuleNotFoundError(
         "Install the lithium tutorial environment (lithium_setup.md)."
@@ -47,7 +49,6 @@ FEED_LI2CO3_MOL_KG = sle.LI2CO3_FEED_MOL_KG
 MAX_NACL_MOL_KG = (
     6.0  # Last 0.1 mol/kg grid point below halite saturation at 343.15 K in.
 )
-_SOLID_AMOUNT = "epcsaft_equilibrium_solid_amount"
 
 
 def fit_filename(assumptions):
@@ -66,46 +67,34 @@ def _model(filename):
     return Mixture(params), sle.solid(sle.LI2CO3, sle.li2co3_law(values["a"], slope))
 
 
-@cache
-def _record(temperature_k, filename):
+def solid_amount_block(nacl_mol_kg, temperature_k, assumptions):
+    """EpcsaftBlock returning the Li2CO3 solid amount (mol/kg water) at the NaCl molality."""
     # Feed amounts are per kg water. Holding excess carbonate and total Li2CO3
     # fixed lets the solid amount determine the saturated dissolved Li2CO3.
-    model, solid = _model(filename)
-    excess = EXCESS_CARBONATE_MOL_KG
-    li2co3 = sle.LI2CO3_FEED_MOL_KG
-    anchor = 3.0
-    state = sle.problem(temperature_k, PRESSURE_PA, anchor, excess, [solid])
-    offset = (
-        1 / model.parameters.molar_masses[0],
-        2 * li2co3,
-        2 * excess,
-        0.0,
-        excess + li2co3,
-    )
-    direction = (0.0, 0.0, 1.0, 1.0, 0.0)
-    state.feed = eq.Amounts(
-        dict(
-            zip(
-                sle.SPECIES,
-                (n + anchor * s for n, s in zip(offset, direction, strict=True)),
-                strict=True,
-            )
-        )
-    )
-    continuation = eq.Continuation(
-        initial_step=0.25, minimum_step=1 / 64, max_steps=64, max_retries_per_step=4
-    )
-    return eq.asl_record(
-        model, state, continuation, offset, [[s] for s in direction], [anchor], 0, 0.0
-    )
-
-
-def solid_amount_function():
-    return PropertyExternalFunction(library=str(asl_library()), function=_SOLID_AMOUNT)
-
-
-def dissolved_li2co3(function, temperature_k, nacl_mol_kg, assumptions):
-    record = _record(temperature_k, fit_filename(assumptions))
-    return sle.LI2CO3_FEED_MOL_KG - function(
-        temperature_k, PRESSURE_PA, nacl_mol_kg, record, "0"
+    model, solid = _model(fit_filename(assumptions))
+    excess, li2co3 = EXCESS_CARBONATE_MOL_KG, sle.LI2CO3_FEED_MOL_KG
+    return EpcsaftBlock(
+        mode="equilibrium",
+        model=model,
+        problem=sle.problem(
+            temperature_k, PRESSURE_PA, value(nacl_mol_kg), excess, [solid]
+        ),
+        state={"temperature": temperature_k, "pressure": PRESSURE_PA},
+        feed_controls=[nacl_mol_kg],
+        feed_offset=(
+            1 / model.parameters.molar_masses[0],
+            2 * li2co3,
+            2 * excess,
+            0.0,
+            excess + li2co3,
+        ),
+        feed_matrix=[[0.0], [0.0], [1.0], [1.0], [0.0]],
+        continuation=eq.Continuation(
+            initial_step=0.25, minimum_step=1 / 64, max_steps=64, max_retries_per_step=4
+        ),
+        identity_component=0,
+        minimum_gap=0.0,
+        # NaCl enters as a neutral pair, so the affine feed map closes charge.
+        _allow_uneliminated_charge=True,
+        outputs={("solid_amount", sle.LI2CO3): None},
     )

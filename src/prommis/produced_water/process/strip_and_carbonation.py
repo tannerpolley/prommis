@@ -16,6 +16,7 @@ from pyomo.environ import (
     Set,
     TransformationFactory,
     Var,
+    units,
     value,
 )
 from pyomo.network import Arc
@@ -139,14 +140,13 @@ def connect(fs, liquor, assumptions, owner):
     carbon.salt_balance = Constraint(
         expr=carbon.nacl_mol_kg * carbon.water_kg == mother["Cl"]
     )
-    carbon.solid_amount = carbonation.solid_amount_function()
+    carbon.equilibrium = carbonation.solid_amount_block(
+        carbon.nacl_mol_kg, assumptions["carbonation_temperature_k"], assumptions
+    )
+    carbon.equilibrium.initialize()
     carbon.solubility_mol_kg = Expression(
-        expr=carbonation.dissolved_li2co3(
-            carbon.solid_amount,
-            assumptions["carbonation_temperature_k"],
-            carbon.nacl_mol_kg,
-            assumptions,
-        )
+        expr=carbonation.FEED_LI2CO3_MOL_KG
+        - carbon.equilibrium.outputs["solid_amount", carbonation.sle.LI2CO3] / units.mol
     )
     carbon.lithium_solubility = Constraint(
         expr=mother["Li"] == 2 * carbon.solubility_mol_kg * carbon.water_kg
