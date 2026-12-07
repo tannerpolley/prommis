@@ -78,6 +78,14 @@ from prommis.produced_water.finishing.finishing import (
     HOURS,
     failed_checks,
 )
+from prommis.produced_water.plotting import (
+    LCE_BENCHMARKS,
+    extraction_profile,
+    plot_cost_breakdown,
+    plot_cost_uncertainty,
+    plot_extraction_profile,
+    plot_purge_tradeoff,
+)
 
 
 @dataclass(frozen=True)
@@ -370,14 +378,71 @@ def costing_summary(model, row):
     fom_usd_t = fom_musd * 1e6 / finished_t_y
     total_usd_t = float(row["total_usd_t"])
     vom_usd_t = total_usd_t - capex_usd_t - fom_usd_t
+
+    inputs = model.case.plant_inputs
+    makeup_rate, buphen_price = inputs["purchases"]["BuPhen"]
+    buphen_vom_usd_t = (
+        pe.value(
+            pe.units.convert(
+                makeup_rate * buphen_price, pe.units.USD_2023 / pe.units.hr
+            )
+        )
+        * inputs["operating_hours"]
+        / finished_t_y
+    )
+    buphen_kg_per_t = (
+        1.2 * pe.value(makeup_rate) * inputs["operating_hours"]
+        + inputs["crf"] * pe.value(inputs["fill_mass_kg"]["BuPhen"])
+    ) / finished_t_y
     return {
         "finished_lce_t_y": finished_t_y,
         "total_tpc_musd": tpc_musd,
         "capex_usd_t": capex_usd_t,
         "fom_usd_t": fom_usd_t,
         "vom_usd_t": vom_usd_t,
+        "buphen_vom_usd_t": buphen_vom_usd_t,
+        "other_vom_usd_t": vom_usd_t - buphen_vom_usd_t,
+        "buphen_kg_per_t": buphen_kg_per_t,
+        "buphen_price_usd_kg": pe.value(buphen_price),
         "total_usd_t": total_usd_t,
     }
+
+
+def sweep_finishing_bleed(model, bleeds):
+    """Evaluate delivered cost and sodium assay across fixed finishing-bleed fractions.
+
+    Holds the other nine operating controls at their current values, temporarily relaxes
+    product grade limits so off-spec points solve cleanly, and restores the optimized
+    state before returning.
+    """
+    limit_na = model.fs.product_handling.limit_Na
+    grade_limits = [
+        limit_na,
+        model.fs.product_handling.limit_Cl,
+        model.fs.product_handling.limit_K,
+    ]
+    for control in model.operating_controls.values():
+        control.fix()
+    for constraint in grade_limits:
+        constraint.deactivate()
+    rows = []
+    try:
+        for bleed in bleeds:
+            model.operating_controls["bleed_fraction"].fix(bleed)
+            row = solve_system(model)
+            rows.append(
+                {
+                    "Bleed (%)": 100.0 * bleed,
+                    "Cost (USD/t)": row["total_usd_t"],
+                    "Na (ppm solids)": row["Na_ppm"],
+                    "Na (mg/kg carbonate)": pe.value(limit_na.body),
+                }
+            )
+    finally:
+        for constraint in grade_limits:
+            constraint.activate()
+        optimize_model(model)
+    return rows
 
 
 def stream_table(model, row=None):
@@ -398,6 +463,16 @@ def stream_table(model, row=None):
     crude_li_kg_h = crude_lce_kg_h * (2 * 6.941 / 73.891)
     finished_lce_kg_h = pe.value(fs.decarbonation.cake.lce_kg_h)
     finished_li_kg_h = finished_lce_kg_h * (2 * 6.941 / 73.891)
+    product_na_kg_h = (
+        round(finished_lce_kg_h * row["Na_ppm"] * 1e-6, 4)
+        if row and "Na_ppm" in row
+        else "—"
+    )
+    product_notes = (
+        f"{row['purity_pct']:.3f} wt% Li2CO3; {row['Na_ppm']:.1f} ppm Na"
+        if row and "purity_pct" in row and "Na_ppm" in row
+        else "Finished product"
+    )
     return [
         {
             "Stream": "Raw brine feed",
@@ -411,14 +486,14 @@ def stream_table(model, row=None):
             "Total flow": f"{q_l_h / 1000:.0f} m3/h",
             "Li (kg/h)": round(raff_li_kg_h, 2),
             "Na (kg/h)": round(raff_na_kg_h, 1),
-            "Notes": f"{100 * (1 - raff_li_kg_h / raw_li_kg_h):.1f}% Li extracted",
+            "Notes": f"{100 * (1 - raff_li_kg_h / raw_li_kg_h):.1f}% Li extracted; Na-exchanged brine",
         },
         {
             "Stream": "Loaded strip liquor",
             "Total flow": "Concentrated HCl strip",
             "Li (kg/h)": round(strip_li_kg_h, 2),
             "Na (kg/h)": round(strip_na_kg_h, 2),
-            "Notes": "To cleanup & MVR",
+            "Notes": "Includes carbonation recycle; to cleanup & MVR",
         },
         {
             "Stream": "Crude Li2CO3 cake",
@@ -431,14 +506,8 @@ def stream_table(model, row=None):
             "Stream": "Battery-grade Li2CO3",
             "Total flow": f"{finished_lce_kg_h:.1f} kg/h",
             "Li (kg/h)": round(finished_li_kg_h, 2),
-            "Na (kg/h)": (
-                f"{row['Na_ppm']:.1f} ppm" if row and "Na_ppm" in row else "—"
-            ),
-            "Notes": (
-                f"{row['purity_pct']:.3f} wt% Li2CO3"
-                if row and "purity_pct" in row
-                else "Finished product"
-            ),
+            "Na (kg/h)": product_na_kg_h,
+            "Notes": product_notes,
         },
     ]
 

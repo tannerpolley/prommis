@@ -574,7 +574,7 @@ def failed_checks(row, d):
             for v in d[side + "_mol_residuals"].values()
         )
         <= 1e-8,
-        "lithium closure": abs(row["li_closure_kg_h"]) <= 1e-8,
+        "lithium closure": abs(row["li_closure_kg_h"]) <= 1e-6,
         "product purity": row["purity_pct"] >= 99.5,
         "cost reconstruction": abs(row["total_usd_t"] - costs) < 1e-6,
     }

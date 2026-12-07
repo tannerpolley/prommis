@@ -100,6 +100,9 @@ def test_custom_brine_and_solvent_live_solve(monkeypatch):
     assert row["purity_pct"] >= 99.5
     assert row["Na_ppm"] < 100
     assert row["total_usd_t"] > 0
+    streams = plant.stream_table(model, row)
+    assert streams[0]["Notes"] == "CustomSite"
+    assert isinstance(streams[-1]["Na (kg/h)"], float)
 
 
 @pytest.mark.component
@@ -148,7 +151,39 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
     assert (
         summary["capex_usd_t"] + summary["fom_usd_t"] + summary["vom_usd_t"]
     ) == pytest.approx(row["total_usd_t"], rel=1e-6)
+    assert (summary["buphen_vom_usd_t"] + summary["other_vom_usd_t"]) == pytest.approx(
+        summary["vom_usd_t"], rel=1e-6
+    )
+    assert summary["buphen_kg_per_t"] > 0
     streams = plant.stream_table(model, row)
     assert len(streams) == 5
     assert streams[0]["Stream"] == "Raw brine feed"
     assert streams[-1]["Stream"] == "Battery-grade Li2CO3"
+
+
+@pytest.mark.unit
+def test_plotting_helpers_render_without_epcsaft():
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    cases = {
+        "Baseline": {
+            "capex_usd_t": 4000.0,
+            "fom_usd_t": 1500.0,
+            "vom_usd_t": 10500.0,
+            "buphen_vom_usd_t": 6000.0,
+            "other_vom_usd_t": 4500.0,
+        }
+    }
+    fig1, _ = plant.plot_cost_breakdown(cases, show=False)
+    fig2, _ = plant.plot_purge_tradeoff(
+        [
+            {"Bleed (%)": 2.0, "Cost (USD/t)": 15800.0, "Na (mg/kg carbonate)": 140.0},
+            {"Bleed (%)": 6.0, "Cost (USD/t)": 16053.0, "Na (mg/kg carbonate)": 100.0},
+        ],
+        show=False,
+    )
+    fig3, _ = plant.plot_cost_uncertainty([14000.0, 16000.0, 18000.0], show=False)
+    for fig in (fig1, fig2, fig3):
+        plt.close(fig)

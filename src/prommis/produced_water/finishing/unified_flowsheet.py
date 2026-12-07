@@ -72,7 +72,9 @@ def build_unified(
         or solvent is not None
         or (stages is not None and stages != job["stages"])
     )
-    if site != "MarsHill":
+    if brine is not None and brine.get("name"):
+        job["site"] = brine["name"]
+    elif site != "MarsHill":
         job["site"] = site
     if stages is not None:
         job["stages"] = int(stages)
