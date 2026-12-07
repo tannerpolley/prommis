@@ -1,6 +1,6 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction-solution.ipynb` walks through a 3-stage solvent-extraction cascade, two coupled $\text{CO}_2$ bicarbonation–decarbonation flashes, and a 10-unit produced-water plant from oilfield brine to battery-grade lithium carbonate. Solve the square baseline, optimize all ten controls simultaneously, explore sodium grade limits, bleed return, BuPhen pricing, and cost uncertainty, then plug in a custom brine and solvent.
+`lithium_produced_water_solvent_extraction-solution.ipynb` demonstrates how to wire live `EpcsaftBlock` units on an IDAES `FlowsheetBlock`, then build, solve, cost, and optimize a 10-unit produced-water lithium plant given a chosen brine and solvent. Explore sodium grade limits, bleed return, BuPhen pricing, cost uncertainty, and plug-in `BrineFeed` / `SolventSystem` overrides.
 
 The staged API and visualization helpers live in `prommis.produced_water.produced_water_flowsheet`, with supporting models, source data, and fitted parameters under `prommis.produced_water`. Figures under `assets/` provide the reusable flowsheet locators (`plot_flowsheet`), 33-input sensitivity, and engineering cost targets.
 
