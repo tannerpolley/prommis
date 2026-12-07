@@ -74,10 +74,10 @@ import pyomo.environ as pe
 
 from idaes.core.util.model_statistics import degrees_of_freedom
 
-from prommis.produced_water.finishing.finishing import (
-    HOURS,
-    failed_checks,
-)
+from prommis.produced_water.finishing.finishing import HOURS, failed_checks
+
+# Plotting helpers are re-exported for the tutorial's ``pw.plot_*`` calls.
+# pylint: disable-next=unused-import
 from prommis.produced_water.plotting import (
     LCE_BENCHMARKS,
     MARS_HILL_ENGINEERING_LEVERS,
