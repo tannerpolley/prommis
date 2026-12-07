@@ -1,6 +1,6 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction-solution.ipynb` demonstrates how to wire live `EpcsaftBlock` units on an IDAES `FlowsheetBlock`, then build, solve, cost, and optimize a 10-unit produced-water lithium plant given a chosen brine and solvent. Explore sodium grade limits, bleed return, BuPhen pricing, cost uncertainty, and plug-in `BrineFeed` / `SolventSystem` overrides.
+`lithium_produced_water_solvent_extraction-solution.ipynb` walks unit-by-unit through a 10-unit produced-water lithium plant—explicitly marking which units embed live ePC-SAFT equilibria and which use algebraic balances—then solves, costs, and optimizes the flowsheet for a given brine and solvent. Explore sodium grade limits, bleed return, BuPhen pricing, cost uncertainty, and plug-in `BrineFeed` / `SolventSystem` overrides.
 
 The staged API and visualization helpers live in `prommis.produced_water.produced_water_flowsheet`, with supporting models, source data, and fitted parameters under `prommis.produced_water`. Figures under `assets/` provide the reusable flowsheet locators (`plot_flowsheet`), 33-input sensitivity, and engineering cost targets.
 
@@ -11,7 +11,7 @@ Public `epcsaft` 0.2.1 packages ship for `linux-64` and `win-64`. On macOS, use 
 Use Python 3.13 for `epcsaft-pse` 0.2.0. From a Miniforge prompt in the root of the PrOMMiS Git checkout, run:
 
 ```sh
-conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.1 reaktoro=2.13.0
+conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.1
 conda env config vars set -n prommis-lithium PYTHONUTF8=1
 conda activate prommis-lithium
 pip install -e . "epcsaft-pse==0.2.0" "watertap>=1.8,<1.9" jupyterlab
