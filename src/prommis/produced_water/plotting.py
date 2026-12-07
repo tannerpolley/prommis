@@ -54,6 +54,73 @@ _COST_PARTS = (
     ("other_vom_usd_t", "Other variable O&M", _PALETTE["other_vom"]),
 )
 
+# Retained Mars Hill one-at-a-time sensitivity highlights (33-input screening around $16,053/t).
+MARS_HILL_SENSITIVITY_DRIVERS = (
+    {
+        "label": "Strip yield 60% vs. 94% (grade restored)",
+        "low": 0.0,
+        "high": 7144.0,
+        "on_spec": True,
+    },
+    {
+        "label": "Smaller plant scale (100 vs. 1,000 m³/h)",
+        "low": 0.0,
+        "high": 6058.0,
+        "on_spec": True,
+    },
+    {
+        "label": "BuPhen reagent price ($430–$700/kg)",
+        "low": -1908.0,
+        "high": 1798.0,
+        "on_spec": True,
+    },
+    {
+        "label": "Extractant supply ratio (S = 1.0)",
+        "low": 0.0,
+        "high": 3489.0,
+        "on_spec": True,
+    },
+    {
+        "label": "Entrained solvent loss (7 mg/L)",
+        "low": -3022.0,
+        "high": 0.0,
+        "on_spec": False,
+    },
+    {
+        "label": "BuPhen molarity (0.3–0.6 M)",
+        "low": 0.0,
+        "high": 2712.0,
+        "on_spec": False,
+    },
+    {
+        "label": "Strip A/O ratio (0.5 vs. 0.2)",
+        "low": 0.0,
+        "high": 2591.0,
+        "on_spec": False,
+    },
+    {
+        "label": "Li–HCO₃ ePC-SAFT kᵢⱼ (fit range)",
+        "low": -8.4,
+        "high": 8.2,
+        "on_spec": True,
+    },
+)
+
+# Retained Mars Hill gross engineering levers toward the $9,000/t Low benchmark.
+MARS_HILL_ENGINEERING_LEVERS = (
+    {"label": "Simultaneous optimum", "kind": "total", "value": 16053.0},
+    {"label": "Polish outlets to 10 mg/L", "kind": "delta", "value": -2810.0},
+    {"label": "Salt out octanol loss", "kind": "delta", "value": -1960.0},
+    {"label": "30-min surge tank", "kind": "delta", "value": -170.0},
+    {"label": "Reuse MVR condensate", "kind": "delta", "value": -150.0},
+    {"label": "After all four levers", "kind": "subtotal", "value": 10959.0},
+    {
+        "label": "Re-optimized ($430/kg BuPhen)",
+        "kind": "target",
+        "value": 9575.0,
+    },
+)
+
 _FONT_STACK = ["Inter", "DejaVu Sans", "Liberation Sans", "Arial", "sans-serif"]
 
 
@@ -91,6 +158,7 @@ def _base_rc():
         "font.size": 9,
         "font.family": "sans-serif",
         "font.sans-serif": _FONT_STACK,
+        "text.parse_math": False,
         "axes.edgecolor": _PALETTE["rule_strong"],
         "axes.linewidth": 0.9,
         "text.color": _PALETTE["ink"],
@@ -1183,6 +1251,9 @@ def plot_cost_breakdown(
         ax.tick_params(axis="y", length=0, pad=6)
         ax.set_xlim(0, xmax)
         ax.set_ylim(-0.6, n - 0.4)
+        from matplotlib.ticker import MultipleLocator
+
+        ax.xaxis.set_major_locator(MultipleLocator(5000))
         ax.xaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
         ax.set_xlabel("Delivered cost (USD/t LCE)")
         ax.grid(axis="x", color=_PALETTE["rule"], lw=0.6, zorder=0)
@@ -1224,33 +1295,529 @@ def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
     import matplotlib.pyplot as plt
 
     with plt.rc_context(_base_rc()):
-        fig, ax = plt.subplots(figsize=(6.8, 3.3), layout="constrained")
+        fig, ax = plt.subplots(figsize=(7.6, 3.35), layout="constrained")
         xs = [r["Na (mg/kg carbonate)"] for r in rows]
         ys = [r["Cost (USD/t)"] for r in rows]
-        ax.plot(xs, ys, "o-", color=_PALETTE["capex"], lw=2, ms=6)
+        xmax = max(max(xs), na_limit) * 1.18
+        ax.axvspan(0.0, na_limit, color="#EEF6F4", zorder=0, lw=0)
         ax.axvline(
             na_limit,
-            linestyle="--",
+            linestyle=(0, (3.5, 2.5)),
             color=_PALETTE["accent"],
-            lw=1.3,
-            label=f"Battery-grade Na limit ({na_limit:.0f} mg/kg)",
+            lw=1.35,
+            zorder=1,
         )
+        ax.annotate(
+            f"Battery-grade limit ({na_limit:.0f} mg/kg)",
+            xy=(na_limit, 1.0),
+            xycoords=("data", "axes fraction"),
+            xytext=(0, 5),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+            color=_PALETTE["accent"],
+            annotation_clip=False,
+            parse_math=False,
+        )
+        ax.plot(xs, ys, "-", color=_PALETTE["capex"], lw=2.0, zorder=2)
         for r in rows:
-            ax.annotate(
-                f"{r['Bleed (%)']:.2g}% bleed",
-                (r["Na (mg/kg carbonate)"], r["Cost (USD/t)"]),
-                xytext=(6, 7),
-                textcoords="offset points",
-                fontsize=8.5,
+            x, y = r["Na (mg/kg carbonate)"], r["Cost (USD/t)"]
+            compliant = x <= na_limit + 0.5
+            ax.scatter(
+                [x],
+                [y],
+                s=46,
+                color=_PALETTE["capex"] if compliant else _PALETTE["accent"],
+                edgecolors=_PALETTE["bg"],
+                linewidths=1.0,
+                zorder=3,
             )
-        ax.margins(x=0.28, y=0.22)
+            at_opt = abs(x - na_limit) < 1.5
+            tag = (
+                f"{r['Bleed (%)']:.2g}% bleed (optimum)\n{_usd(y)}"
+                if at_opt
+                else f"{r['Bleed (%)']:.2g}% bleed\n{_usd(y)}"
+            )
+            if at_opt:
+                dx, dy, ha = (-10, -20, "right")
+            elif x > na_limit * 1.4:
+                dx, dy, ha = (-4, 16, "right")
+            else:
+                dx, dy, ha = (10, 8, "left")
+            ax.annotate(
+                tag,
+                xy=(x, y),
+                xytext=(dx, dy),
+                textcoords="offset points",
+                ha=ha,
+                va="center",
+                fontsize=8.2,
+                fontweight="bold" if at_opt else "normal",
+                color=_PALETTE["ink"] if compliant else _PALETTE["accent"],
+                linespacing=1.2,
+                parse_math=False,
+            )
+        ax.set_xlim(0.0, xmax)
+        ax.margins(y=0.26)
+        ax.yaxis.set_major_formatter(lambda v, _: f"${v:,.0f}")
         ax.set(
-            xlabel="Product sodium (mg Na / kg Li2CO3)",
+            xlabel="Product sodium (mg Na / kg Li₂CO₃)",
             ylabel="Delivered cost (USD/t LCE)",
-            title="Finishing bleed vs. sodium specification",
         )
-        ax.grid(color=_PALETTE["rule"], lw=0.6)
-        ax.legend(frameon=False, loc="best")
+        ax.grid(color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        fig.suptitle(
+            "Finishing bleed vs. battery-grade sodium limit",
+            x=0.02,
+            ha="left",
+            fontsize=11.0,
+            color=_PALETTE["ink"],
+        )
+        if show:
+            plt.show()
+        return fig, ax
+
+
+def plot_cost_sensitivity(
+    drivers=None,
+    *,
+    title="One-at-a-time delivered-cost sensitivity (baseline $16,053/t)",
+    show=True,
+):
+    """Plot a clean single-panel horizontal tornado of delivered-cost swings."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.patches import Patch
+
+    rows = list(MARS_HILL_SENSITIVITY_DRIVERS if drivers is None else drivers)
+    n = len(rows)
+    y = np.arange(n)[::-1]
+    min_x = min(min(r["low"] for r in rows), 0.0)
+    max_x = max(max(r["high"] for r in rows), 0.0)
+    span = max(max_x - min_x, 1000.0)
+    xmin = min_x - 0.24 * span
+    xmax = max_x + 0.24 * span
+
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(8.8, 1.35 + 0.48 * n))
+        ax.axvline(0.0, color=_PALETTE["ink"], lw=1.0, zorder=2)
+
+        for yi, r in zip(y, rows):
+            lo, hi = float(r["low"]), float(r["high"])
+            on_spec = bool(r.get("on_spec", True))
+            fc = _PALETTE["capex"] if on_spec else "#E8EEF5"
+            ec = _PALETTE["capex"] if on_spec else _PALETTE["muted"]
+            lw = 0.0 if on_spec else 1.15
+            if lo < 0.0:
+                ax.barh(
+                    yi,
+                    -lo,
+                    left=lo,
+                    height=0.56,
+                    color=fc,
+                    edgecolor=ec,
+                    lw=lw,
+                    zorder=3,
+                )
+            if hi > 0.0:
+                ax.barh(
+                    yi,
+                    hi,
+                    left=0.0,
+                    height=0.56,
+                    color=fc,
+                    edgecolor=ec,
+                    lw=lw,
+                    zorder=3,
+                )
+            txt_col = _PALETTE["ink"] if on_spec else _PALETTE["ink_secondary"]
+            if abs(lo) < 50 and abs(hi) < 50:
+                ax.text(
+                    max(hi, 0.0) + 0.018 * span,
+                    yi,
+                    f"±${round(max(abs(lo), abs(hi))):,.0f}/t",
+                    ha="left",
+                    va="center",
+                    fontsize=8.4,
+                    fontweight="bold",
+                    color=txt_col,
+                    parse_math=False,
+                )
+            else:
+                if lo < 0.0:
+                    ax.text(
+                        lo - 0.018 * span,
+                        yi,
+                        f"−${abs(lo):,.0f}",
+                        ha="right",
+                        va="center",
+                        fontsize=8.4,
+                        fontweight="bold" if on_spec else "normal",
+                        color=txt_col,
+                        parse_math=False,
+                    )
+                if hi > 0.0:
+                    ax.text(
+                        hi + 0.018 * span,
+                        yi,
+                        f"+${hi:,.0f}",
+                        ha="left",
+                        va="center",
+                        fontsize=8.4,
+                        fontweight="bold" if on_spec else "normal",
+                        color=txt_col,
+                        parse_math=False,
+                    )
+
+        ax.set_yticks(
+            y, [r["label"] for r in rows], fontsize=8.8, color=_PALETTE["ink"]
+        )
+        ax.tick_params(axis="y", length=0, pad=6)
+        ax.set_xlim(xmin, xmax)
+        ax.set_ylim(-0.6, n - 0.4)
+        from matplotlib.ticker import MultipleLocator
+
+        ax.xaxis.set_major_locator(MultipleLocator(2000))
+        ax.xaxis.set_major_formatter(
+            lambda v, _: (
+                "$0"
+                if abs(v) < 1
+                else (f"+${v / 1000:.0f}k" if v > 0 else f"−${abs(v) / 1000:.0f}k")
+            )
+        )
+        ax.set_xlabel("Change in finished LCE cost (USD/t LCE)")
+        ax.grid(axis="x", color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        ax.spines["left"].set_visible(False)
+
+        handles = [
+            Patch(
+                fc=_PALETTE["capex"], label="Meets battery-grade Na limit (≤ 100 mg/kg)"
+            ),
+            Patch(
+                fc="#E8EEF5",
+                ec=_PALETTE["muted"],
+                lw=1.1,
+                label="Off-spec sodium or beyond model bounds",
+            ),
+        ]
+        ax.legend(
+            handles=handles,
+            loc="upper center",
+            bbox_to_anchor=(0.48, -0.22),
+            ncol=2,
+            frameon=False,
+            fontsize=8.2,
+            labelcolor=_PALETTE["ink_secondary"],
+        )
+        if title:
+            fig.suptitle(title, x=0.02, ha="left", fontsize=11.2, color=_PALETTE["ink"])
+        fig.tight_layout()
+        fig.subplots_adjust(left=0.36, top=0.89, bottom=0.20)
+        if show:
+            plt.show()
+        return fig, ax
+
+
+def plot_cost_waterfall(
+    steps=None,
+    *,
+    benchmarks=None,
+    title="Engineering levers toward the $9,000/t benchmark",
+    subtitle="Gross savings before added capital for outlet polishing and salting-out equipment",
+    show=True,
+):
+    """Plot a calm horizontal cost-reduction waterfall against LCE market benchmarks."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.patches import Patch
+
+    benchmarks = LCE_BENCHMARKS if benchmarks is None else benchmarks
+    items = list(MARS_HILL_ENGINEERING_LEVERS if steps is None else steps)
+    n = len(items)
+    y = np.arange(n)[::-1]
+
+    running = 0.0
+    bars = []
+    for item in items:
+        kind = item["kind"]
+        val = float(item["value"])
+        if kind == "delta":
+            start = running + val if val < 0 else running
+            bars.append((start, abs(val), running + val, kind, val))
+            running += val
+        else:
+            bars.append((0.0, val, val, kind, val))
+            running = val
+
+    xmax = max(max(b[0] + b[1] for b in bars), max(benchmarks.values())) * 1.06
+    color_map = {
+        "total": _PALETTE["capex"],
+        "delta": _PALETTE["other_vom"],
+        "subtotal": "#4D82B8",
+        "target": "#167A6E",
+    }
+
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(8.8, 1.55 + 0.50 * n))
+        _draw_benchmarks(ax, benchmarks)
+
+        prev_end = None
+        for idx, (yi, item, (left, width, end, kind, val)) in enumerate(
+            zip(y, items, bars)
+        ):
+            fc = color_map.get(kind, _PALETTE["capex"])
+            ax.barh(
+                yi,
+                width,
+                left=left,
+                height=0.56,
+                color=fc,
+                edgecolor=_PALETTE["bg"],
+                lw=1.1,
+                zorder=2,
+            )
+            if idx > 0 and prev_end is not None and kind == "delta":
+                ax.plot(
+                    [prev_end, prev_end],
+                    [yi + 0.28, yi + 0.72],
+                    color=_PALETTE["rule_strong"],
+                    lw=0.9,
+                    ls=":",
+                    zorder=1.5,
+                )
+            if kind == "delta":
+                delta_str = f"−${abs(val):,.0f}" if val < 0 else f"+${val:,.0f}"
+                ax.text(
+                    left + width + xmax * 0.015,
+                    yi,
+                    delta_str,
+                    ha="left",
+                    va="center",
+                    fontsize=8.4,
+                    fontweight="bold",
+                    color=_PALETTE["other_vom"],
+                    parse_math=False,
+                )
+            else:
+                ax.annotate(
+                    _usd(end),
+                    xy=(1.0, yi),
+                    xycoords=("axes fraction", "data"),
+                    xytext=(12, 0),
+                    textcoords="offset points",
+                    ha="left",
+                    va="center",
+                    fontsize=9.2,
+                    fontweight="bold",
+                    color=_PALETTE["ink"],
+                    annotation_clip=False,
+                    parse_math=False,
+                )
+            prev_end = end
+
+        ax.annotate(
+            "Total",
+            xy=(1.0, 1.0),
+            xycoords="axes fraction",
+            xytext=(12, 5),
+            textcoords="offset points",
+            ha="left",
+            va="bottom",
+            fontsize=7.8,
+            color=_PALETTE["ink_secondary"],
+            annotation_clip=False,
+            parse_math=False,
+        )
+
+        ax.set_yticks(
+            y, [it["label"] for it in items], fontsize=8.8, color=_PALETTE["ink"]
+        )
+        ax.tick_params(axis="y", length=0, pad=6)
+        ax.set_xlim(0.0, xmax)
+        ax.set_ylim(-0.6, n - 0.4)
+        from matplotlib.ticker import MultipleLocator
+
+        ax.xaxis.set_major_locator(MultipleLocator(5000))
+        ax.xaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+        ax.set_xlabel("Delivered cost (USD/t LCE)")
+        ax.grid(axis="x", color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        ax.spines["left"].set_visible(False)
+
+        handles = [
+            Patch(fc=_PALETTE["capex"], label="Delivered cost milestone"),
+            Patch(fc=_PALETTE["other_vom"], label="Gross engineering saving"),
+            Patch(
+                fc=_PALETTE["band_fill"],
+                ec=_PALETTE["band_rule"],
+                ls=(0, (3, 2)),
+                lw=0.9,
+                label="LCE market band",
+            ),
+        ]
+        ax.legend(
+            handles=handles,
+            loc="upper center",
+            bbox_to_anchor=(0.48, -0.22),
+            ncol=3,
+            frameon=False,
+            fontsize=8.1,
+            labelcolor=_PALETTE["ink_secondary"],
+        )
+        if title:
+            fig.text(
+                0.02,
+                0.96,
+                title,
+                ha="left",
+                va="top",
+                fontsize=11.2,
+                fontweight="bold",
+                color=_PALETTE["ink"],
+                parse_math=False,
+            )
+        if subtitle:
+            fig.text(
+                0.02,
+                0.91,
+                subtitle,
+                ha="left",
+                va="top",
+                fontsize=8.4,
+                color=_PALETTE["muted"],
+                parse_math=False,
+            )
+        fig.tight_layout()
+        fig.subplots_adjust(right=0.87, top=0.79, bottom=0.19)
+        if show:
+            plt.show()
+        return fig, ax
+
+
+def plot_buphen_sensitivity(
+    cost_summary,
+    *,
+    quote=None,
+    benchmarks=None,
+    price_range=(0.0, 1000.0),
+    title="Finished LCE cost vs. BuPhen reagent price (live from solved plant)",
+    show=True,
+):
+    """Plot delivered finished LCE cost against BuPhen price with live break-even points."""
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    benchmarks = LCE_BENCHMARKS if benchmarks is None else benchmarks
+    base_price = float(cost_summary["buphen_price_usd_kg"])
+    kg_per_t = float(cost_summary["buphen_kg_per_t"])
+    base_total = float(cost_summary["total_usd_t"])
+    active_quote = base_price if quote is None else float(quote)
+    active_cost = base_total + (active_quote - base_price) * kg_per_t
+
+    p_lo, p_hi = float(price_range[0]), max(float(price_range[1]), active_quote * 1.1)
+    prices = np.linspace(p_lo, p_hi, 200)
+    costs = base_total + (prices - base_price) * kg_per_t
+
+    lo_b, hi_b = min(benchmarks.values()), max(benchmarks.values())
+    ymin = min(lo_b, float(costs.min()), active_cost) - 1800.0
+    ymax = max(hi_b, float(costs.max()), active_cost) + 1800.0
+
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(8.6, 3.85))
+        ax.axhspan(lo_b, hi_b, color=_PALETTE["band_fill"], zorder=0, lw=0)
+        for name, val in sorted(benchmarks.items(), key=lambda kv: kv[1]):
+            ax.axhline(
+                val, color=_PALETTE["band_rule"], lw=0.9, ls=(0, (3, 2)), zorder=1
+            )
+            ax.annotate(
+                f"{name} {_usd(val)}",
+                xy=(1.0, val),
+                xycoords=("axes fraction", "data"),
+                xytext=(8, 0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=8.0,
+                color=_PALETTE["ink_secondary"],
+                annotation_clip=False,
+                parse_math=False,
+            )
+            be_price = base_price + (val - base_total) / kg_per_t
+            if p_lo <= be_price <= p_hi:
+                ax.scatter(
+                    [be_price],
+                    [val],
+                    s=34,
+                    color=_PALETTE["eos_accent"],
+                    edgecolors=_PALETTE["bg"],
+                    linewidths=0.9,
+                    zorder=4,
+                )
+                ax.annotate(
+                    f"${be_price:,.0f}/kg",
+                    xy=(be_price, val),
+                    xytext=(4, -15) if name == "Low" else (-10, 12),
+                    textcoords="offset points",
+                    ha="left" if name == "Low" else "right",
+                    va="center",
+                    fontsize=8.1,
+                    fontweight="bold",
+                    color=_PALETTE["eos_accent"],
+                    parse_math=False,
+                )
+
+        ax.plot(prices, costs, color=_PALETTE["capex"], lw=2.2, zorder=3)
+        ax.scatter(
+            [active_quote],
+            [active_cost],
+            s=62,
+            color=_PALETTE["buphen"],
+            edgecolors=_PALETTE["bg"],
+            linewidths=1.2,
+            zorder=5,
+        )
+        quote_label = (
+            f"Baseline quote (${active_quote:,.0f}/kg → {_usd(active_cost)}/t)"
+            if abs(active_quote - base_price) < 0.5
+            else f"Your quote (${active_quote:,.0f}/kg → {_usd(active_cost)}/t)"
+        )
+        place_below_right = active_quote < 0.65 * p_hi
+        ax.annotate(
+            quote_label,
+            xy=(active_quote, active_cost),
+            xytext=(16, -26) if place_below_right else (-16, 24),
+            textcoords="offset points",
+            ha="left" if place_below_right else "right",
+            va="center",
+            fontsize=8.4,
+            fontweight="bold",
+            color=_PALETTE["ink"],
+            bbox=dict(
+                boxstyle="round,pad=0.28",
+                facecolor=_PALETTE["bg"],
+                edgecolor=_PALETTE["buphen"],
+                lw=0.95,
+            ),
+            arrowprops=dict(arrowstyle="-", color=_PALETTE["buphen"], lw=1.0),
+            zorder=6,
+            parse_math=False,
+        )
+
+        ax.set_xlim(p_lo, p_hi)
+        ax.set_ylim(max(0.0, ymin), ymax)
+        ax.xaxis.set_major_formatter(lambda v, _: f"${v:,.0f}")
+        ax.yaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+        ax.set_xlabel("BuPhen supplier price (USD/kg)")
+        ax.set_ylabel("Delivered finished LCE cost (USD/t)")
+        ax.grid(axis="x", color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        if title:
+            fig.suptitle(title, x=0.02, ha="left", fontsize=11.2, color=_PALETTE["ink"])
+        fig.tight_layout()
+        fig.subplots_adjust(right=0.84, top=0.88)
         if show:
             plt.show()
         return fig, ax

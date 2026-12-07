@@ -191,5 +191,16 @@ def test_plotting_helpers_render_without_epcsaft():
         highlight=("cold_bicarb", "hot_recryst", "bleed_return"),
         show=False,
     )
-    for fig in (fig1, fig2, fig3, fig4):
+    fig5, _ = plant.plot_cost_sensitivity(show=False)
+    fig6, _ = plant.plot_cost_waterfall(show=False)
+    fig7, _ = plant.plot_buphen_sensitivity(
+        {
+            "buphen_price_usd_kg": 569.0,
+            "buphen_kg_per_t": 13.7,
+            "total_usd_t": 16053.0,
+        },
+        quote=200.0,
+        show=False,
+    )
+    for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7):
         plt.close(fig)

@@ -80,9 +80,14 @@ from prommis.produced_water.finishing.finishing import (
 )
 from prommis.produced_water.plotting import (
     LCE_BENCHMARKS,
+    MARS_HILL_ENGINEERING_LEVERS,
+    MARS_HILL_SENSITIVITY_DRIVERS,
     extraction_profile,
+    plot_buphen_sensitivity,
     plot_cost_breakdown,
+    plot_cost_sensitivity,
     plot_cost_uncertainty,
+    plot_cost_waterfall,
     plot_extraction_profile,
     plot_flowsheet,
     plot_purge_tradeoff,
