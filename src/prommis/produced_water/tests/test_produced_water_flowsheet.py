@@ -185,5 +185,9 @@ def test_plotting_helpers_render_without_epcsaft():
         show=False,
     )
     fig3, _ = plant.plot_cost_uncertainty([14000.0, 16000.0, 18000.0], show=False)
-    for fig in (fig1, fig2, fig3):
+    fig4, _ = plant.plot_flowsheet(
+        highlight=("cold_bicarb", "hot_recryst", "bleed_return"),
+        show=False,
+    )
+    for fig in (fig1, fig2, fig3, fig4):
         plt.close(fig)

@@ -6,6 +6,8 @@
 #####################################################################################################
 """Visualization helpers for the produced-water lithium extraction flowsheet and tutorial."""
 
+from dataclasses import dataclass
+
 import pyomo.environ as pe
 
 LCE_BENCHMARKS = {
@@ -15,18 +17,964 @@ LCE_BENCHMARKS = {
 }
 
 _PALETTE = {
-    "capex": "#0072B2",
-    "fom": "#56B4E9",
-    "buphen": "#E69F00",
-    "other_vom": "#009E73",
+    "bg": "#FFFFFF",
+    "ink": "#1E293B",
+    "ink_secondary": "#475569",
+    "muted": "#64748B",
+    "rule": "#E2E8F0",
+    "rule_strong": "#CBD5E1",
+    "dim_fill": "#F8FAFC",
+    "dim_border": "#DCE4EC",
+    "dim_ink": "#94A3B8",
+    "dim_sub": "#B0BCCB",
+    "dim_pipe": "#CBD5E1",
+    "eos_accent": "#1D5B8A",
+    "eos_fill": "#EDF5FA",
+    "eos_halo": "#2B74A8",
+    "alg_accent": "#475569",
+    "alg_fill": "#FFFFFF",
+    "alg_border": "#94A3B8",
+    "pipe_main": "#334155",
+    "pipe_organic": "#B86B2B",
+    "pipe_co2": "#2A7B88",
+    "pipe_bleed": "#7C56A8",
+    "capex": "#2A66AD",
+    "fom": "#6AA8EC",
+    "buphen": "#E8922A",
+    "other_vom": "#16A085",
     "accent": "#D55E00",
-    "slate": "#4D4D4D",
+    "band_fill": "#EEF1F5",
+    "band_rule": "#8A94A3",
 }
 
+_COST_PARTS = (
+    ("capex_usd_t", "Annualized CAPEX", _PALETTE["capex"]),
+    ("fom_usd_t", "Fixed O&M", _PALETTE["fom"]),
+    ("buphen_vom_usd_t", "BuPhen makeup", _PALETTE["buphen"]),
+    ("other_vom_usd_t", "Other variable O&M", _PALETTE["other_vom"]),
+)
 
-def _style_axes(ax):
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
+_FONT_STACK = ["Inter", "DejaVu Sans", "Liberation Sans", "Arial", "sans-serif"]
+
+
+@dataclass(frozen=True)
+class _UnitSpec:
+    key: str
+    label: str
+    subtitle: str
+    row: int
+    col: int
+    kind: str
+    icon: str
+
+
+_UNITS = (
+    _UnitSpec("extract", "Extract", "ePC-SAFT · LLE", 0, 0, "eos", "mixer_settler"),
+    _UnitSpec("strip", "Strip", "Acid strip", 0, 1, "alg", "mixer_settler"),
+    _UnitSpec("clean", "Clean", "Stoichiometry", 0, 2, "alg", "clarifier"),
+    _UnitSpec("evaporate", "Evaporate", "MVR balance", 0, 3, "alg", "evaporator"),
+    _UnitSpec("carbonate", "Carbonate", "ePC-SAFT · SLE", 0, 4, "eos", "crystallizer"),
+    _UnitSpec("wash", "Wash", "Cake wash", 1, 0, "alg", "filter"),
+    _UnitSpec("cold_bicarb", "Cold bicarb", "ePC-SAFT · VLSE", 1, 1, "eos", "bicarb"),
+    _UnitSpec("ix_resin", "IX resin", "Polishing", 1, 2, "alg", "column"),
+    _UnitSpec(
+        "hot_recryst", "Hot recryst", "ePC-SAFT · VLSE", 1, 3, "eos", "crystallizer"
+    ),
+    _UnitSpec("dry_mill", "Dry & mill", "Mass balance", 1, 4, "alg", "dryer"),
+)
+
+_UNIT_MAP = {u.key: u for u in _UNITS}
+
+
+def _base_rc():
+    return {
+        "font.size": 9,
+        "font.family": "sans-serif",
+        "font.sans-serif": _FONT_STACK,
+        "axes.edgecolor": _PALETTE["rule_strong"],
+        "axes.linewidth": 0.9,
+        "text.color": _PALETTE["ink"],
+        "axes.labelcolor": _PALETTE["ink_secondary"],
+        "xtick.color": _PALETTE["ink_secondary"],
+        "ytick.color": _PALETTE["ink_secondary"],
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "figure.facecolor": _PALETTE["bg"],
+        "axes.facecolor": _PALETTE["bg"],
+    }
+
+
+def _usd(val):
+    return f"${val:,.0f}"
+
+
+def _draw_equipment_icon(ax, icon, cx, cy, color, fill, lw=1.25, zorder=4):
+    """Draw a minimalist engineering equipment glyph centered at (cx, cy)."""
+    import matplotlib.patches as mpatches
+    import numpy as np
+    from matplotlib.patches import FancyBboxPatch, Polygon, Rectangle
+
+    if icon == "mixer_settler":
+        w, h = 0.68, 0.34
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.03
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                w,
+                h,
+                boxstyle="round,pad=0.0,rounding_size=0.05",
+                facecolor=fill,
+                edgecolor=color,
+                linewidth=lw,
+                zorder=zorder,
+            )
+        )
+        div_x = x0 + 0.25
+        ax.plot(
+            [div_x, div_x],
+            [y0, y0 + h],
+            color=color,
+            lw=lw * 0.8,
+            zorder=zorder + 0.2,
+        )
+        sx = x0 + 0.125
+        ax.plot(
+            [sx, sx],
+            [y0 + 0.09, y0 + h + 0.10],
+            color=color,
+            lw=lw * 0.85,
+            zorder=zorder + 0.3,
+        )
+        ax.add_patch(
+            Rectangle(
+                (sx - 0.045, y0 + h + 0.08),
+                0.09,
+                0.055,
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw * 0.85,
+                zorder=zorder + 0.4,
+            )
+        )
+        ax.plot(
+            [sx - 0.07, sx + 0.07],
+            [y0 + 0.06, y0 + 0.12],
+            color=color,
+            lw=lw * 0.9,
+            zorder=zorder + 0.3,
+        )
+        ax.plot(
+            [sx - 0.07, sx + 0.07],
+            [y0 + 0.12, y0 + 0.06],
+            color=color,
+            lw=lw * 0.9,
+            zorder=zorder + 0.3,
+        )
+        ax.plot(
+            [div_x + 0.03, x0 + w - 0.03],
+            [y0 + h * 0.42, y0 + h * 0.42],
+            color=color,
+            lw=lw * 0.75,
+            alpha=0.7,
+            zorder=zorder + 0.2,
+        )
+    elif icon == "clarifier":
+        w, h = 0.46, 0.36
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.04
+        verts = [
+            (x0, y0 + h),
+            (x0 + w, y0 + h),
+            (x0 + w, y0 + 0.12),
+            (cx, y0),
+            (x0, y0 + 0.12),
+        ]
+        ax.add_patch(
+            Polygon(
+                verts,
+                closed=True,
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw,
+                zorder=zorder,
+            )
+        )
+        ax.plot(
+            [cx, cx],
+            [y0 + 0.13, y0 + h + 0.10],
+            color=color,
+            lw=lw * 0.85,
+            zorder=zorder + 0.3,
+        )
+        ax.add_patch(
+            Rectangle(
+                (cx - 0.045, y0 + h + 0.08),
+                0.09,
+                0.055,
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw * 0.85,
+                zorder=zorder + 0.4,
+            )
+        )
+        ax.plot(
+            [cx - 0.08, cx + 0.08],
+            [y0 + 0.11, y0 + 0.16],
+            color=color,
+            lw=lw * 0.9,
+            zorder=zorder + 0.3,
+        )
+        ax.plot(
+            [cx - 0.08, cx + 0.08],
+            [y0 + 0.16, y0 + 0.11],
+            color=color,
+            lw=lw * 0.9,
+            zorder=zorder + 0.3,
+        )
+    elif icon == "evaporator":
+        w, h = 0.44, 0.42
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                w,
+                h,
+                boxstyle="round,pad=0.0,rounding_size=0.11",
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw,
+                zorder=zorder,
+            )
+        )
+        ax.plot(
+            [x0 + 0.03, x0 + w - 0.03],
+            [y0 + 0.21, y0 + 0.21],
+            color=color,
+            lw=lw * 0.65,
+            alpha=0.55,
+            zorder=zorder + 0.2,
+        )
+        zx = np.linspace(x0 + 0.08, x0 + w - 0.08, 6)
+        zy = y0 + 0.06 + np.array([0.0, 0.10, 0.0, 0.10, 0.0, 0.10])
+        ax.plot(zx, zy, color=color, lw=lw * 0.8, zorder=zorder + 0.3)
+    elif icon in ("crystallizer", "bicarb"):
+        w, h = (0.48, 0.36) if icon == "crystallizer" else (0.46, 0.38)
+        r_size = 0.08 if icon == "crystallizer" else 0.10
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.03
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                w,
+                h,
+                boxstyle=f"round,pad=0.0,rounding_size={r_size}",
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw,
+                zorder=zorder,
+            )
+        )
+        ax.plot(
+            [cx, cx],
+            [y0 + 0.10, y0 + h + 0.10],
+            color=color,
+            lw=lw * 0.85,
+            zorder=zorder + 0.3,
+        )
+        ax.add_patch(
+            Rectangle(
+                (cx - 0.045, y0 + h + 0.08),
+                0.09,
+                0.055,
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw * 0.85,
+                zorder=zorder + 0.4,
+            )
+        )
+        ax.plot(
+            [cx - 0.08, cx + 0.08],
+            [y0 + 0.08, y0 + 0.13],
+            color=color,
+            lw=lw * 0.9,
+            zorder=zorder + 0.3,
+        )
+        ax.plot(
+            [cx - 0.08, cx + 0.08],
+            [y0 + 0.13, y0 + 0.08],
+            color=color,
+            lw=lw * 0.9,
+            zorder=zorder + 0.3,
+        )
+        if icon == "crystallizer":
+            for dx, dy in [(-0.14, 0.08), (0.14, 0.06), (0.09, 0.14)]:
+                ax.plot(
+                    cx + dx,
+                    y0 + dy,
+                    marker="D",
+                    markersize=3.0,
+                    markerfacecolor="none",
+                    markeredgecolor=color,
+                    markeredgewidth=0.85,
+                    zorder=zorder + 0.4,
+                )
+        else:
+            for dx, dy, rad in [
+                (-0.13, 0.22, 0.024),
+                (-0.09, 0.29, 0.018),
+                (0.12, 0.25, 0.022),
+            ]:
+                ax.add_patch(
+                    mpatches.Circle(
+                        (cx + dx, y0 + dy),
+                        rad,
+                        facecolor="none",
+                        edgecolor=color,
+                        lw=0.8,
+                        zorder=zorder + 0.4,
+                    )
+                )
+    elif icon == "filter":
+        w, h = 0.36, 0.42
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                w,
+                h,
+                boxstyle="round,pad=0.0,rounding_size=0.05",
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw,
+                zorder=zorder,
+            )
+        )
+        for ox in (-0.08, 0.0, 0.08):
+            ax.plot(
+                [cx + ox - 0.03, cx + ox + 0.03],
+                [y0 + 0.09, y0 + h - 0.09],
+                color=color,
+                lw=lw * 0.78,
+                zorder=zorder + 0.2,
+            )
+        ax.plot(
+            [x0 + 0.04, x0 + w - 0.04],
+            [y0 + 0.09, y0 + 0.09],
+            color=color,
+            lw=lw * 0.65,
+            alpha=0.6,
+            zorder=zorder + 0.2,
+        )
+    elif icon == "column":
+        w, h = 0.26, 0.46
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                w,
+                h,
+                boxstyle="round,pad=0.0,rounding_size=0.11",
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw,
+                zorder=zorder,
+            )
+        )
+        y_lo, y_hi = y0 + 0.11, y0 + h - 0.11
+        ax.plot(
+            [x0, x0 + w], [y_lo, y_lo], color=color, lw=lw * 0.7, zorder=zorder + 0.2
+        )
+        ax.plot(
+            [x0, x0 + w], [y_hi, y_hi], color=color, lw=lw * 0.7, zorder=zorder + 0.2
+        )
+        ax.plot(
+            [x0 + 0.02, x0 + w - 0.02],
+            [y_lo, y_hi],
+            color=color,
+            lw=lw * 0.7,
+            zorder=zorder + 0.2,
+        )
+        ax.plot(
+            [x0 + 0.02, x0 + w - 0.02],
+            [y_hi, y_lo],
+            color=color,
+            lw=lw * 0.7,
+            zorder=zorder + 0.2,
+        )
+    elif icon == "dryer":
+        w, h = 0.64, 0.28
+        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
+        ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                w,
+                h,
+                boxstyle="round,pad=0.0,rounding_size=0.06",
+                facecolor=fill,
+                edgecolor=color,
+                lw=lw,
+                zorder=zorder,
+            )
+        )
+        zx = np.linspace(x0 + 0.08, x0 + w - 0.08, 7)
+        zy = cy - 0.01 + np.array([0.0, 0.07, -0.07, 0.07, -0.07, 0.07, 0.0])
+        ax.plot(zx, zy, color=color, lw=lw * 0.85, zorder=zorder + 0.3)
+
+
+def _draw_poly_arrow(ax, points, color, lw=1.6, ls="-", zorder=2, mutation_scale=12.0):
+    """Draw a clean orthogonal polyline ending in a filled arrowhead."""
+    from matplotlib.patches import FancyArrowPatch
+
+    if len(points) >= 3:
+        ax.plot(
+            [p[0] for p in points[:-1]],
+            [p[1] for p in points[:-1]],
+            color=color,
+            lw=lw,
+            ls=ls,
+            solid_capstyle="round",
+            solid_joinstyle="round",
+            zorder=zorder,
+        )
+    ax.add_patch(
+        FancyArrowPatch(
+            points[-2],
+            points[-1],
+            arrowstyle="-|>",
+            mutation_scale=mutation_scale,
+            color=color,
+            linewidth=lw,
+            linestyle=ls,
+            shrinkA=0,
+            shrinkB=0,
+            zorder=zorder,
+        )
+    )
+
+
+def plot_flowsheet(
+    highlight=None,
+    *,
+    show_bleed_return=False,
+    title=None,
+    subtitle=None,
+    feed_label="Produced water",
+    product_label="Battery-grade\nLi₂CO₃",
+    figsize=(11.2, 5.85),
+    ax=None,
+    show=True,
+):
+    """Render the unified 10-unit produced-water lithium PFD with optional spotlighting.
+
+    Pass ``highlight`` (e.g. ``("extract",)`` or ``("cold_bicarb", "hot_recryst", "bleed_return")``)
+    to dim inactive equipment and spotlight the active tutorial section.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch
+
+    hl_set = set(highlight) if highlight is not None else None
+    is_spotlight = bool(hl_set)
+    draw_bleed = bool(show_bleed_return or (is_spotlight and "bleed_return" in hl_set))
+
+    def unit_active(key):
+        return (not is_spotlight) or (key in hl_set)
+
+    def stream_active(*keys):
+        return (not is_spotlight) or any(k in hl_set for k in keys)
+
+    with plt.rc_context(_base_rc()):
+        if ax is None:
+            fig, ax = plt.subplots(figsize=figsize, dpi=180)
+        else:
+            fig = ax.figure
+
+        ax.set_xlim(0.0, 12.65)
+        ax.set_ylim(0.15, 6.72 if title else 6.05)
+        ax.set_aspect("equal")
+        ax.axis("off")
+
+        x_cols = [2.35, 4.45, 6.55, 8.65, 10.75]
+        y_rows = [4.55, 1.38]
+        card_w, card_h = 1.38, 1.48
+
+        def center(key):
+            u = _UNIT_MAP[key]
+            return x_cols[u.col], y_rows[u.row]
+
+        if title:
+            ax.text(
+                0.22,
+                6.46,
+                title,
+                fontsize=12.6,
+                fontweight="bold",
+                color=_PALETTE["ink"],
+                ha="left",
+                va="center",
+                parse_math=False,
+            )
+            if subtitle:
+                ax.text(
+                    0.22,
+                    6.13,
+                    subtitle,
+                    fontsize=8.6,
+                    color=_PALETTE["muted"],
+                    ha="left",
+                    va="center",
+                    parse_math=False,
+                )
+
+        leg_y = y_rows[0] + card_h / 2 + 0.30
+        lx1, lx2, lx3 = (5.45, 8.20, 10.65) if draw_bleed else (7.10, 9.85, None)
+        ax.add_patch(
+            FancyBboxPatch(
+                (lx1, leg_y - 0.10),
+                0.22,
+                0.20,
+                boxstyle="round,pad=0.0,rounding_size=0.045",
+                facecolor=_PALETTE["eos_fill"],
+                edgecolor=_PALETTE["eos_accent"],
+                lw=1.4,
+            )
+        )
+        ax.text(
+            lx1 + 0.30,
+            leg_y,
+            "ePC-SAFT equilibrium (4)",
+            fontsize=8.0,
+            color=_PALETTE["ink_secondary"],
+            va="center",
+            ha="left",
+            parse_math=False,
+        )
+        ax.add_patch(
+            FancyBboxPatch(
+                (lx2, leg_y - 0.10),
+                0.22,
+                0.20,
+                boxstyle="round,pad=0.0,rounding_size=0.045",
+                facecolor=_PALETTE["alg_fill"],
+                edgecolor=_PALETTE["alg_border"],
+                lw=1.1,
+            )
+        )
+        ax.text(
+            lx2 + 0.30,
+            leg_y,
+            "Algebraic balance (6)",
+            fontsize=8.0,
+            color=_PALETTE["ink_secondary"],
+            va="center",
+            ha="left",
+            parse_math=False,
+        )
+        if draw_bleed and lx3 is not None:
+            ax.plot(
+                [lx3, lx3 + 0.30],
+                [leg_y, leg_y],
+                color=_PALETTE["pipe_bleed"],
+                lw=1.8,
+                ls=(0, (4, 2.4)),
+            )
+            ax.text(
+                lx3 + 0.38,
+                leg_y,
+                "Bleed return",
+                fontsize=8.0,
+                color=_PALETTE["pipe_bleed"],
+                fontweight="bold",
+                va="center",
+                ha="left",
+                parse_math=False,
+            )
+
+        for row_idx, sec_label in enumerate(["UPSTREAM", "FINISHING"]):
+            eyebrow_y = y_rows[row_idx] + card_h / 2 + 0.30
+            ax.text(
+                0.22,
+                eyebrow_y,
+                sec_label,
+                fontsize=7.6,
+                fontweight="bold",
+                color=_PALETTE["muted"],
+                ha="left",
+                va="center",
+                parse_math=False,
+            )
+            ax.plot(
+                [0.22, 0.96],
+                [eyebrow_y - 0.14, eyebrow_y - 0.14],
+                color=_PALETTE["rule_strong"],
+                lw=0.95,
+            )
+
+        for u in _UNITS:
+            cx, cy = x_cols[u.col], y_rows[u.row]
+            x0, y0 = cx - card_w / 2, cy - card_h / 2
+            active = unit_active(u.key)
+            if active:
+                if u.kind == "eos":
+                    fill, border, icon_col = (
+                        _PALETTE["eos_fill"],
+                        _PALETTE["eos_accent"],
+                        _PALETTE["eos_accent"],
+                    )
+                    name_col, sub_col = _PALETTE["ink"], _PALETTE["eos_accent"]
+                    lw = 2.0 if is_spotlight else 1.55
+                else:
+                    fill = _PALETTE["alg_fill"]
+                    border = (
+                        _PALETTE["alg_accent"]
+                        if is_spotlight
+                        else _PALETTE["alg_border"]
+                    )
+                    icon_col, name_col, sub_col = (
+                        _PALETTE["alg_accent"],
+                        _PALETTE["ink"],
+                        _PALETTE["muted"],
+                    )
+                    lw = 1.8 if is_spotlight else 1.2
+                if is_spotlight:
+                    halo_col = (
+                        _PALETTE["eos_halo"]
+                        if u.kind == "eos"
+                        else _PALETTE["alg_accent"]
+                    )
+                    ax.add_patch(
+                        FancyBboxPatch(
+                            (x0 - 0.06, y0 - 0.06),
+                            card_w + 0.12,
+                            card_h + 0.12,
+                            boxstyle="round,pad=0.0,rounding_size=0.16",
+                            facecolor=halo_col,
+                            edgecolor="none",
+                            alpha=0.12,
+                            zorder=2.5,
+                        )
+                    )
+            else:
+                fill, border = _PALETTE["dim_fill"], _PALETTE["dim_border"]
+                icon_col, name_col, sub_col = (
+                    _PALETTE["dim_ink"],
+                    _PALETTE["dim_ink"],
+                    _PALETTE["dim_sub"],
+                )
+                lw = 1.0
+
+            ax.add_patch(
+                FancyBboxPatch(
+                    (x0, y0),
+                    card_w,
+                    card_h,
+                    boxstyle="round,pad=0.0,rounding_size=0.12",
+                    facecolor=fill,
+                    edgecolor=border,
+                    linewidth=lw,
+                    zorder=3,
+                )
+            )
+            if u.kind == "eos":
+                bar_col = _PALETTE["eos_accent"] if active else _PALETTE["dim_border"]
+                ax.plot(
+                    [x0 + 0.18, x0 + card_w - 0.18],
+                    [y0 + card_h - 0.04, y0 + card_h - 0.04],
+                    color=bar_col,
+                    lw=2.6,
+                    solid_capstyle="round",
+                    zorder=3.5,
+                )
+            icon_fill = "#FFFFFF" if (active and u.kind == "eos") else fill
+            _draw_equipment_icon(
+                ax,
+                u.icon,
+                cx,
+                cy + 0.25,
+                color=icon_col,
+                fill=icon_fill,
+                lw=1.2 if active else 0.95,
+                zorder=4,
+            )
+            ax.text(
+                cx,
+                cy - 0.29,
+                u.label,
+                fontsize=9.3,
+                fontweight="bold",
+                color=name_col,
+                ha="center",
+                va="center",
+                zorder=5,
+                parse_math=False,
+            )
+            ax.text(
+                cx,
+                cy - 0.53,
+                u.subtitle,
+                fontsize=7.3,
+                color=sub_col,
+                ha="center",
+                va="center",
+                zorder=5,
+                parse_math=False,
+            )
+
+        ex_x, ex_y = center("extract")
+        feed_act = stream_active("extract", "feed")
+        feed_col = _PALETTE["eos_accent"] if feed_act else _PALETTE["dim_pipe"]
+        _draw_poly_arrow(
+            ax,
+            [(0.22, ex_y + 0.18), (ex_x - card_w / 2 - 0.03, ex_y + 0.18)],
+            color=feed_col,
+            lw=2.1 if feed_act else 1.2,
+            mutation_scale=13,
+            zorder=2.2,
+        )
+        ax.text(
+            0.22,
+            ex_y + 0.40,
+            feed_label,
+            fontsize=8.4,
+            fontweight="bold" if feed_act else "normal",
+            color=_PALETTE["ink"] if feed_act else _PALETTE["dim_ink"],
+            ha="left",
+            va="center",
+            parse_math=False,
+        )
+        _draw_poly_arrow(
+            ax,
+            [(ex_x - card_w / 2 - 0.03, ex_y - 0.18), (0.22, ex_y - 0.18)],
+            color=feed_col,
+            lw=1.45 if feed_act else 1.0,
+            mutation_scale=11,
+            zorder=2.2,
+        )
+        ax.text(
+            0.22,
+            ex_y - 0.40,
+            "Raffinate",
+            fontsize=8.0,
+            color=_PALETTE["ink_secondary"] if feed_act else _PALETTE["dim_ink"],
+            ha="left",
+            va="center",
+            parse_math=False,
+        )
+
+        st_x, st_y = center("strip")
+        org_act = stream_active("extract", "strip", "organic_recycle")
+        org_col = _PALETTE["pipe_organic"] if org_act else _PALETTE["dim_pipe"]
+        x_l, x_r = ex_x + card_w / 2 + 0.03, st_x - card_w / 2 - 0.03
+        _draw_poly_arrow(
+            ax,
+            [(x_l, ex_y + 0.18), (x_r, st_y + 0.18)],
+            color=org_col,
+            lw=1.65 if org_act else 1.1,
+            ls=(0, (4, 2.2)),
+            mutation_scale=11,
+            zorder=2.2,
+        )
+        _draw_poly_arrow(
+            ax,
+            [(x_r, st_y - 0.18), (x_l, ex_y - 0.18)],
+            color=org_col,
+            lw=1.65 if org_act else 1.1,
+            ls=(0, (4, 2.2)),
+            mutation_scale=11,
+            zorder=2.2,
+        )
+        ax.text(
+            (x_l + x_r) / 2,
+            ex_y + 0.44,
+            "Organic\nrecycle",
+            fontsize=7.2,
+            color=org_col,
+            ha="center",
+            va="bottom",
+            linespacing=1.10,
+            parse_math=False,
+        )
+
+        for u1, u2 in [
+            ("strip", "clean"),
+            ("clean", "evaporate"),
+            ("evaporate", "carbonate"),
+            ("wash", "cold_bicarb"),
+            ("cold_bicarb", "ix_resin"),
+            ("ix_resin", "hot_recryst"),
+            ("hot_recryst", "dry_mill"),
+        ]:
+            x1, y1 = center(u1)
+            x2, y2 = center(u2)
+            act = (not is_spotlight) or (unit_active(u1) and unit_active(u2))
+            _draw_poly_arrow(
+                ax,
+                [(x1 + card_w / 2 + 0.03, y1), (x2 - card_w / 2 - 0.03, y2)],
+                color=_PALETTE["pipe_main"] if act else _PALETTE["dim_pipe"],
+                lw=1.65 if act else 1.1,
+                mutation_scale=11.5,
+                zorder=2.2,
+            )
+
+        dm_x, dm_y = center("dry_mill")
+        prod_act = stream_active("dry_mill", "product")
+        _draw_poly_arrow(
+            ax,
+            [(dm_x + card_w / 2 + 0.03, dm_y), (12.42, dm_y)],
+            color=_PALETTE["eos_accent"] if prod_act else _PALETTE["dim_pipe"],
+            lw=2.1 if prod_act else 1.2,
+            mutation_scale=13,
+            zorder=2.2,
+        )
+        ax.text(
+            12.42,
+            dm_y + 0.22,
+            product_label,
+            fontsize=8.3,
+            fontweight="bold" if prod_act else "normal",
+            color=_PALETTE["ink"] if prod_act else _PALETTE["dim_ink"],
+            ha="right",
+            va="bottom",
+            linespacing=1.15,
+            parse_math=False,
+        )
+
+        carb_x, carb_y = center("carbonate")
+        wash_x, wash_y = center("wash")
+        cb_x, cb_y = center("cold_bicarb")
+        hr_x, hr_y = center("hot_recryst")
+
+        crude_act = (not is_spotlight) or (
+            ("carbonate" in hl_set and "wash" in hl_set) or "crude_transfer" in hl_set
+        )
+        crude_x_exit, crude_lane_y, crude_left_x = carb_x - 0.30, 3.28, 1.20
+        _draw_poly_arrow(
+            ax,
+            [
+                (crude_x_exit, carb_y - card_h / 2 - 0.02),
+                (crude_x_exit, crude_lane_y),
+                (crude_left_x, crude_lane_y),
+                (crude_left_x, wash_y),
+                (wash_x - card_w / 2 - 0.03, wash_y),
+            ],
+            color=_PALETTE["pipe_main"] if crude_act else _PALETTE["dim_pipe"],
+            lw=1.7 if crude_act else 1.1,
+            mutation_scale=12,
+            zorder=2.1,
+        )
+        ax.text(
+            (crude_left_x + crude_x_exit) / 2,
+            crude_lane_y,
+            "  Crude Li₂CO₃  ",
+            fontsize=8.2,
+            color=_PALETTE["ink_secondary"] if crude_act else _PALETTE["dim_ink"],
+            ha="center",
+            va="center",
+            parse_math=False,
+            bbox=dict(
+                boxstyle="round,pad=0.14", facecolor=_PALETTE["bg"], edgecolor="none"
+            ),
+            zorder=2.4,
+        )
+
+        co2_act = (not is_spotlight) or (
+            ("cold_bicarb" in hl_set and "hot_recryst" in hl_set)
+            or "co2_recycle" in hl_set
+        )
+        co2_col = _PALETTE["pipe_co2"] if co2_act else _PALETTE["dim_pipe"]
+        co2_lane_y = 2.64
+        _draw_poly_arrow(
+            ax,
+            [
+                (hr_x, hr_y + card_h / 2 + 0.02),
+                (hr_x, co2_lane_y),
+                (cb_x, co2_lane_y),
+                (cb_x, cb_y + card_h / 2 + 0.03),
+            ],
+            color=co2_col,
+            lw=1.65 if co2_act else 1.1,
+            ls=(0, (4.5, 2.5)),
+            mutation_scale=11.5,
+            zorder=2.2,
+        )
+        ax.text(
+            (cb_x + hr_x) / 2,
+            co2_lane_y,
+            "  CO₂ / liquor recycle  ",
+            fontsize=7.9,
+            color=co2_col,
+            ha="center",
+            va="center",
+            parse_math=False,
+            bbox=dict(
+                boxstyle="round,pad=0.14", facecolor=_PALETTE["bg"], edgecolor="none"
+            ),
+            zorder=2.4,
+        )
+
+        if draw_bleed:
+            bleed_act = (not is_spotlight) or ("bleed_return" in hl_set)
+            bleed_col = _PALETTE["pipe_bleed"] if bleed_act else _PALETTE["dim_pipe"]
+            bleed_x_in = carb_x + 0.30
+            ax.scatter(
+                [hr_x],
+                [co2_lane_y],
+                s=26,
+                color=bleed_col,
+                zorder=4.5,
+                edgecolors=_PALETTE["bg"],
+                linewidths=0.8,
+            )
+            _draw_poly_arrow(
+                ax,
+                [
+                    (hr_x, co2_lane_y),
+                    (bleed_x_in, co2_lane_y),
+                    (bleed_x_in, carb_y - card_h / 2 - 0.03),
+                ],
+                color=bleed_col,
+                lw=1.9 if bleed_act else 1.2,
+                ls=(0, (5, 2.5)),
+                mutation_scale=12,
+                zorder=2.3,
+            )
+            ax.text(
+                (hr_x + bleed_x_in) / 2,
+                co2_lane_y - 0.22,
+                "Bleed return\n(cooled)",
+                fontsize=7.6,
+                fontweight="bold" if bleed_act else "normal",
+                color=bleed_col,
+                ha="center",
+                va="top",
+                linespacing=1.12,
+                parse_math=False,
+                zorder=2.5,
+            )
+
+        fig.tight_layout(pad=0.32)
+        if show:
+            plt.show()
+        return fig, ax
+
+
+def _draw_benchmarks(ax, benchmarks):
+    """Shade the Low-High market band, draw thin dashed rules, and label above the plot."""
+    lo, hi = min(benchmarks.values()), max(benchmarks.values())
+    ax.axvspan(lo, hi, color=_PALETTE["band_fill"], zorder=0, lw=0)
+    for name, val in sorted(benchmarks.items(), key=lambda kv: kv[1]):
+        ax.axvline(val, color=_PALETTE["band_rule"], lw=0.9, ls=(0, (3, 2)), zorder=1)
+        ax.annotate(
+            f"{name}\n{_usd(val)}",
+            xy=(val, 1.0),
+            xycoords=("data", "axes fraction"),
+            xytext=(0, 5),
+            textcoords="offset points",
+            ha="center",
+            va="bottom",
+            fontsize=7.8,
+            color=_PALETTE["ink_secondary"],
+            linespacing=1.15,
+            annotation_clip=False,
+            parse_math=False,
+        )
 
 
 def extraction_profile(cascade):
@@ -68,29 +1016,32 @@ def plot_extraction_profile(cascade, *, show=True):
     sel_labels = labels[1:]
     selectivities = [r["Li/Na selectivity"] for r in rows[1:]]
 
-    fig, (ax_li, ax_sel) = plt.subplots(1, 2, figsize=(8.2, 3.2), layout="constrained")
-    ax_li.plot(stages, aq_li, "o-", color=_PALETTE["capex"], lw=2, ms=6)
-    ax_li.set(
-        xticks=stages,
-        xticklabels=labels,
-        ylabel="Aqueous Li (mol/L feed)",
-        title="Aqueous lithium depletion",
-    )
-    _style_axes(ax_li)
+    with plt.rc_context(_base_rc()):
+        fig, (ax_li, ax_sel) = plt.subplots(
+            1, 2, figsize=(8.2, 3.1), layout="constrained"
+        )
+        ax_li.plot(stages, aq_li, "o-", color=_PALETTE["capex"], lw=2, ms=6)
+        ax_li.set(
+            xticks=stages,
+            xticklabels=labels,
+            ylabel="Aqueous Li (mol/L feed)",
+            title="Aqueous lithium depletion",
+        )
+        ax_li.grid(axis="y", color=_PALETTE["rule"], lw=0.6)
 
-    ax_sel.plot(
-        sel_stages, selectivities, "o-", color=_PALETTE["other_vom"], lw=2, ms=6
-    )
-    ax_sel.set(
-        xticks=sel_stages,
-        xticklabels=sel_labels,
-        ylabel="Li/Na separation factor",
-        title="Stage Li/Na selectivity",
-    )
-    _style_axes(ax_sel)
+        ax_sel.plot(
+            sel_stages, selectivities, "o-", color=_PALETTE["other_vom"], lw=2, ms=6
+        )
+        ax_sel.set(
+            xticks=sel_stages,
+            xticklabels=sel_labels,
+            ylabel="Li/Na separation factor",
+            title="Stage Li/Na selectivity",
+        )
+        ax_sel.grid(axis="y", color=_PALETTE["rule"], lw=0.6)
 
-    if show:
-        plt.show()
+        if show:
+            plt.show()
     return rows
 
 
@@ -101,157 +1052,238 @@ def plot_cost_breakdown(
     benchmarks=None,
     show=True,
 ):
-    """Plot stacked CAPEX, FOM, BuPhen makeup, and other VOM against LCE benchmarks."""
+    """Plot horizontal stacked CAPEX, FOM, BuPhen, and other VOM bars with right totals."""
     import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.patches import Patch
 
     benchmarks = LCE_BENCHMARKS if benchmarks is None else benchmarks
-    labels = list(cases.keys())
-    capex = [cases[k]["capex_usd_t"] for k in labels]
-    fom = [cases[k]["fom_usd_t"] for k in labels]
-    has_buphen = all("buphen_vom_usd_t" in cases[k] for k in labels)
-    x = list(range(len(labels)))
-
-    fig, ax = plt.subplots(figsize=(7.8, 3.8), layout="constrained")
-    ax.bar(x, capex, width=0.50, color=_PALETTE["capex"], label="Annualized CAPEX")
-    ax.bar(x, fom, width=0.50, bottom=capex, color=_PALETTE["fom"], label="Fixed O&M")
-    base = [c + f for c, f in zip(capex, fom)]
-    if has_buphen:
-        buphen = [cases[k]["buphen_vom_usd_t"] for k in labels]
-        other_vom = [cases[k]["other_vom_usd_t"] for k in labels]
-        ax.bar(
-            x,
-            buphen,
-            width=0.50,
-            bottom=base,
-            color=_PALETTE["buphen"],
-            label="BuPhen makeup",
+    names = [k.replace("\n", " ") for k in cases]
+    values = list(cases.values())
+    n = len(names)
+    has_buphen = all("buphen_vom_usd_t" in c for c in values)
+    parts = (
+        _COST_PARTS
+        if has_buphen
+        else (
+            ("capex_usd_t", "Annualized CAPEX", _PALETTE["capex"]),
+            ("fom_usd_t", "Fixed O&M", _PALETTE["fom"]),
+            ("vom_usd_t", "Variable O&M", _PALETTE["other_vom"]),
         )
-        base_ov = [b + bp for b, bp in zip(base, buphen)]
-        ax.bar(
-            x,
-            other_vom,
-            width=0.50,
-            bottom=base_ov,
-            color=_PALETTE["other_vom"],
-            label="Other variable O&M",
-        )
-        totals = [b + ov for b, ov in zip(base_ov, other_vom)]
-    else:
-        vom = [cases[k]["vom_usd_t"] for k in labels]
-        ax.bar(
-            x,
-            vom,
-            width=0.50,
-            bottom=base,
-            color=_PALETTE["other_vom"],
-            label="Variable O&M",
-        )
-        totals = [b + v for b, v in zip(base, vom)]
-
-    for i, total in enumerate(totals):
-        ax.text(
-            i,
-            total + 380,
-            f"${total:,.0f}",
-            ha="center",
-            va="bottom",
-            fontweight="bold",
-            fontsize=9,
-        )
-
-    ymax = max(max(totals), max(benchmarks.values())) * 1.18
-    for (name, price), ls in zip(benchmarks.items(), ("--", "-.", ":")):
-        ax.axhline(price, color=_PALETTE["slate"], ls=ls, lw=1.15)
-        ax.text(
-            len(labels) - 0.52,
-            price + 240,
-            f"{name} ${price:,.0f}",
-            ha="right",
-            va="bottom",
-            fontsize=8,
-            color=_PALETTE["slate"],
-        )
-
-    ax.set(
-        xticks=x,
-        xticklabels=labels,
-        ylabel="Delivered cost (USD/t LCE)",
-        ylim=(0, ymax),
-        title=title,
     )
-    ax.legend(frameon=False, ncol=2, loc="upper right", fontsize=8.5)
-    _style_axes(ax)
-    if show:
-        plt.show()
-    return fig, ax
+    totals = [
+        c.get(
+            "total_usd_t",
+            sum(c[k] for k, _, _ in parts),
+        )
+        for c in values
+    ]
+    xmax = max(max(totals), max(benchmarks.values())) * 1.06
+
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(8.6, 1.05 + 0.64 * n + 1.15))
+        y = np.arange(n)[::-1]
+        _draw_benchmarks(ax, benchmarks)
+
+        for yi, c, tot in zip(y, values, totals):
+            left = 0.0
+            for key, _, color in parts:
+                width = c[key]
+                ax.barh(
+                    yi,
+                    width,
+                    left=left,
+                    height=0.56,
+                    color=color,
+                    edgecolor=_PALETTE["bg"],
+                    lw=1.2,
+                    zorder=2,
+                )
+                left += width
+            ax.annotate(
+                _usd(tot),
+                xy=(1.0, yi),
+                xycoords=("axes fraction", "data"),
+                xytext=(12, 0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=9.5,
+                fontweight="bold",
+                color=_PALETTE["ink"],
+                annotation_clip=False,
+                parse_math=False,
+            )
+        ax.annotate(
+            "Total",
+            xy=(1.0, 1.0),
+            xycoords="axes fraction",
+            xytext=(12, 5),
+            textcoords="offset points",
+            ha="left",
+            va="bottom",
+            fontsize=7.8,
+            color=_PALETTE["ink_secondary"],
+            annotation_clip=False,
+            parse_math=False,
+        )
+
+        ax.set_yticks(y, names, fontsize=9, color=_PALETTE["ink"])
+        ax.tick_params(axis="y", length=0, pad=6)
+        ax.set_xlim(0, xmax)
+        ax.set_ylim(-0.6, n - 0.4)
+        ax.xaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+        ax.set_xlabel("Delivered cost (USD/t LCE)")
+        ax.grid(axis="x", color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        ax.spines["left"].set_visible(False)
+
+        handles = [Patch(fc=col, label=lab) for _, lab, col in parts]
+        handles.append(
+            Patch(
+                fc=_PALETTE["band_fill"],
+                ec=_PALETTE["band_rule"],
+                ls=(0, (3, 2)),
+                lw=0.9,
+                label="LCE market band",
+            )
+        )
+        ax.legend(
+            handles=handles,
+            loc="upper center",
+            bbox_to_anchor=(0.48, -0.32 if n >= 3 else -0.46),
+            ncol=len(handles),
+            frameon=False,
+            fontsize=8,
+            handlelength=1.3,
+            columnspacing=1.2,
+            labelcolor=_PALETTE["ink_secondary"],
+        )
+        if title:
+            fig.suptitle(title, x=0.02, ha="left", fontsize=11.5, color=_PALETTE["ink"])
+        fig.tight_layout()
+        fig.subplots_adjust(right=0.87, top=0.80 if n <= 2 else 0.84)
+        if show:
+            plt.show()
+        return fig, ax
 
 
 def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
     """Plot delivered cost against product sodium across finishing-bleed settings."""
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(figsize=(6.8, 3.4), layout="constrained")
-    xs = [r["Na (mg/kg carbonate)"] for r in rows]
-    ys = [r["Cost (USD/t)"] for r in rows]
-    ax.plot(xs, ys, "o-", color=_PALETTE["capex"], lw=2, ms=6)
-    ax.axvline(
-        na_limit,
-        linestyle="--",
-        color=_PALETTE["accent"],
-        lw=1.4,
-        label=f"Battery-grade Na limit ({na_limit:.0f} mg/kg)",
-    )
-    for r in rows:
-        ax.annotate(
-            f"{r['Bleed (%)']:.2g}% bleed",
-            (r["Na (mg/kg carbonate)"], r["Cost (USD/t)"]),
-            xytext=(6, 7),
-            textcoords="offset points",
-            fontsize=8.5,
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(6.8, 3.3), layout="constrained")
+        xs = [r["Na (mg/kg carbonate)"] for r in rows]
+        ys = [r["Cost (USD/t)"] for r in rows]
+        ax.plot(xs, ys, "o-", color=_PALETTE["capex"], lw=2, ms=6)
+        ax.axvline(
+            na_limit,
+            linestyle="--",
+            color=_PALETTE["accent"],
+            lw=1.3,
+            label=f"Battery-grade Na limit ({na_limit:.0f} mg/kg)",
         )
-    ax.margins(x=0.28, y=0.22)
-    ax.set(
-        xlabel="Product sodium (mg Na / kg Li2CO3)",
-        ylabel="Delivered cost (USD/t LCE)",
-        title="Finishing bleed vs. sodium specification",
-    )
-    ax.legend(frameon=False, loc="best")
-    _style_axes(ax)
-    if show:
-        plt.show()
-    return fig, ax
+        for r in rows:
+            ax.annotate(
+                f"{r['Bleed (%)']:.2g}% bleed",
+                (r["Na (mg/kg carbonate)"], r["Cost (USD/t)"]),
+                xytext=(6, 7),
+                textcoords="offset points",
+                fontsize=8.5,
+            )
+        ax.margins(x=0.28, y=0.22)
+        ax.set(
+            xlabel="Product sodium (mg Na / kg Li2CO3)",
+            ylabel="Delivered cost (USD/t LCE)",
+            title="Finishing bleed vs. sodium specification",
+        )
+        ax.grid(color=_PALETTE["rule"], lw=0.6)
+        ax.legend(frameon=False, loc="best")
+        if show:
+            plt.show()
+        return fig, ax
 
 
 def plot_cost_uncertainty(
     samples,
     *,
     benchmarks=None,
-    title="Delivered-cost uncertainty (Monte Carlo draws)",
+    title="Delivered-cost uncertainty (simultaneous optimum)",
     show=True,
 ):
-    """Plot a histogram of Monte Carlo delivered costs against LCE market benchmarks."""
+    """Plot Monte Carlo delivered cost against the LCE market band with P5-P95 summary."""
     import matplotlib.pyplot as plt
+    import numpy as np
 
     benchmarks = LCE_BENCHMARKS if benchmarks is None else benchmarks
-    fig, ax = plt.subplots(figsize=(7.6, 3.3), layout="constrained")
-    ax.hist(samples, bins=35, color=_PALETTE["capex"], alpha=0.82, edgecolor="white")
-    ymax = ax.get_ylim()[1]
-    for (label, price), ls in zip(benchmarks.items(), ("--", "-.", ":")):
-        color = _PALETTE["accent"] if label == "Medium" else _PALETTE["slate"]
-        ax.axvline(price, color=color, ls=ls, lw=1.4)
-        ax.text(
-            price + 140,
-            ymax * 0.86,
-            f"{label}\n${price:,.0f}",
-            fontsize=8,
-            color=color,
+    samples = np.asarray(samples)
+    lo_b, hi_b = min(benchmarks.values()), max(benchmarks.values())
+    xmin = min(lo_b, float(samples.min())) - 1000
+    xmax = max(hi_b, float(samples.max())) + 1000
+
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(8.4, 3.7))
+        _draw_benchmarks(ax, benchmarks)
+
+        p5, p50, p95 = np.percentile(samples, [5, 50, 95])
+        step = max(200.0, (float(samples.max()) - float(samples.min())) / 25.0)
+        bins = np.arange(
+            np.floor(float(samples.min()) / step) * step,
+            float(samples.max()) + step,
+            step,
         )
-    ax.set(
-        xlabel="Delivered cost (USD/t LCE)",
-        ylabel="Monte Carlo draws",
-        title=title,
-    )
-    _style_axes(ax)
-    if show:
-        plt.show()
-    return fig, ax
+        if len(bins) < 4:
+            bins = 10
+        counts, _, _ = ax.hist(
+            samples,
+            bins=bins,
+            color=_PALETTE["capex"],
+            alpha=0.86,
+            edgecolor=_PALETTE["bg"],
+            lw=0.8,
+            zorder=2,
+        )
+        top = float(counts.max()) * 1.14
+        ax.hlines(top * 0.95, p5, p95, color=_PALETTE["ink"], lw=1.4, zorder=3)
+        ax.vlines(
+            [p5, p95],
+            top * 0.92,
+            top * 0.98,
+            color=_PALETTE["ink"],
+            lw=1.4,
+            zorder=3,
+        )
+        ax.plot(p50, top * 0.95, "o", ms=5, color=_PALETTE["ink"], zorder=4)
+
+        medium = benchmarks.get("Medium", float(np.median(list(benchmarks.values()))))
+        below = float((samples < medium).mean())
+        ax.text(
+            lo_b + 500,
+            top * 0.95,
+            f"●  median  {_usd(p50)}\n"
+            f"|–|  P5–P95  {_usd(p5)} – {_usd(p95)}\n"
+            f"{below:.0%} of draws below Medium",
+            ha="left",
+            va="top",
+            fontsize=8.5,
+            color=_PALETTE["ink"],
+            linespacing=1.5,
+            zorder=4,
+            parse_math=False,
+        )
+
+        ax.set_xlim(xmin, xmax)
+        ax.set_ylim(0, top)
+        ax.xaxis.set_major_formatter(lambda v, _: f"${v / 1000:.0f}k")
+        ax.set_xlabel("Delivered cost (USD/t LCE)")
+        ax.set_ylabel(f"Draws (n = {samples.size:,})")
+        ax.grid(axis="y", color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        if title:
+            fig.suptitle(title, x=0.02, ha="left", fontsize=11.5, color=_PALETTE["ink"])
+        fig.tight_layout()
+        fig.subplots_adjust(top=0.81)
+        if show:
+            plt.show()
+        return fig, ax

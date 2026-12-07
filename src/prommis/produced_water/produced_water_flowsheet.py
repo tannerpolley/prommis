@@ -84,6 +84,7 @@ from prommis.produced_water.plotting import (
     plot_cost_breakdown,
     plot_cost_uncertainty,
     plot_extraction_profile,
+    plot_flowsheet,
     plot_purge_tradeoff,
 )
 
