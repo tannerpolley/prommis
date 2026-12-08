@@ -7,6 +7,8 @@
 """Tests for the produced-water lithium solvent-extraction flowsheet."""
 
 import csv
+import os
+from types import SimpleNamespace
 
 import pyomo.environ as pe
 
@@ -55,6 +57,24 @@ def test_display_results_and_costing(capsys):
     output = capsys.readouterr().out
     assert "99.620 wt% Li2CO3" in output
     assert "16,052.79 USD/t Li2CO3" in output
+
+
+@pytest.mark.unit
+def test_initialize_system_hides_only_record_messages(capfd):
+    def engine_messages():
+        os.write(2, b"epcsaft_equilibrium prepared record 3\nengine error\n")
+
+    def nested_engine_messages():
+        with plant.equilibrium_output():
+            engine_messages()
+
+    block = SimpleNamespace(initialize=engine_messages)
+    model = SimpleNamespace(
+        fs=SimpleNamespace(carbonation=SimpleNamespace(equilibrium=block)),
+        initialize_finishing=nested_engine_messages,
+    )
+    plant.initialize_system(model)
+    assert capfd.readouterr().err.splitlines() == ["engine error", "engine error"]
 
 
 @pytest.mark.unit

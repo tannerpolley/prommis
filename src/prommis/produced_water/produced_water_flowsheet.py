@@ -215,27 +215,28 @@ def build_extraction_cascade(
         "site_basis_li_mol_l": feed["model_feed"]["Li"],
         "ln_K_Li_Mg_Ca": ln_k,
     }
-    model = d2_stage.build_flowsheet(
-        feed,
-        solvent=solvent_name,
-        stages=stages,
-        scenario=design,
-        packet_id=solvent_obj.packet_id if solvent_obj is not None else None,
-    )
-    initial = rc.solve(
-        {e: feed["model_feed"].get(e, 0) for e in rc.ION if e != "Cl"},
-        design["S"] * design["site_basis_li_mol_l"] / design["O_A"],
-        design["B"],
-        design["ln_K_Li_Mg_Ca"],
-        organic_to_aqueous=design["O_A"],
-        packet_id=model.case.packet_id,
-    )
-    profile = {
-        s: sum(p.get(s, 0) for p in initial["amounts_mol"])
-        for s in model.case.chemistry.species
-    }
-    stage.initialize(model, [profile] * stages)
-    d2_stage.decisions(model)
+    with equilibrium_output():
+        model = d2_stage.build_flowsheet(
+            feed,
+            solvent=solvent_name,
+            stages=stages,
+            scenario=design,
+            packet_id=solvent_obj.packet_id if solvent_obj is not None else None,
+        )
+        initial = rc.solve(
+            {e: feed["model_feed"].get(e, 0) for e in rc.ION if e != "Cl"},
+            design["S"] * design["site_basis_li_mol_l"] / design["O_A"],
+            design["B"],
+            design["ln_K_Li_Mg_Ca"],
+            organic_to_aqueous=design["O_A"],
+            packet_id=model.case.packet_id,
+        )
+        profile = {
+            s: sum(p.get(s, 0) for p in initial["amounts_mol"])
+            for s in model.case.chemistry.species
+        }
+        stage.initialize(model, [profile] * stages)
+        d2_stage.decisions(model)
     return model
 
 
@@ -243,7 +244,7 @@ def solve_extraction_cascade(model):
     """Solve a standalone D2EHDTPA/BuPhen extraction cascade and return the solver result."""
     from prommis.produced_water.extraction import stage
 
-    with TemporaryDirectory() as logs:
+    with TemporaryDirectory() as logs, equilibrium_output():
         result = stage.solve(model, Path(logs) / "extraction_cascade.log")
     return result
 
@@ -283,16 +284,17 @@ def build_upstream(
         build_upstream as _build_upstream,
     )
 
-    model, controls = _build_upstream(
-        model,
-        brine=_resolve_brine(brine),
-        site=site,
-        solvent=solvent,
-        stages=stages,
-        square=square_start,
-        square_solver=_square_solver(),
-        objective_inputs={"capacity_m3_h": capacity_m3_h},
-    )
+    with costing_output(), equilibrium_output():
+        model, controls = _build_upstream(
+            model,
+            brine=_resolve_brine(brine),
+            site=site,
+            solvent=solvent,
+            stages=stages,
+            square=square_start,
+            square_solver=_square_solver(),
+            objective_inputs={"capacity_m3_h": capacity_m3_h},
+        )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
     return model
@@ -314,11 +316,12 @@ def add_finishing_package(
         add_finishing_package as _add_finishing_package,
     )
 
-    model, controls = _add_finishing_package(
-        model,
-        bleed_return=bleed_return or finishing_return_route,
-        square=square_start,
-    )
+    with costing_output(), equilibrium_output():
+        model, controls = _add_finishing_package(
+            model,
+            bleed_return=bleed_return or finishing_return_route,
+            square=square_start,
+        )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
     return model
@@ -375,9 +378,10 @@ def set_scaling(model):
 
 def initialize_system(model):
     """Initialize the finishing units from the retained upstream feed and cake assay."""
-    # Start the carbonation Li2CO3 solid amount at the Engine value for the current NaCl molality.
-    model.fs.carbonation.equilibrium.initialize()
-    model.initialize_finishing()
+    with costing_output(), equilibrium_output():
+        # Start the carbonation Li2CO3 solid amount at the Engine value for the current NaCl molality.
+        model.fs.carbonation.equilibrium.initialize()
+        model.initialize_finishing()
 
 
 def solve_system(model):
@@ -394,7 +398,7 @@ def solve_system(model):
     if degrees_of_freedom(model) == 0:
         # The closure report converts the flash residual to kg/h at plant scale.
         options.update(tol=1e-10, constr_viol_tol=1e-10, OF_acceptable_iter=0)
-    with TemporaryDirectory() as scratch:
+    with TemporaryDirectory() as scratch, equilibrium_output():
         log = Path(scratch) / "ipopt.log"
         result = pe.SolverFactory("ipopt").solve(
             model, options=options | model.ipopt_scaling, logfile=str(log)
