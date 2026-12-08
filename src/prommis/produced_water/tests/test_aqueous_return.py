@@ -18,7 +18,6 @@ from prommis.produced_water.process.feeds import SPECIES_LABELS
 
 def require_engine(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
 
 

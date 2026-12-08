@@ -390,9 +390,11 @@ def set_scaling(model):
 
 def initialize_system(model):
     """Initialize the finishing units from the retained upstream feed and cake assay."""
+    from prommis.produced_water.process import strip_and_carbonation as carbonation
+
     with costing_output(), equilibrium_output():
         # Start the carbonation Li2CO3 solid amount at the Engine value for the current NaCl molality.
-        model.fs.carbonation.equilibrium.initialize()
+        carbonation.seed_equilibrium(model.fs)
         model.initialize_finishing()
 
 
@@ -778,7 +780,7 @@ def input_register(model):
         f"{K_FIT:.4f}",
         "—",
         "Fixed thermodynamic",
-        "Fitted binary interaction parameter in epcsaft_pse EpcsaftBlock flashes",
+        "Fitted binary interaction parameter in ePC-SAFT carbonate property package flashes",
     )
     add(
         "2.5 Finishing (alg.)",

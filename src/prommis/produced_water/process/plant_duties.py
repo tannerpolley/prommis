@@ -209,7 +209,7 @@ def build(model, scenario):
     vapor = wet - discharged
     slurry = duty(
         "carbonation_m3_h",
-        q * liquor_kg(carbon.reactor.cv_aqueous.properties_in[0].flow_mol_comp),
+        q * liquor_kg(carbon.mixer.mixed_state[0].flow_mol_comp),
     )
     mix("carbonation", slurry, 4.5, ("9.1", "9.3", "9.4"))
     separate("product", slurry, dry, wet, ("9.7", "9.5", "9.6"))

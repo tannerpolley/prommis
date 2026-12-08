@@ -13,14 +13,14 @@ from pyomo.environ import (
     Reference,
     TransformationFactory,
     Var,
-    units,
     value,
 )
 from pyomo.network import Arc
 
-from idaes.core import FlowDirection, MomentumBalanceType
+from idaes.core import EnergyBalanceType, FlowDirection, MomentumBalanceType
 from idaes.core.util.misc import add_object_reference
-from idaes.models.unit_models import Mixer, Separator, Translator
+from idaes.models.unit_models import Flash, Mixer, Separator, Translator
+from idaes.models.unit_models.flash import FlashData
 from idaes.models.unit_models.mixer import MixingType, MomentumMixingType
 from idaes.models.unit_models.separator import EnergySplittingType, SplittingType
 
@@ -33,13 +33,26 @@ from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.liquor_properties import LIQUOR, liquor_properties
 from prommis.solvent_extraction.solvent_extraction import SolventExtraction
 
+# True when the installed IDAES Flash can route each phase to its own outlet.
+FLASH = "phase_outlet_map" in FlashData.CONFIG
+
 
 def connect(fs, assumptions, retained):
-    """``fs.concentration`` concentrate → Mixer/Precipitator/Separator with pure-solid ePC-SAFT equilibrium."""
-    # The Precipitator is the physical reactor: concentrate, soda ash and recycled mother liquor enter;
-    # 2 mol Li and 1 mol C leave per mol Li2CO3; the purge closes steady-state Li, Na, Cl, C and water.
+    """``fs.concentration`` concentrate → Mixer/reactor/Separator at the ePC-SAFT Li2CO3 equilibrium.
+
+    Concentrate, soda ash and recycled mother liquor enter the reactor; 2 mol Li and 1 mol C
+    leave per mol Li2CO3; the purge closes steady-state Li, Na, Cl, C and water. The reactor is
+    an IDAES ``Flash`` on ``fs.carbonation_properties`` when the installed IDAES routes each
+    phase to its own outlet, else a ``Precipitator`` whose split follows a state of that package.
+    """
     water = brines.WATER_MOLAR_MASS_KG
     liquor_properties(fs)
+    fs.carbonation_properties = params = carbonation.EpcsaftCarbonationParameterBlock(
+        temperature=float(assumptions["carbonation_temperature_k"]),
+        fit=carbonation.fit_filename(assumptions),
+        nacl_mol_kg=float(retained["mother_nacl_mol_kg"]),
+        molar_mass_kg_mol=fs.liquor_properties.config.molar_mass_kg_mol,
+    )
     fs.carbonation = Block()
     carbon = fs.carbonation
     carbon.mixer = Mixer(
@@ -48,10 +61,39 @@ def connect(fs, assumptions, retained):
         energy_mixing_type=MixingType.none,
         momentum_mixing_type=MomentumMixingType.none,
     )
-    carbon.reactor = Precipitator(
-        property_package_aqueous=fs.liquor_properties,
-        property_package_precipitate=fs.product_properties,
-    )
+    if FLASH:
+        carbon.reactor = Flash(
+            property_package=params,
+            phase_outlet_map={"Liq": "liq_outlet", "Sol": "sol_outlet"},
+            energy_balance_type=EnergyBalanceType.none,
+            energy_split_basis=EnergySplittingType.none,
+            momentum_balance_type=MomentumBalanceType.none,
+            has_heat_transfer=False,
+            has_pressure_change=False,
+        )
+        inlet, liquid = carbon.reactor.inlet, carbon.reactor.liq_outlet
+        state = carbon.reactor.control_volume.properties_out[0]
+        product = carbon.reactor.sol_outlet.flow_mol_comp[0, "C"]
+    else:
+        carbon.reactor = Precipitator(
+            property_package_aqueous=fs.liquor_properties,
+            property_package_precipitate=fs.product_properties,
+        )
+        inlet, liquid = carbon.reactor.aqueous_inlet, carbon.reactor.aqueous_outlet
+        carbon.equilibrium = params.build_state_block(
+            [0], has_phase_equilibrium=True, defined_state=False
+        )
+        state = carbon.equilibrium[0]
+        charge = carbon.reactor.cv_aqueous.properties_in[0].flow_mol_comp
+        mother = carbon.reactor.cv_aqueous.properties_out[0].flow_mol_comp
+        carbon.charge = Constraint(
+            LIQUOR, rule=lambda _, e: state.flow_mol_comp[e] == charge[e]
+        )
+        carbon.precipitation = Constraint(
+            ("Li", "C"),
+            rule=lambda _, e: mother[e] == state.flow_mol_phase_comp["Liq", e],
+        )
+        product = carbon.reactor.precipitate_state_block[0].flow_mol_comp["Li2CO3"]
     carbon.splitter = Separator(
         property_package=fs.liquor_properties,
         outlet_list=["purge", "recycle"],
@@ -59,12 +101,8 @@ def connect(fs, assumptions, retained):
         energy_split_basis=EnergySplittingType.none,
         momentum_balance_type=MomentumBalanceType.none,
     )
-    carbon.feed = Arc(
-        source=carbon.mixer.outlet, destination=carbon.reactor.aqueous_inlet
-    )
-    carbon.mother_liquor = Arc(
-        source=carbon.reactor.aqueous_outlet, destination=carbon.splitter.inlet
-    )
+    carbon.feed = Arc(source=carbon.mixer.outlet, destination=inlet)
+    carbon.mother_liquor = Arc(source=liquid, destination=carbon.splitter.inlet)
     carbon.recycle = Arc(
         source=carbon.splitter.recycle, destination=carbon.mixer.recycle
     )
@@ -78,37 +116,19 @@ def connect(fs, assumptions, retained):
     # Closed unless a finishing bleed is returned here (see ``return_bleed``).
     carbon.mixer.bleed_return_state[0].flow_mol_comp.fix(0.0)
     carbon.soda_ash = Constraint(expr=soda["Na"] == 2 * soda["C"])
-    inlet, mother = (
-        getattr(carbon.reactor.cv_aqueous, f"properties_{n}")[0].flow_mol_comp
-        for n in ("in", "out")
-    )
-    product = carbon.reactor.precipitate_state_block[0].flow_mol_comp["Li2CO3"]
-    product.setlb(0.0)
+    mother = carbon.splitter.mixed_state[0].flow_mol_comp
     carbon.water_kg = Expression(expr=mother["H2O"] * water)
-    carbon.nacl_mol_kg = Var(
-        bounds=(assumptions["concentrate_li_mol_kg"], carbonation.MAX_NACL_MOL_KG),
-        initialize=retained["mother_nacl_mol_kg"],
-    )
-    carbon.salt_balance = Constraint(
-        expr=carbon.nacl_mol_kg * carbon.water_kg == mother["Cl"]
-    )
-    carbon.equilibrium = carbonation.solid_amount_block(
-        carbon.nacl_mol_kg, assumptions["carbonation_temperature_k"], assumptions
-    )
-    carbon.equilibrium.initialize()
+    add_object_reference(carbon, "nacl_mol_kg", state.nacl_mol_kg)
+    carbon.nacl_mol_kg.setlb(assumptions["concentrate_li_mol_kg"])
     carbon.solubility_mol_kg = Expression(
-        expr=carbonation.FEED_LI2CO3_MOL_KG
-        - carbon.equilibrium.outputs["solid_amount", carbonation.sle.LI2CO3] / units.mol
+        expr=carbonation.FEED_LI2CO3_MOL_KG - state.solid_amount
     )
-    carbon.lithium_solubility = Constraint(
-        expr=mother["Li"] == 2 * carbon.solubility_mol_kg * carbon.water_kg
-    )
+    # Soda ash holds the reference excess carbonate in the mother liquor.
     carbon.excess_carbonate = Constraint(
         expr=mother["C"]
         == (carbonation.EXCESS_CARBONATE_MOL_KG + carbon.solubility_mol_kg)
         * carbon.water_kg
     )
-    carbon.carbonate_depletion = Constraint(expr=inlet["C"] - mother["C"] == product)
     carbon.product_mol = Expression(expr=product)
     carbon.carbonate_mol = Expression(expr=soda["C"])
     carbon.mother = Expression(("Li", "Na", "C"), rule=lambda b, e: mother[e])
@@ -119,6 +139,18 @@ def connect(fs, assumptions, retained):
     TransformationFactory("network.expand_arcs").apply_to(fs)
 
 
+def seed_equilibrium(fs):
+    """Start the carbonation equilibrium at the Engine value for the current flows."""
+    carbon = fs.carbonation
+    if FLASH:
+        cv = carbon.reactor.control_volume
+        states = (cv.properties_in[0], cv.properties_out[0])
+    else:
+        states = (carbon.equilibrium[0],)
+    for state in states:
+        state.seed_equilibrium()
+
+
 def initialize(fs, retained, recycle):
     """Initialize the common recycle loop from its closed-form material balance."""
     carbon, water = fs.carbonation, brines.WATER_MOLAR_MASS_KG
@@ -127,8 +159,9 @@ def initialize(fs, retained, recycle):
         H2O=retained["reactor_water_kg"] / water,
         Cl=retained["mother_nacl_mol_kg"] * retained["reactor_water_kg"],
     )
+    product = retained["product_li2co3_mol"]
     carbonate = (
-        retained["product_li2co3_mol"]
+        product
         + retained["mother_purge_mol"]["C"]
         - value(carbon.mixer.concentrate_state[0].flow_mol_comp["C"])
     )
@@ -139,11 +172,24 @@ def initialize(fs, retained, recycle):
         + recycle * mother[e]
         for e in LIQUOR
     }
+    if FLASH:
+        cv = carbon.reactor.control_volume
+        reactor = [(cv.properties_in, feed), (cv.properties_out, feed)]
+    else:
+        reactor = [
+            (carbon.reactor.cv_aqueous.properties_in, feed),
+            (carbon.reactor.cv_aqueous.properties_out, mother),
+            (carbon.equilibrium, feed),
+        ]
+        carbon.reactor.precipitate_state_block[0].flow_mol_comp["Li2CO3"].set_value(
+            product
+        )
+        for e in ("Li", "C"):
+            fs.liquor_properties.split[e].set_value(100 * (1 - mother[e] / feed[e]))
     for state, amounts in (
         (carbon.mixer.soda_ash_state, soda),
         (carbon.mixer.mixed_state, feed),
-        (carbon.reactor.cv_aqueous.properties_in, feed),
-        (carbon.reactor.cv_aqueous.properties_out, mother),
+        *reactor,
         (carbon.splitter.mixed_state, mother),
         (carbon.mixer.recycle_state, {e: recycle * n for e, n in mother.items()}),
         (carbon.splitter.recycle_state, {e: recycle * n for e, n in mother.items()}),
@@ -154,12 +200,8 @@ def initialize(fs, retained, recycle):
     ):
         for e, n in amounts.items():
             state[0].flow_mol_comp[e].set_value(n)
-    carbon.reactor.precipitate_state_block[0].flow_mol_comp["Li2CO3"].set_value(
-        retained["product_li2co3_mol"]
-    )
     carbon.splitter.split_fraction[0, "purge"].set_value(1 - recycle)
-    for e in ("Li", "C"):
-        fs.liquor_properties.split[e].set_value(100 * (1 - mother[e] / feed[e]))
+    seed_equilibrium(fs)
 
 
 def fixed_fraction_strip(
