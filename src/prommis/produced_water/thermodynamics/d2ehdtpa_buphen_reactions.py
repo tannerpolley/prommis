@@ -7,7 +7,7 @@
 """Raiguel equations 5–6 on Held 2008; configured LLE and certificate follow.
 
 Amounts use one litre aqueous and O/A litres organic; D uses that declared volume basis.
-Organic parameters are the owner-approved ligand prior, not measured properties.
+Organic parameters are the adopted ligand prior, not measured properties.
 """
 
 import json
@@ -162,14 +162,14 @@ def payload():
     basis = json.loads((INPUTS / "reaction_basis.json").read_text())
     scale = basis["organic_segment_scale_mol_kg"]
     provenance = {
-        "source_id": "lithium-188",
+        "source_id": "raiguel-ligand-prior",
         "domain_id": "hbta-topo-independent-network",
-        "locator": "Owner-approved organic prior scale and Raiguel molecular masses, Lithium #188",
+        "locator": "Adopted organic prior scale and Raiguel molecular masses",
     }
     document["sources"].append(
         {
-            "source_id": "lithium-188",
-            "citation": "Raiguel et al., doi:10.1039/d4gc04760e; Lithium #188 owner-approved priors",
+            "source_id": "raiguel-ligand-prior",
+            "citation": "Raiguel et al., doi:10.1039/d4gc04760e; adopted ligand priors",
         }
     )
     masses = MASSES
@@ -220,7 +220,7 @@ def payload():
                         right,
                         0,
                         source_id="hbta-topo-independent-network",
-                        locator="Lithium #188 zero cross-interaction prior",
+                        locator="Zero cross-interaction prior",
                     )
                 )
     return document

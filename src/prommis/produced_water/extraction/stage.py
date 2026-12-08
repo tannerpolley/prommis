@@ -4,9 +4,9 @@
 # University of California, through Lawrence Berkeley National Laboratory, et al. All rights reserved.
 # Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
 #####################################################################################################
-"""Countercurrent PrOMMiS SolventExtraction stages on a chemistry owner's declared species and balances.
+"""Countercurrent PrOMMiS SolventExtraction stages on the chemistry's declared species and balances.
 
-Flows are mol/h at 1 L/h of the owner's nominal aqueous feed: raw brine in extraction-only scope and
+Flows are mol/h at 1 L/h of the chemistry's nominal aqueous feed: raw brine in extraction-only scope and
 washed feed in full-process scope, so each flow equals today's mol per nominal litre. The Engine record
 is affine in those amounts, so the basis is never rescaled inside the stages.
 """
@@ -260,9 +260,9 @@ def build_stages(
         if np.linalg.matrix_rank(basis[:, [*pivots, j]]) > len(pivots):
             pivots.append(j)
     if len(pivots) != len(basis):
-        raise ValueError("owner conservation rows must be independent")
+        raise ValueError("chemistry conservation rows must be independent")
     independent = [j for j in range(len(species)) if j not in pivots]
-    # One extent per independent species, N = [-B_p^-1 B_i; I], so outlets conserve every owner row.
+    # One extent per independent species, N = [-B_p^-1 B_i; I], so outlets conserve every chemistry row.
     extents = np.zeros((len(species), len(independent)))
     extents[pivots] = -np.linalg.solve(basis[:, pivots], basis[:, independent])
     extents[independent, range(len(independent))] = 1.0
@@ -270,18 +270,20 @@ def build_stages(
         species
     ) - len(basis):
         raise ValueError(
-            "extent stoichiometry must span the null space of the owner conservation rows"
+            "extent stoichiometry must span the null space of the chemistry conservation rows"
         )
     phases = {
         name: p for p, support in enumerate(chemistry.supports) for name in support
     }
     if set(phases) != set(species) or sum(map(len, chemistry.supports)) != len(species):
-        raise ValueError("this stage requires disjoint, complete owner phase supports")
+        raise ValueError(
+            "this stage requires disjoint, complete chemistry phase supports"
+        )
     inlet = {
         s: float(aqueous_feed.get(s, 0.0) + organic_feed.get(s, 0.0)) for s in species
     }
     if any(not np.isfinite(n) or n < 0 for n in inlet.values()):
-        raise ValueError("owner feed must be finite and nonnegative")
+        raise ValueError("chemistry feed must be finite and nonnegative")
     model = ConcreteModel() if model is None else model
     model.case = records.Case()
     if model.component("fs") is None:
@@ -414,7 +416,7 @@ def build_stages(
 
 
 def initialize(model, profiles):
-    """Set owner-retained stage amounts and their extents; no surrogate, cascade sweep or equilibrium solve."""
+    """Set retained stage amounts and their extents; no surrogate, cascade sweep or equilibrium solve."""
     if len(profiles) != len(model.fs.stages):
         raise ValueError("one retained profile is required per stage")
     for k, amounts in zip(model.fs.stages, profiles, strict=True):

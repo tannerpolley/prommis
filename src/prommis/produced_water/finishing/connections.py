@@ -28,46 +28,48 @@ def finishing_flowsheet(model=None):
     return model
 
 
-def _time(owner):
+def _time(parent):
     return (
-        owner.time if isinstance(owner, FlowsheetBlockData) else owner.flowsheet().time
+        parent.time
+        if isinstance(parent, FlowsheetBlockData)
+        else parent.flowsheet().time
     )
 
 
-def outlet(owner, name, **members):
+def outlet(parent, name, **members):
     """Add an outlet Port of time-indexed Expressions of the given rates."""
     port = Port()
-    owner.add_component(name, port)
-    time = _time(owner)
+    parent.add_component(name, port)
+    time = _time(parent)
     for member, x in members.items():
         if isinstance(x, dict):
             expr = pe.Expression(time, list(x), rule=lambda b, t, k, x=x: x[k])
         else:
             expr = pe.Expression(time, rule=lambda b, t, x=x: x)
-        owner.add_component(f"{name}_{member}", expr)
+        parent.add_component(f"{name}_{member}", expr)
         port.add(expr, member)
     return port
 
 
-def port(owner, name, **members):
+def port(parent, name, **members):
     """Add a Port over existing components, each indexed by flowsheet time."""
     p = Port()
-    owner.add_component(name, p)
+    parent.add_component(name, p)
     for member, values in members.items():
-        time = _time(owner)
+        time = _time(parent)
         if isinstance(values, dict):
             ref = pe.Reference({(t, k): v for t in time for k, v in values.items()})
         else:
             ref = pe.Reference({t: values for t in time})
-        owner.add_component(f"{name}_{member}", ref)
+        parent.add_component(f"{name}_{member}", ref)
         p.add(ref, member)
     return p
 
 
-def connect(fs, name, source, owner, inlet):
-    """Add an inlet Port of Vars matching ``source`` on ``owner`` and an Arc to it."""
+def connect(fs, name, source, parent, inlet):
+    """Add an inlet Port of Vars matching ``source`` on ``parent`` and an Arc to it."""
     receiving = Port()
-    owner.add_component(inlet, receiving)
+    parent.add_component(inlet, receiving)
     for member, sent in source.vars.items():
         var = pe.Var(
             sent.index_set(),
@@ -75,18 +77,18 @@ def connect(fs, name, source, owner, inlet):
             domain=pe.NonNegativeReals,
             units=pe.units.get_units(sent[next(iter(sent))]),
         )
-        owner.add_component(f"{inlet}_{member}", var)
+        parent.add_component(f"{inlet}_{member}", var)
         receiving.add(var, member)
     fs.add_component(name, Arc(source=source, destination=receiving))
     return receiving
 
 
-def view(owner, name, **members):
+def view(parent, name, **members):
     """Add a Port of scalar Expressions named ``{name}_{member}``."""
     p = Port()
-    owner.add_component(name, p)
+    parent.add_component(name, p)
     for member, value in members.items():
         expr = pe.Expression(expr=value)
-        owner.add_component(f"{name}_{member}", expr)
+        parent.add_component(f"{name}_{member}", expr)
         p.add(expr, member)
     return p

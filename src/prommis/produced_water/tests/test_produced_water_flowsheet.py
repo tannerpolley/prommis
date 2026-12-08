@@ -129,6 +129,7 @@ def test_custom_brine_and_solvent_live_solve(monkeypatch):
 @pytest.mark.component
 def test_build_and_solve_extraction_cascade(monkeypatch):
     pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     cascade = plant.build_extraction_cascade(stages=3, O_A=1.8153, B=1.0, S=1.5)
     assert isinstance(cascade.fs, FlowsheetBlock)
@@ -255,7 +256,7 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
     model = plant.build()
     registry = plotting.PFD_UNIT_REGISTRY
 
-    def owner(block):
+    def owning_unit(block):
         while block is not None and block.name not in registry:
             block = block.parent_block()
         return None if block is None else block.name
@@ -290,7 +291,7 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
             (arc.destination, streams[name].dst),
         ):
             # Flowsheet-level boundary ports (fs.crude_cake) have no owning unit.
-            assert owner(port.parent_block()) in (drawn, None), name
+            assert owning_unit(port.parent_block()) in (drawn, None), name
             assert drawn in registry, name
     # fs.crude_cake restates the Carbonator precipitate.
     assert streams["fs.crude_feed"].src == "fs.carbonation.reactor"
@@ -320,7 +321,7 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
         )
         assert name not in carried and with_bleed.get(name) == key, name
     for name, stream in carried.items():
-        assert owner(ports[name].parent_block()) in (stream.src, stream.dst), name
+        assert owning_unit(ports[name].parent_block()) in (stream.src, stream.dst), name
     assert {
         k: (s.src, s.dst)
         for k, s in plotting.PFD_STREAMS.items()

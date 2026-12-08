@@ -3,7 +3,7 @@
   "schema_version": 1,
   "document_id": "lithium-extraction-aqueous-chlorides-option-1-primary",
   "document_version": 2,
-  "purpose": "Lithium Extraction #475 option 1. Fixed packet D with four HCl coefficients fitted in results/hcl_primary.json.",
+  "purpose": "Aqueous chloride option 1. Fixed packet D with four HCl coefficients fitted in results/hcl_primary.json.",
   "sources": [
     {
       "source_id": "figiel-yu-held-2025",
@@ -28,8 +28,8 @@
     },
     {
       "source_id": "issue-209-stage1-exact-refit",
-      "citation": "ePC-SAFT issue #209, native exact-derivative stage-1 refit, 2026-10-01",
-      "use_basis": "Aqueous LiCl/NaCl/KCl activity and osmotic fitting with D6/D9 guards; analyses/2026-figiel-divalent-chlorides/"
+      "citation": "ePC-SAFT native exact-derivative stage-1 refit, 2026-10-01",
+      "use_basis": "Aqueous LiCl/NaCl/KCl activity and osmotic fitting with hydration and preservation guards"
     },
     {
       "source_id": "held-2014",
@@ -41,12 +41,12 @@
       "source_id": "marcus-1991",
       "citation": "Marcus, Y. Thermodynamics of solvation of ions. Part 5. Gibbs free energy of hydration at 298.15 K. J. Chem. Soc., Faraday Trans. 1991, 87, 2995-2999.",
       "doi": "10.1039/FT9918702995",
-      "use_basis": "Table 1 p. 2996; G* plus the owner-verified Figiel Eq. 18 shift 17.908 kJ/mol."
+      "use_basis": "Table 1 p. 2996; G* plus the verified Figiel Eq. 18 shift 17.908 kJ/mol."
     },
     {
       "source_id": "issue-209-stage2-native-fit",
-      "citation": "ePC-SAFT issue 209 native stage-2 fit, 2026-10-06",
-      "use_basis": "provisional: relaxed target. MgCl2: gamma max/mean 0.06407599491/0.02947203674, Phi max/mean 0.03957717574/0.01578270588 decade; CaCl2: gamma max/mean 0.04834780429/0.02311442551, Phi max/mean 0.0334417264/0.01328778411 decade. Binary aqueous MgCl2/CaCl2 at 298.15 K, 1 bar, 0.001-4.5 mol/kg on unchanged /1 aqueous LiCl/NaCl/KCl basis. Original 0.02-decade target not met; relaxed by owner 2026-10-06. Boundary optimum, k_ij not identified. No mixed-salt, ternary, temperature, density, caloric or alcohol qualification. No global-optimum, covariance or physical-validation claim. Inherits /1 Na/K feasible-point and identification limits. Delivered review and owner acceptance pending."
+      "citation": "ePC-SAFT native stage-2 fit, 2026-10-06",
+      "use_basis": "provisional: relaxed target. MgCl2: gamma max/mean 0.06407599491/0.02947203674, Phi max/mean 0.03957717574/0.01578270588 decade; CaCl2: gamma max/mean 0.04834780429/0.02311442551, Phi max/mean 0.0334417264/0.01328778411 decade. Binary aqueous MgCl2/CaCl2 at 298.15 K, 1 bar, 0.001-4.5 mol/kg on unchanged /1 aqueous LiCl/NaCl/KCl basis. Original 0.02-decade target not met; relaxed 2026-10-06. Boundary optimum, k_ij not identified. No mixed-salt, ternary, temperature, density, caloric or alcohol qualification. No global-optimum, covariance or physical-validation claim. Inherits /1 Na/K feasible-point and identification limits. Independent review pending."
     },
     {
       "source_id": "goldberg-nuttall-1978",
@@ -56,13 +56,13 @@
     },
     {
       "source_id": "issue-575-stage-a-joint-fit",
-      "citation": "ePC-SAFT issue 575 stage-A native joint fit, 2026-10-16",
-      "use_basis": "Qualified by owner decision 2026-10-16 for aqueous NaCl-MgCl2-CaCl2 chloride brines at 298.15 K and 1 bar over the ionic-strength range of its training and held-out data (domain issue-575-chloride-brine-298-15-k). Qualification limit: passes every held-out bucket in 1,466 of 1,467 printed-rounding realizations under the source-agreement criterion; fails only r1408 (every Dinane-Mounir value lowered by half a printed unit), where dinane-mounir-2003 I<=3 RMS 0.001376 exceeds its limit 0.001352 by 1.7 % and the maximum 0.0026 is within 0.0040. Held-out evidence covers only the two-salt NaCl-CaCl2 (Robinson-Bower) and NaCl-MgCl2 (Dinane-Mounir) mixtures at I = 0.45-8.03 mol/kg, against training at I = 0.001-9.87 mol/kg, so ternary Na-Mg-Ca brines are a composition extrapolation; above 8.03 mol/kg only training residuals and the Rard-Miller Table III MgCl2 reference check exist, and for MgCl2-rich brines they exceed the frozen Phi limits (Rard-Miller |dPhi| up to 0.039 against the 0.03 maximum; pure-MgCl2 Phi RMS 0.029 against the 0.01 RMS limit). Refit: Na+, Mg2+ and Ca2+ refit jointly on Hamer-Wu NaCl, Goldberg-Nuttall MgCl2/CaCl2 (<= 3.3 mol/kg), Rard-Miller 1987 NaCl-MgCl2 and Saad-Padova-Marcus 1980 NaCl-KCl-CaCl2 mixture osmotic coefficients at 298.15 K on figiel-2025-chloride-activity-refit/2; water, Cl-, K+, Li+ and every u_i unchanged. Held-out water properties under the frozen #556 limits, Dinane-Mounir judged by source agreement (owner amendment 2026-10-16: per realization, the larger of the frozen limit and the Rard-Miller/Dinane-Mounir disagreement) (RMS/max, robust over 1,467 realizations): robinson-bower-1966 I<=3 0.0072/0.0146 pass; robinson-bower-1966 I>3 0.0094/0.0157 pass; dinane-mounir-2003 I<=3 0.0007/0.0015 fail (1,466/1,467 realizations pass; failing: r1408); dinane-mounir-2003 I>3 0.0016/0.0028 pass. 298.15 K only; no K+/Li+ mixture, temperature or physical-validation claim."
+      "citation": "ePC-SAFT stage-A native joint chloride-brine fit, 2026-10-16",
+      "use_basis": "Qualified 2026-10-16 for aqueous NaCl-MgCl2-CaCl2 chloride brines at 298.15 K and 1 bar over the ionic-strength range of its training and held-out data (domain issue-575-chloride-brine-298-15-k). Qualification limit: passes every held-out bucket in 1,466 of 1,467 printed-rounding realizations under the source-agreement criterion; fails only r1408 (every Dinane-Mounir value lowered by half a printed unit), where dinane-mounir-2003 I<=3 RMS 0.001376 exceeds its limit 0.001352 by 1.7 % and the maximum 0.0026 is within 0.0040. Held-out evidence covers only the two-salt NaCl-CaCl2 (Robinson-Bower) and NaCl-MgCl2 (Dinane-Mounir) mixtures at I = 0.45-8.03 mol/kg, against training at I = 0.001-9.87 mol/kg, so ternary Na-Mg-Ca brines are a composition extrapolation; above 8.03 mol/kg only training residuals and the Rard-Miller Table III MgCl2 reference check exist, and for MgCl2-rich brines they exceed the frozen Phi limits (Rard-Miller |dPhi| up to 0.039 against the 0.03 maximum; pure-MgCl2 Phi RMS 0.029 against the 0.01 RMS limit). Refit: Na+, Mg2+ and Ca2+ refit jointly on Hamer-Wu NaCl, Goldberg-Nuttall MgCl2/CaCl2 (<= 3.3 mol/kg), Rard-Miller 1987 NaCl-MgCl2 and Saad-Padova-Marcus 1980 NaCl-KCl-CaCl2 mixture osmotic coefficients at 298.15 K on figiel-2025-chloride-activity-refit/2; water, Cl-, K+, Li+ and every u_i unchanged. Held-out water properties under the frozen water-property limits, Dinane-Mounir judged by source agreement (amendment 2026-10-16: per realization, the larger of the frozen limit and the Rard-Miller/Dinane-Mounir disagreement) (RMS/max, robust over 1,467 realizations): robinson-bower-1966 I<=3 0.0072/0.0146 pass; robinson-bower-1966 I>3 0.0094/0.0157 pass; dinane-mounir-2003 I<=3 0.0007/0.0015 fail (1,466/1,467 realizations pass; failing: r1408); dinane-mounir-2003 I>3 0.0016/0.0028 pass. 298.15 K only; no K+/Li+ mixture, temperature or physical-validation claim."
     },
     {
       "source_id": "issue-658-native-li-calibration",
-      "citation": "ePC-SAFT issue 658 native Li calibration, owner-amended design section 10, 2026-10-19",
-      "use_basis": "Aqueous liquid at 298.15 K and 100000 Pa. Yao is calibration, scored I <= 8.3 mol/kg; 455 printed-rounding realizations are sensitivity checks. Owner-amended Yao Phi RMS 0.0105 and upper-I El Guendouzi water-activity RMS 0.0032; the sampled 289-point tradeoff justified these amendments, with all other limits unchanged. Five Li coordinates refitted natively, theta=-0.2205 kg/mol and psi=0.024 kg^2/mol^2 fixed by discrete grid selection. Born diameter is at its 1.38 angstrom lower bound, so covariance is withheld. Song theta=0.010196 kg/mol and psi=-0.0005947 kg^2/mol^2 are report-only Pitzer comparators, not fitted EOS inputs or independent validation. Frozen /1 non-Li basis and its r1408 exception are retained. No independent Li-Mg validation, Li-Ca, K-Ca, ternary, vapor, mixed-solvent, nonaqueous, temperature, caloric or stability qualification. Lead delivered review and application adoption remain separate."
+      "citation": "ePC-SAFT native Li calibration, 2026-10-19",
+      "use_basis": "Aqueous liquid at 298.15 K and 100000 Pa. Yao is calibration, scored I <= 8.3 mol/kg; 455 printed-rounding realizations are sensitivity checks. Amended Yao Phi RMS 0.0105 and upper-I El Guendouzi water-activity RMS 0.0032; the sampled 289-point tradeoff justified these amendments, with all other limits unchanged. Five Li coordinates refitted natively, theta=-0.2205 kg/mol and psi=0.024 kg^2/mol^2 fixed by discrete grid selection. Born diameter is at its 1.38 angstrom lower bound, so covariance is withheld. Song theta=0.010196 kg/mol and psi=-0.0005947 kg^2/mol^2 are report-only Pitzer comparators, not fitted EOS inputs or independent validation. Frozen /1 non-Li basis and its r1408 exception are retained. No independent Li-Mg validation, Li-Ca, K-Ca, ternary, vapor, mixed-solvent, nonaqueous, temperature, caloric or stability qualification. Lead delivered review and application adoption remain separate."
     },
     {
       "source_id": "yao-1992",
@@ -116,7 +116,7 @@
     },
     {
       "source_id": "lithium-extraction-475-option-1",
-      "citation": "Lithium Extraction #475 option 1, Jiang 1996 HCl\u2013NaCl and Roy 1980 HCl\u2013MgCl\u2082",
+      "citation": "Aqueous chloride option 1, Jiang 1996 HCl\u2013NaCl and Roy 1980 HCl\u2013MgCl\u2082",
       "use_basis": "Bounded fit of HCl mean ionic activity coefficients at 298.15 K and 100000 Pa on packet D."
     }
   ],
@@ -189,7 +189,7 @@
       "molality_min": 0.001,
       "molality_max": 4.5,
       "molality_unit": "mol/kg water",
-      "description": "provisional: relaxed target. MgCl2: gamma max/mean 0.06407599491/0.02947203674, Phi max/mean 0.03957717574/0.01578270588 decade; CaCl2: gamma max/mean 0.04834780429/0.02311442551, Phi max/mean 0.0334417264/0.01328778411 decade. Binary aqueous MgCl2/CaCl2 at 298.15 K, 1 bar, 0.001-4.5 mol/kg on unchanged /1 aqueous LiCl/NaCl/KCl basis. Original 0.02-decade target not met; relaxed by owner 2026-10-06. Boundary optimum, k_ij not identified. No mixed-salt, ternary, temperature, density, caloric or alcohol qualification. No global-optimum, covariance or physical-validation claim. Inherits /1 Na/K feasible-point and identification limits. Delivered review and owner acceptance pending."
+      "description": "provisional: relaxed target. MgCl2: gamma max/mean 0.06407599491/0.02947203674, Phi max/mean 0.03957717574/0.01578270588 decade; CaCl2: gamma max/mean 0.04834780429/0.02311442551, Phi max/mean 0.0334417264/0.01328778411 decade. Binary aqueous MgCl2/CaCl2 at 298.15 K, 1 bar, 0.001-4.5 mol/kg on unchanged /1 aqueous LiCl/NaCl/KCl basis. Original 0.02-decade target not met; relaxed 2026-10-06. Boundary optimum, k_ij not identified. No mixed-salt, ternary, temperature, density, caloric or alcohol qualification. No global-optimum, covariance or physical-validation claim. Inherits /1 Na/K feasible-point and identification limits. Independent review pending."
     },
     {
       "domain_id": "issue-575-chloride-brine-298-15-k",
@@ -556,7 +556,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         },
@@ -740,7 +740,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         },
@@ -852,7 +852,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         },
@@ -1493,7 +1493,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         }
@@ -1531,7 +1531,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         }
@@ -1550,7 +1550,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         }
@@ -1683,7 +1683,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         }
@@ -1759,7 +1759,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         }
@@ -1778,7 +1778,7 @@
           },
           "provenance": {
             "source_id": "issue-209-stage1-exact-refit",
-            "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+            "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
             "domain_id": "figiel-298-k-1-bar"
           }
         }
@@ -1952,7 +1952,7 @@
       },
       "provenance": {
         "source_id": "issue-209-stage1-exact-refit",
-        "locator": "#209 D8/D9; analyses/2026-figiel-divalent-chlorides/results/stage1-minimax-fit.json",
+        "locator": "Figiel 2025 divalent-chloride stage-1 minimax fit",
         "domain_id": "figiel-298-k-1-bar"
       }
     },

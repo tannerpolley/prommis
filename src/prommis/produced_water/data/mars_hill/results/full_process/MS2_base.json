@@ -185,35 +185,35 @@
   "brine": "MS2",
   "calibration_coverage": [
     {
-      "basis": "softened, washed aqueous inlet; owner model projection divided by retained washed volume",
-      "chemistry_owner": "analyses.shared.hbta_topo_configured_reactive_lle.scripts.mechanism_candidates:network/solve",
+      "basis": "softened, washed aqueous inlet; model projection divided by retained washed volume",
+      "chemistry_model": "HBTA/TOPO reactive LLE mechanism network",
       "comparison": "physical calibration coverage unverified",
-      "comparison_basis": "existing owner establishes no quantitative physical-calibration bounds for arbitrary brine; source-data extrema and numerical interpolation are separate",
-      "coverage_owner": "analyses/prototypes/hbta_topo_ms2_prototype/README.md",
+      "comparison_basis": "the existing model establishes no quantitative physical-calibration bounds for arbitrary brine; source-data extrema and numerical interpolation are separate",
+      "coverage_basis": "HBTA/TOPO MS-2 extraction study",
       "quantity": "projected Li",
-      "source_owner": "analyses.shared.hbta_topo_configured_reactive_lle.scripts.mechanism_candidates:inventory",
+      "source_model": "HBTA/TOPO reactive LLE species inventory",
       "unit": "mol/L washed aqueous",
       "value": 0.022134654665288942
     },
     {
-      "basis": "softened, washed aqueous inlet; owner model projection divided by retained washed volume",
-      "chemistry_owner": "analyses.shared.hbta_topo_configured_reactive_lle.scripts.mechanism_candidates:network/solve",
+      "basis": "softened, washed aqueous inlet; model projection divided by retained washed volume",
+      "chemistry_model": "HBTA/TOPO reactive LLE mechanism network",
       "comparison": "physical calibration coverage unverified",
-      "comparison_basis": "existing owner establishes no quantitative physical-calibration bounds for arbitrary brine; source-data extrema and numerical interpolation are separate",
-      "coverage_owner": "analyses/prototypes/hbta_topo_ms2_prototype/README.md",
+      "comparison_basis": "the existing model establishes no quantitative physical-calibration bounds for arbitrary brine; source-data extrema and numerical interpolation are separate",
+      "coverage_basis": "HBTA/TOPO MS-2 extraction study",
       "quantity": "projected Na",
-      "source_owner": "analyses.shared.hbta_topo_configured_reactive_lle.scripts.mechanism_candidates:inventory",
+      "source_model": "HBTA/TOPO reactive LLE species inventory",
       "unit": "mol/L washed aqueous",
       "value": 4.931465161563796
     },
     {
       "basis": "softened, washed aqueous inlet; retained softening pH conditioning; separate from raw measured pH",
-      "chemistry_owner": "analyses.shared.hbta_topo_configured_reactive_lle.scripts.mechanism_candidates:network/solve",
+      "chemistry_model": "HBTA/TOPO reactive LLE mechanism network",
       "comparison": "physical calibration coverage unverified",
-      "comparison_basis": "existing owner establishes no quantitative physical-calibration bounds for arbitrary brine; source-data extrema and numerical interpolation are separate",
-      "coverage_owner": "analyses/prototypes/hbta_topo_ms2_prototype/README.md",
+      "comparison_basis": "the existing model establishes no quantitative physical-calibration bounds for arbitrary brine; source-data extrema and numerical interpolation are separate",
+      "coverage_basis": "HBTA/TOPO MS-2 extraction study",
       "quantity": "process pH",
-      "source_owner": "analyses.prototypes.hbta_topo_ms2_prototype.scripts.countercurrent:acidity_at_ph",
+      "source_model": "HBTA/TOPO MS-2 countercurrent acidity at pH",
       "unit": "dimensionless",
       "value": 5.770000000000021
     }
@@ -288,7 +288,7 @@
     "aqueous_charge_tolerance_eq_per_raw_l": 1e-09,
     "basis": "mol per raw litre; analytical ionic components, not free species concentrations",
     "labels": [
-      "#158 set C extraction requires unsupported aqueous HBTA dissolution",
+      "HBTA/TOPO set C extraction requires unsupported aqueous HBTA dissolution",
       "softening physical-comparison failures remain: F1 6/8, F2 0/3",
       "washed H component includes bound acid protons; no nominal acidity input added",
       "fixed-design numerical verification, not physical validation; no full-process solve"
@@ -566,7 +566,7 @@
       "fs.costing.aggregate_flow_strip_HCl31_constraint": 0.0,
       "fs.costing.aggregate_variable_operating_cost_constraint": 0.0
     },
-    "arithmetic_minus_owner": {
+    "arithmetic_minus_reference": {
       "kg_l/HBTA": 0.0,
       "kg_l/TOPO": 5.421010862427522e-20,
       "kg_l/carbonation_Na2CO3": -4.336808689942018e-19,
@@ -601,7 +601,7 @@
       "carbonation_Na2CO3": -4.091792174531096e-18,
       "neutralization_NaOH": 2.439637860931955e-17
     },
-    "solved_minus_owner": {
+    "solved_minus_reference": {
       "kg_l/HBTA": -2.168404344971009e-19,
       "kg_l/TOPO": 5.421010862427522e-20,
       "kg_l/carbonation_Na2CO3": -2.168404344971009e-19,
@@ -825,13 +825,13 @@
     "sweeps": 1
   },
   "labels": [
-    "#158 set C extraction requires unsupported aqueous HBTA dissolution",
+    "HBTA/TOPO set C extraction requires unsupported aqueous HBTA dissolution",
     "softening physical-comparison failures remain: F1 6/8, F2 0/3",
     "washed H component includes bound acid protons; no nominal acidity input added",
     "fixed-design model prediction and numerical replay; no physical validation",
-    "#176 accounts per kg Li in Li2CO3; capital, labour and energy excluded",
+    "Carbonation accounts per kg Li in Li2CO3; capital, labour and energy excluded",
     "scrub/strip laboratory fractions transferred to produced water; no finished-product assay",
-    "downstream H/O and regeneration counterions unquantified in the #176 accounting",
+    "downstream H/O and regeneration counterions unquantified in the carbonation accounting",
     "Unsourced mechanical-loss screening assumption: register 0.005 entrainment + 0.005 purge per circuit pass; not Cha 2025"
   ],
   "li_extraction_fraction": 0.9576100295529671,
@@ -849,7 +849,7 @@
     "topo": 0.033850647214252745,
     "water": 55.50791167124978
   },
-  "owner_differences": {
+  "reference_differences": {
     "carbonation_na2co3_mol": -3.469446951953614e-18,
     "fresh_strip_acid_mol": 6.938893903907228e-18,
     "fresh_water_kg": 0.0,
@@ -992,7 +992,7 @@
   },
   "prepared_organic_max_difference_mol_per_raw_l": 1.7763568394002505e-15,
   "reference": "R4",
-  "reference_source": "analyses/prototypes/hbta_topo_ms2_prototype/results/full_chain_results.json#base",
+  "reference_source": "full_chain_results.json#base",
   "softening": {
     "base": {
       "aqueous_charge_eq_per_raw_l": -4.974110234938879e-11,
@@ -1359,7 +1359,7 @@
       },
       "water_kg": 0.905
     },
-    "reference": "analyses/prototypes/hbta_topo_ms2_prototype/results/full_chain_softening.json",
+    "reference": "full_chain_softening.json",
     "reference_sha256": "136d1e42c65bafa86a36f1de95f106e199c89f0f8a09473c6d6632d4c4805fbf",
     "type": "prototype"
   },
@@ -1482,9 +1482,9 @@
   },
   "solved_unit_candidates": 1,
   "source_sha256": {
-    "analyses/prototypes/hbta_topo_ms2_prototype/results/full_chain_extraction.json": "fd21d7cc6e58e2eb589cec77ca350ffa3443d4149c5d75abcc0651ecbd7549b0",
-    "analyses/prototypes/hbta_topo_ms2_prototype/results/full_chain_results.json": "48cd65d87eb413f91a78b976e903af817e6e10ca1ce759d977ab85b0eb6a91f8",
-    "analyses/prototypes/hbta_topo_ms2_prototype/results/set_c_summary.json": "df3203fbb0738bc6464fd723f07c3a32d06356fc992cf86ae7318363cd81a660"
+    "full_chain_extraction.json": "fd21d7cc6e58e2eb589cec77ca350ffa3443d4149c5d75abcc0651ecbd7549b0",
+    "full_chain_results.json": "48cd65d87eb413f91a78b976e903af817e6e10ca1ce759d977ab85b0eb6a91f8",
+    "set_c_summary.json": "df3203fbb0738bc6464fd723f07c3a32d06356fc992cf86ae7318363cd81a660"
   },
   "stages": [
     {
@@ -2258,35 +2258,35 @@
   },
   "water_streams": {
     "Li2CO3 product moisture": {
-      "basis": "not quantified by #176",
+      "basis": "not quantified by the carbonation accounts",
       "kg_per_raw_l": null
     },
     "cake liquid H2O species": {
-      "basis": "not quantified by #176",
+      "basis": "not quantified by the carbonation accounts",
       "kg_per_raw_l": null
     },
     "gross strip liquor": {
-      "basis": "#176 nominal strip-water accounting, 1 kg/L at organic/aqueous 10",
+      "basis": "Carbonation accounts: nominal strip-water accounting, 1 kg/L at organic/aqueous 10",
       "kg_per_raw_l": 0.10152302490599405
     },
     "mother liquor": {
-      "basis": "#176 reactor water at fixed mother recycle",
+      "basis": "Carbonation accounts: reactor water at fixed mother recycle",
       "kg_per_raw_l": 0.1839891023853249
     },
     "mother liquor purge": {
-      "basis": "#176 net water leaves in the mother purge",
+      "basis": "Carbonation accounts: net water leaves in the mother purge",
       "kg_per_raw_l": 0.018398910238532486
     },
     "mother liquor recycle": {
-      "basis": "#176 circulating water minus purge water",
+      "basis": "Carbonation accounts: circulating water minus purge water",
       "kg_per_raw_l": 0.1655901921467924
     },
     "net water to carbonation": {
-      "basis": "#176 fresh stripped Li / concentrate_li_mol_kg; not external fresh water",
+      "basis": "Carbonation accounts: fresh stripped Li / concentrate_li_mol_kg; not external fresh water",
       "kg_per_raw_l": 0.018398910238532486
     },
     "organic water": {
-      "basis": "not quantified by #176",
+      "basis": "not quantified by the carbonation accounts",
       "kg_per_raw_l": null
     },
     "raw feed": {
@@ -2294,11 +2294,11 @@
       "kg_per_raw_l": 0.905
     },
     "recovered acid water": {
-      "basis": "not quantified by #176",
+      "basis": "not quantified by the carbonation accounts",
       "kg_per_raw_l": null
     },
     "scrub water": {
-      "basis": "not quantified by #176",
+      "basis": "not quantified by the carbonation accounts",
       "kg_per_raw_l": null
     },
     "softening wash input": {
@@ -2306,11 +2306,11 @@
       "kg_per_raw_l": 0.19365317920963346
     },
     "solid H2O species": {
-      "basis": "not quantified by #176",
+      "basis": "not quantified by the carbonation accounts",
       "kg_per_raw_l": null
     },
     "strip water recycle": {
-      "basis": "#176 declared strip-water recycle; energy/equipment excluded",
+      "basis": "Carbonation accounts: declared strip-water recycle; energy/equipment excluded",
       "kg_per_raw_l": 0.08312411466746157
     },
     "washed aqueous H2O species": {

@@ -21,7 +21,7 @@ except ModuleNotFoundError as exc:
         "Install the lithium tutorial environment (lithium_setup.md)."
     ) from exc
 
-from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as owner
+from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_accounts
 from prommis.produced_water.extraction import stage
 from prommis.produced_water.process import feeds as records
 from prommis.produced_water.thermodynamics import (
@@ -64,7 +64,7 @@ def build_flowsheet(
     b, supply, ratio, site_basis = (
         scenario[k] for k in ("B", "S", "O_A", "site_basis_li_mol_l")
     )
-    sites = owner.site_supply(
+    sites = d2_accounts.site_supply(
         b,
         supply,
         ratio,

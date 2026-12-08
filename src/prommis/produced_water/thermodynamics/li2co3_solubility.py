@@ -125,11 +125,11 @@ def parameters(*, lithium_carbonate_pair=0.0, sodium_carbonate_pair=-1.0):
     )
     for partner, interaction, locator in (
         (WATER, -0.25, "Table 2"),
-        (NA, sodium_carbonate_pair, "Table 8 and #517 fit"),
+        (NA, sodium_carbonate_pair, "Table 8 and native refit"),
         (
             LI,
             lithium_carbonate_pair,
-            "#517 fit, initialized at geometric-mean dispersion",
+            "Native refit, initialized at geometric-mean dispersion",
         ),
     ):
         a, b = sorted((CARBONATE, partner))

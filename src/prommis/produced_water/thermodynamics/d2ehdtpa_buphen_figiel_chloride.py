@@ -21,10 +21,10 @@ from prommis.produced_water.thermodynamics.aqueous_chloride_packet import (
 PACKETS = {
     "figiel-2025-chloride-activity-refit/2": (
         "9c70c7ae16775c6ebcba69f740a31ee4008ce1e9",
-        "d79865152abaf527b4602c13b20e3e2c46db8eb0b3f2b294b138b8bdde65a865",
+        "f8a914fb66df0893041e8a3a57c8d5e998ae06492c7246ad91310d3660a97e69",
         "conditional_figiel_packet",
-        "lithium-188-conditional-figiel-chloride-refit-2",
-        "provisional packet (owner-relaxed target; delivered review and owner acceptance pending); binary MgCl2/CaCl2 "
+        "d2ehdtpa-buphen-conditional-figiel-chloride-refit-2",
+        "provisional packet (relaxed fit target; independent review pending); binary MgCl2/CaCl2 "
         "only, 298.15 K, 1 bar, 0.001-4.5 mol/kg; not qualified for mixed brines; 73/168 rows above 0.02 decade; "
         "Mg/Ca-water and Mg/Ca-chloride k_ij at bounds (not identified); no Sr2+ parameters (Sr lumped into Ca)",
     ),

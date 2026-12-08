@@ -75,7 +75,7 @@ def connect_strip(model, case, assumptions, ratio_bounds):
         }
         for e, s in complexes.items()
     }
-    fractions = d2_stage.owner.BASIS["strip_fractions"][case] | assumptions.get(
+    fractions = d2_stage.d2_accounts.BASIS["strip_fractions"][case] | assumptions.get(
         "strip_fractions", {}
     )
     if any(not 0 <= f <= 1 for f in fractions.values()):
@@ -318,7 +318,7 @@ def connect_cleanup(model, initial, assumptions):
     # D2EHDTPA and dodecane losses and the saponification NaOH follow the solved design and stage outlets.
     recycle = fs.organic_recycle
     free_b = fs.stage[len(fs.stages)].outlet["buphen"] / fs.design.organic_volume
-    lost = d2_stage.owner.separated_losses(
+    lost = d2_stage.d2_accounts.separated_losses(
         getattr(fs, "raffinate_entrained_organic", {}),
         recycle.strip_loss,
         free_b,
@@ -326,13 +326,14 @@ def connect_cleanup(model, initial, assumptions):
         + recycle.strip_entrained_volume_l,
         aqueous_volume=fs.aqueous_volume,
         buphen_partition=assumptions.get(
-            "buphen_partition", d2_stage.owner.BUPHEN_ORGANIC_AQUEOUS_PARTITION
+            "buphen_partition", d2_stage.d2_accounts.BUPHEN_ORGANIC_AQUEOUS_PARTITION
         ),
         octanol_dissolution_fraction=assumptions.get(
             "octanol_dissolution_fraction", 1.0
         ),
         modifier_fractions=assumptions.get(
-            "modifier_volume_fractions", d2_stage.owner.HISTORICAL_OCTANOL_FRACTIONS
+            "modifier_volume_fractions",
+            d2_stage.d2_accounts.HISTORICAL_OCTANOL_FRACTIONS,
         ),
     )
     fs.losses = Expression(tuple(lost), rule=lambda b, k: lost[k])

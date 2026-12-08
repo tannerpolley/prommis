@@ -12,8 +12,6 @@ from dataclasses import dataclass
 
 from prommis.produced_water.process import waters as brines
 
-SHARED = "analyses.shared.hbta_topo_configured_reactive_lle.scripts"
-D2 = "analyses.prototypes.d2ehdtpa_buphen_ms2_prototype.scripts"
 CASES = ("base", "optimistic")
 
 
@@ -48,7 +46,7 @@ D2_PROCESS = {
         "optimized": False,
         "stages": (5,),
         "scopes": {"extraction_only": ("base",), "full_process": CASES},
-        # /#214 retained design starts every solve; O/A 1.25 at Mars Hill.
+        # The retained design starts every solve; O/A 1.25 at Mars Hill.
         "fixed": {"B": 1.0, "S": 1.2, "O_A": 1.0, "Sr_decade": 0.0},
         "site_fixed": {"MarsHill": {"O_A": 1.25}},
         # design range, released by BuPhen M, site ratio per feed Li, O/A; organic sites M.
@@ -60,12 +58,6 @@ D2_PROCESS = {
 }
 SOLVENTS = {
     "D2EHDTPA-Held": {
-        "owner": "lithium_extraction.prototypes.produced_water_sx_prototype.d2ehdtpa_buphen",
-        "feed_owner": f"{D2}.reaction_coordinates:aqueous_feed",
-        "chemistry_owner": f"{D2}.reaction_coordinates",
-        "conservation_owner": f"{D2}.reaction_coordinates:MOIETIES",
-        "certificate_owner": f"{SHARED}.mechanism_candidates:is_strict",
-        "domain_owner": f"{D2}.reaction_coordinates:payload",
         "labels": [
             "Held mixed-Mg discrepancy remains unresolved",
             "Na and formulation transfer not supported (F2)",
@@ -80,14 +72,8 @@ SOLVENTS = {
         **D2_PROCESS,  # under d2ehdtpa_buphen.ANALYSIS
     },
     "D2EHDTPA-Figiel": {
-        "owner": f"{D2}.conditional_figiel_packet",
-        "feed_owner": f"{D2}.conditional_figiel_packet:lumped_feed",
-        "chemistry_owner": f"{D2}.conditional_figiel_packet",
-        "conservation_owner": f"{D2}.reaction_coordinates:MOIETIES (Sr lumped into Ca)",
-        "certificate_owner": f"{SHARED}.mechanism_candidates:is_strict",
-        "domain_owner": f"{D2}.conditional_figiel_packet:packet_payload",
         "labels": [
-            "provisional conditional basis (#197)",
+            "provisional conditional basis",
             "binary salts only; Sr counted as Ca",
             "Na and formulation transfer not supported (F2)",
         ],
@@ -183,12 +169,11 @@ def extraction_feed(
     )
     for quantity, value, unit in quantities:
         labels.append(
-            f"{quantity} = {value:.17g} {unit}: physical calibration coverage unverified for arbitrary brine; "
-            f'owner {record["chemistry_owner"]}'
+            f"{quantity} = {value:.17g} {unit}: physical calibration coverage unverified for arbitrary brine"
         )
     labels.append(
         f"process pH = {process_pH:.17g} dimensionless: H/pH not represented by "
-        f'existing feed chemistry; owner {record["feed_owner"]}'
+        f"existing feed chemistry"
     )
     labels.append(
         "changed model input: raw-brine source/mass basis; physical feed and model feed are tracked separately"
@@ -207,11 +192,11 @@ def extraction_feed(
             else []
         ),
         "water_mass_basis": (
-            "55.508 mol water per nominal litre (#216)"
+            "55.508 mol water per nominal litre"
             if synthetic_softened
             else "Reaktoro pitzer.dat H2O molar mass 0.018016 kg/mol"
         ),
         "process_pH": process_pH,
-        "pH_basis": "process assumption; H/pH is not represented by the existing D2EHDTPA feed owner",
+        "pH_basis": "process assumption; H/pH is not represented by the existing D2EHDTPA feed model",
         "labels": labels,
     }

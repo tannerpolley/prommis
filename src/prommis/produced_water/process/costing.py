@@ -84,7 +84,7 @@ CARBONATE_KG_MOL = 0.07389  # Li₂CO₃ product mass basis of the retained plan
 
 
 def entrainment_l_per_l(case):
-    """Shared mechanical loss (#342, owner decision O4): litres of organic per litre of every aqueous stream leaving
+    """Shared mechanical loss: litres of organic per litre of every aqueous stream leaving
     the circuit, from the sourced mass loss and the copper-plant organic density."""
     row = flowsheet._row("reference/tea/solvent_entrainment.csv", "case", case)
     return (

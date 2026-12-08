@@ -108,7 +108,7 @@ def costing(
     equipment = []
 
     def unit(step, name, duty, units, ref, cost, exponent=0.6, account="", count=1):
-        owner = (
+        parent = (
             fs.hot_wash,
             fs.bicarbonation,
             fs.ix_polishing,
@@ -116,9 +116,9 @@ def costing(
             fs.product_handling,
         )[step - 1]
         if name == "Feed-effluent exchanger":
-            owner = fs.economizer
+            parent = fs.economizer
         item = UnitModelBlock()
-        owner.add_component(name.lower().replace(" ", "_").replace("-", "_"), item)
+        parent.add_component(name.lower().replace(" ", "_").replace("-", "_"), item)
         if account:
             unit_basis = {
                 "gal": u.gal,

@@ -64,7 +64,7 @@ def site_supply(
         and stage_count in BASIS["stage_counts"]
     ):
         raise OutsideDomain(
-            f"Outside #188 domain: B={buphen}, S={S}, O/A={v}, N={stage_count}, A={sites}"
+            f"Outside calibrated D2EHDTPA/BuPhen domain: B={buphen}, S={S}, O/A={v}, N={stage_count}, A={sites}"
         )
     return sites
 

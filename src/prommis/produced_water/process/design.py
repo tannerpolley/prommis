@@ -106,9 +106,9 @@ def installed_engine():
         sha256 = _sha256(wheel)
         if sha256 not in ENGINE_COMMITS:
             raise ValueError(
-                f"Installed Engine wheel {wheel} ({sha256}) is not a declared wheel; wheels before "
-                "Engine #1098, including epcsaft 1.2.0, lack the (T, P, *controls) equilibrium "
-                "callback this code calls (Lithium #354)"
+                f"Installed Engine wheel {wheel} ({sha256}) is not a declared wheel; older "
+                "wheels, including epcsaft 1.2.0, lack the (T, P, *controls) equilibrium "
+                "callback this code calls"
             )
         return _verify_wheel(wheel, sha256, ENGINE_COMMITS[sha256]) | {
             "identified_by": "wheel sha256"

@@ -34,7 +34,7 @@ from prommis.produced_water.process.liquor_properties import LIQUOR, liquor_prop
 from prommis.solvent_extraction.solvent_extraction import SolventExtraction
 
 
-def connect(fs, assumptions, owner):
+def connect(fs, assumptions, retained):
     """``fs.concentration`` concentrate → Mixer/Precipitator/Separator with pure-solid ePC-SAFT equilibrium."""
     # The Precipitator is the physical reactor: concentrate, soda ash and recycled mother liquor enter;
     # 2 mol Li and 1 mol C leave per mol Li2CO3; the purge closes steady-state Li, Na, Cl, C and water.
@@ -87,7 +87,7 @@ def connect(fs, assumptions, owner):
     carbon.water_kg = Expression(expr=mother["H2O"] * water)
     carbon.nacl_mol_kg = Var(
         bounds=(assumptions["concentrate_li_mol_kg"], carbonation.MAX_NACL_MOL_KG),
-        initialize=owner["mother_nacl_mol_kg"],
+        initialize=retained["mother_nacl_mol_kg"],
     )
     carbon.salt_balance = Constraint(
         expr=carbon.nacl_mol_kg * carbon.water_kg == mother["Cl"]
@@ -119,17 +119,17 @@ def connect(fs, assumptions, owner):
     TransformationFactory("network.expand_arcs").apply_to(fs)
 
 
-def initialize(fs, owner, recycle):
+def initialize(fs, retained, recycle):
     """Initialize the common recycle loop from its closed-form material balance."""
     carbon, water = fs.carbonation, brines.WATER_MOLAR_MASS_KG
     mother = dict(
-        owner["mother_liquor_mol"],
-        H2O=owner["reactor_water_kg"] / water,
-        Cl=owner["mother_nacl_mol_kg"] * owner["reactor_water_kg"],
+        retained["mother_liquor_mol"],
+        H2O=retained["reactor_water_kg"] / water,
+        Cl=retained["mother_nacl_mol_kg"] * retained["reactor_water_kg"],
     )
     carbonate = (
-        owner["product_li2co3_mol"]
-        + owner["mother_purge_mol"]["C"]
+        retained["product_li2co3_mol"]
+        + retained["mother_purge_mol"]["C"]
         - value(carbon.mixer.concentrate_state[0].flow_mol_comp["C"])
     )
     soda = {"H2O": 0.0, "Li": 0.0, "Na": 2 * carbonate, "Cl": 0.0, "C": carbonate}
@@ -155,7 +155,7 @@ def initialize(fs, owner, recycle):
         for e, n in amounts.items():
             state[0].flow_mol_comp[e].set_value(n)
     carbon.reactor.precipitate_state_block[0].flow_mol_comp["Li2CO3"].set_value(
-        owner["product_li2co3_mol"]
+        retained["product_li2co3_mol"]
     )
     carbon.splitter.split_fraction[0, "purge"].set_value(1 - recycle)
     for e in ("Li", "C"):
@@ -165,7 +165,7 @@ def initialize(fs, owner, recycle):
 def fixed_fraction_strip(
     fs, name, complexes, ions, charges, released, fractions, spectators=()
 ):
-    """One acid-exchange stage; chemistry owners supply charge and released ligand stoichiometry."""
+    """One acid-exchange stage; the chemistry supplies charge and released ligand stoichiometry."""
     if not hasattr(fs, "acid_properties"):
         fs.acid_properties = stage.MolarFlowParameters(
             phase="aqueous",
