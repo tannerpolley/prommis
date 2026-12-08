@@ -6,7 +6,7 @@
 #####################################################################################################
 """Visualization helpers for the produced-water lithium extraction flowsheet and tutorial."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pyomo.environ as pe
 
@@ -1744,6 +1744,8 @@ def plot_flowsheet(
 
     Pass a solved ``model`` (and optionally its ``row`` from ``solve_system``) to stamp the
     numbered streams S1-S12 of ``detailed_stream_table`` on the PFD with solved callouts.
+    Each card then shows the class of the unit model built on ``model``, starred when that
+    class comes from ``prommis.produced_water.unit_models``.
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import FancyBboxPatch
@@ -1840,6 +1842,8 @@ def plot_flowsheet(
         )
 
         for path, unit in PFD_UNIT_REGISTRY.items():
+            if model is not None:
+                unit = _as_built(unit, model.find_component(path))
             active = unit_active(path)
             if unit.kind in ("eos", "alg"):
                 _draw_card(ax, path, unit, active, spotlight)
@@ -1915,6 +1919,20 @@ def plot_flowsheet(
         if show:
             plt.show()
         return fig, ax
+
+
+def _as_built(unit, block):
+    """Read a card's class and new-unit star from the unit model built on the flowsheet."""
+    if block is None:
+        return unit
+    return replace(
+        unit,
+        cls=type(block).__name__.removeprefix("_Scalar"),
+        new_unit=any(
+            c.__module__.startswith("prommis.produced_water.unit_models.")
+            for c in type(block).__mro__
+        ),
+    )
 
 
 def _annotate_streams(ax, model, row):
@@ -2498,6 +2516,143 @@ def plot_cost_sensitivity(
             fig.suptitle(title, x=0.02, ha="left", fontsize=11.2, color=_PALETTE["ink"])
         fig.tight_layout()
         fig.subplots_adjust(left=0.36, top=0.89, bottom=0.20)
+        if show:
+            plt.show()
+        return fig, ax
+
+
+_CONTROL_LABELS = {
+    "O_A": "Organic-to-aqueous ratio (O/A)",
+    "B": "BuPhen molarity (B)",
+    "S": "Extractant supply ratio (S)",
+    "strip_aqueous_to_organic": "Strip aqueous-to-organic ratio",
+    "cold_C": "Bicarbonation temperature",
+    "cold_total_bar": "Bicarbonation pressure",
+    "hot_C": "Decarbonation temperature",
+    "hot_excess_bar": "Decarbonation CO₂ excess pressure",
+    "bleed_fraction": "Finishing bleed fraction",
+    "sensible_recovery": "Economizer heat recovery",
+}
+_UPSTREAM_CONTROLS = ("O_A", "B", "S", "strip_aqueous_to_organic")
+
+
+def plot_control_sensitivity(rows, *, simultaneous_usd_t=None, title=None, show=True):
+    """Rank the cost saving each operating control reaches when optimized on its own.
+
+    ``rows`` come from ``screen_operating_controls``. Pass the simultaneous optimum's
+    delivered cost as ``simultaneous_usd_t`` to mark it as a dashed reference line.
+    """
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    rows = sorted(rows, key=lambda r: r["savings_usd_t"])
+    n = len(rows)
+    y = np.arange(n)
+    base = rows[0]["base_usd_t"]
+    reach = max(r["savings_usd_t"] for r in rows)
+    if simultaneous_usd_t is not None:
+        reach = max(reach, base - simultaneous_usd_t)
+
+    with plt.rc_context(_base_rc()):
+        fig, ax = plt.subplots(figsize=(8.8, 1.5 + 0.42 * n), layout="constrained")
+        for yi, r in zip(y, rows):
+            upstream = r["control"] in _UPSTREAM_CONTROLS
+            saving = r["savings_usd_t"]
+            ax.barh(
+                yi,
+                saving,
+                height=0.58,
+                color=_PALETTE["capex" if upstream else "other_vom"],
+                zorder=3,
+            )
+            at_bound = any(
+                b is not None and abs(r["optimum"] - b) <= 1e-6 * max(1.0, abs(b))
+                for b in (r["lower"], r["upper"])
+            )
+            value = ax.annotate(
+                f"−{_usd(saving)}/t",
+                xy=(saving, yi),
+                xytext=(5, 0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=8.4,
+                fontweight="bold",
+                color=_PALETTE["ink"],
+                bbox=dict(boxstyle="square,pad=0.1", fc=_PALETTE["bg"], lw=0),
+                parse_math=False,
+            )
+            if at_bound:
+                tag = "  (at bound)"
+            elif r["Na_ppm"] >= 99.5:
+                tag = "  (Na limit)"
+            else:
+                tag = ""
+            ax.annotate(
+                f"{r['base']:.3g} → {r['optimum']:.3g}{tag}",
+                xy=(1.0, 0.5),
+                xycoords=value,
+                xytext=(6, 0),
+                textcoords="offset points",
+                ha="left",
+                va="center",
+                fontsize=7.8,
+                color=_PALETTE["muted"],
+                bbox=dict(boxstyle="square,pad=0.1", fc=_PALETTE["bg"], lw=0),
+                parse_math=False,
+            )
+
+        handles = [
+            Patch(fc=_PALETTE["capex"], label="Extraction and stripping"),
+            Patch(fc=_PALETTE["other_vom"], label="Carbonate finishing"),
+        ]
+        if simultaneous_usd_t is not None:
+            together = base - simultaneous_usd_t
+            ax.axvline(
+                together,
+                color=_PALETTE["accent"],
+                linestyle=(0, (3.5, 2.5)),
+                lw=1.35,
+                zorder=2,
+            )
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    color=_PALETTE["accent"],
+                    linestyle=(0, (3.5, 2.5)),
+                    lw=1.35,
+                    label=f"All ten together: −{_usd(together)}/t "
+                    f"({_usd(simultaneous_usd_t)}/t)",
+                )
+            )
+
+        ax.set_yticks(
+            y,
+            [_CONTROL_LABELS.get(r["control"], r["control"]) for r in rows],
+            fontsize=8.8,
+            color=_PALETTE["ink"],
+        )
+        ax.tick_params(axis="y", length=0, pad=6)
+        ax.set_xlim(0.0, 1.3 * reach)
+        ax.set_ylim(-0.6, n - 0.4)
+        ax.xaxis.set_major_formatter(lambda v, _: _usd(v))
+        ax.set_xlabel(f"Saving from the {_usd(base)}/t square baseline (USD/t LCE)")
+        ax.grid(axis="x", color=_PALETTE["rule"], lw=0.6, zorder=0)
+        ax.set_axisbelow(True)
+        ax.spines["left"].set_visible(False)
+        fig.legend(
+            handles=handles,
+            loc="outside lower center",
+            ncol=len(handles),
+            frameon=False,
+            fontsize=8.2,
+            labelcolor=_PALETTE["ink_secondary"],
+        )
+        if title:
+            fig.suptitle(title, x=0.02, ha="left", fontsize=11.2, color=_PALETTE["ink"])
         if show:
             plt.show()
         return fig, ax

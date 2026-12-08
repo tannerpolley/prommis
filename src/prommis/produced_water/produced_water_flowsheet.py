@@ -85,6 +85,7 @@ from prommis.produced_water.plotting import (
     PFD_UNIT_REGISTRY,
     extraction_profile,
     plot_buphen_sensitivity,
+    plot_control_sensitivity,
     plot_cost_breakdown,
     plot_cost_sensitivity,
     plot_cost_uncertainty,
@@ -439,6 +440,54 @@ def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fractio
     for var in model.operating_controls.values():
         var.unfix()
     return solve_system(model)
+
+
+def screen_operating_controls(model):
+    """Optimize delivered cost with one operating control released at a time.
+
+    Starting from the solved square plant, each control is released alone (one degree of
+    freedom) and every solve restarts from the same square solution. The fixed recipe and
+    the square solution are restored before returning.
+    """
+    controls = model.operating_controls
+    for var in controls.values():
+        var.fix()
+    variables = list(model.component_data_objects(pe.Var))
+    start = [var.value for var in variables]
+
+    def restore():
+        for var, value in zip(variables, start):
+            var.set_value(value, skip_validation=True)
+
+    base_cost = solve_system(model)["total_usd_t"]
+    rows = []
+    try:
+        for name, var in controls.items():
+            restore()
+            base = pe.value(var)
+            var.unfix()
+            try:
+                row = solve_system(model)
+                optimum = pe.value(var)
+            finally:
+                var.fix(base)
+            rows.append(
+                {
+                    "control": name,
+                    "base": base,
+                    "optimum": optimum,
+                    "lower": var.lb,
+                    "upper": var.ub,
+                    "base_usd_t": base_cost,
+                    "opt_usd_t": row["total_usd_t"],
+                    "savings_usd_t": base_cost - row["total_usd_t"],
+                    "overall_pct": row["overall_pct"],
+                    "Na_ppm": row["Na_ppm"],
+                }
+            )
+    finally:
+        restore()
+    return rows
 
 
 def costing_summary(model, row):

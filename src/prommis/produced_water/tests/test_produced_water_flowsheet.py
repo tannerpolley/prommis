@@ -15,6 +15,7 @@ import pyomo.environ as pe
 
 from idaes.core import FlowsheetBlock
 from idaes.core.util.diagnostics_tools.diagnostics_toolbox import DiagnosticsToolbox
+from idaes.core.util.model_statistics import degrees_of_freedom
 
 import pytest
 
@@ -375,6 +376,39 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
     check_detailed_stream_table(model, row, streams)
 
 
+@pytest.mark.component
+def test_screen_operating_controls(monkeypatch):
+    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    pytest.importorskip("epcsaft_pse")
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    model = plant.build(square_start=True)
+    plant.set_operating_conditions(model)
+    plant.set_scaling(model)
+    plant.initialize_system(model)
+    plant.solve_system(model)
+    plant.add_costing(model)
+
+    rows = plant.screen_operating_controls(model)
+    assert [r["control"] for r in rows] == list(model.operating_controls)
+    savings = {r["control"]: r["savings_usd_t"] for r in rows}
+    for r in rows:
+        assert round(r["base_usd_t"], 2) == 26638.94
+        assert r["base"] == model.operating_basis[r["control"]]
+        assert r["lower"] - 1e-8 <= r["optimum"] <= r["upper"] + 1e-8
+        assert r["Na_ppm"] < 100 + 1e-6
+    assert min(savings.values()) > 0
+    assert max(savings, key=savings.get) == "B"
+    assert round(savings["B"]) == 8295
+    # No single control reaches the simultaneous ten-control optimum.
+    assert min(r["opt_usd_t"] for r in rows) > 16052.79
+
+    # The square recipe and solution are restored.
+    assert degrees_of_freedom(model) == 0
+    for name, var in model.operating_controls.items():
+        assert var.fixed and pe.value(var) == model.operating_basis[name]
+    assert round(plant.solve_system(model)["total_usd_t"], 2) == 26638.94
+
+
 def check_detailed_stream_table(model, row, streams):
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
@@ -460,5 +494,55 @@ def test_plotting_helpers_render_without_epcsaft():
         quote=200.0,
         show=False,
     )
-    for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7):
+    screened = [
+        {
+            "control": name,
+            "base": 1.0,
+            "optimum": optimum,
+            "lower": 0.5,
+            "upper": 2.0,
+            "base_usd_t": 26639.0,
+            "opt_usd_t": 26639.0 - saving,
+            "savings_usd_t": saving,
+            "overall_pct": 92.0,
+            "Na_ppm": na,
+        }
+        for name, optimum, saving, na in (
+            ("hot_C", 0.5, 100.0, 26.0),
+            ("B", 0.6, 8295.0, 27.0),
+            ("bleed_fraction", 0.04, 1527.0, 99.98),
+        )
+    ]
+    fig8, ax8 = plant.plot_control_sensitivity(
+        screened, simultaneous_usd_t=16053.0, show=False
+    )
+    ticks = [t.get_text() for t in ax8.get_yticklabels()]
+    assert ticks[-1] == "BuPhen molarity (B)"  # largest saving drawn on top
+    texts = {t.get_text() for t in ax8.texts}
+    assert {"−$8,295/t", "1 → 0.5  (at bound)", "1 → 0.04  (Na limit)"} <= texts
+    legend = [t.get_text() for t in fig8.legends[0].get_texts()]
+    assert "All ten together: −$10,586/t ($16,053/t)" in legend
+    for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8):
         plt.close(fig)
+
+
+@pytest.mark.unit
+def test_flowsheet_cards_follow_built_unit_class():
+    from prommis.produced_water import plotting
+
+    def built(name, module):
+        return type(name, (), {"__module__": module})()
+
+    spec = plotting.PFD_UNIT_REGISTRY["fs.bicarbonation"]
+    # pylint: disable=protected-access
+    native = plotting._as_built(spec, built("_ScalarFlash", "idaes.models.flash"))
+    assert (native.cls, native.new_unit) == ("Flash", False)
+    reactive = plotting._as_built(
+        spec,
+        built(
+            "_ScalarReactiveElectrolyteFlash",
+            "prommis.produced_water.unit_models.reactive_electrolyte_flash",
+        ),
+    )
+    assert reactive == spec
+    assert plotting._as_built(spec, None) == spec
