@@ -24,6 +24,10 @@ from prommis.solvent_extraction.solvent_extraction import SolventExtractionData
 def _engine(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
     pytest.importorskip("epcsaft")
+    from idaes.models.unit_models.flash import FlashData
+
+    if "phase_outlet_map" not in FlashData.CONFIG:
+        pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
 
 

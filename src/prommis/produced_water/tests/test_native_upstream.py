@@ -84,9 +84,12 @@ def test_canonical_flowsheet_solves_without_epcsaft_pse():
 import importlib.abc
 import sys
 
+attempted = []
+
 class BlockLegacy(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if fullname == "epcsaft_pse" or fullname.startswith("epcsaft_pse."):
+            attempted.append(fullname)
             raise ModuleNotFoundError("blocked legacy dependency: " + fullname)
 
 sys.meta_path.insert(0, BlockLegacy())
@@ -107,6 +110,7 @@ row = pw.optimize_model(model)
 assert degrees_of_freedom(model) == 10
 assert abs(row["total_usd_t"] - 16052.79) <= 0.05
 assert "epcsaft_pse" not in sys.modules
+assert not attempted, attempted
 """
     env = os.environ.copy()
     env["OMP_NUM_THREADS"] = "1"
@@ -133,6 +137,7 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
         model.fs.carbonation.product_mol.expr is precipitate.flow_mol_comp[0, "Li2CO3"]
     )
     assert_no_legacy_blocks(model)
+    pytest.importorskip("epcsaft_pse")
     pw.add_finishing_package(model, square_start=True)
     solve_square(model)
 

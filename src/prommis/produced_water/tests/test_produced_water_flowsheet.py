@@ -98,9 +98,17 @@ def test_brine_feed_and_solvent_system_api():
         plant.BrineFeed(name="Bad", ions_mg_l={"Li": 300.0}).to_raw_feed()
 
 
+def _require_finishing_engine():
+    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    from idaes.models.unit_models.flash import FlashData
+
+    if "phase_outlet_map" not in FlashData.CONFIG:
+        pytest.importorskip("epcsaft_pse")
+
+
 @pytest.mark.component
 def test_custom_brine_and_solvent_live_solve(monkeypatch):
-    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    _require_finishing_engine()
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     from dataclasses import replace
 
@@ -143,7 +151,7 @@ def test_build_and_solve_extraction_cascade(monkeypatch):
 
 @pytest.mark.component
 def test_structural_issues(monkeypatch):
-    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    _require_finishing_engine()
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model = pe.ConcreteModel()
     plant.build_upstream(model)
@@ -375,7 +383,7 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
     [("none", 0, 16052.79), ("carbonation", 1, 15873.10)],
 )
 def test_live_full_chain(destination, fraction, expected, monkeypatch):
-    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    _require_finishing_engine()
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model, row = plant.main(bleed_return=destination, bleed_return_fraction=fraction)
     assert row["dof"] == 10
@@ -407,7 +415,7 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
 
 @pytest.mark.component
 def test_screen_operating_controls(monkeypatch):
-    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    _require_finishing_engine()
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model = plant.build(square_start=True)
     plant.set_operating_conditions(model)
