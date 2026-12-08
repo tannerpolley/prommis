@@ -70,13 +70,14 @@ def finishing(chemistry):
     """The cold and hot flashes of the finishing flowsheet at the same point."""
     from prommis.produced_water.finishing.connections import finishing_flowsheet
     from prommis.produced_water.finishing.finishing import (
+        _add_reactive_flash,
         flashes,
         initialize_liquor,
     )
 
     m = finishing_flowsheet()
     fs = m.fs
-    flashes(fs)
+    flashes(fs, flash_builder=_add_reactive_flash)
     for var, x in [
         (fs.bicarbonation.tc, COLD_C),
         (fs.bicarbonation.pc, COLD_BAR),

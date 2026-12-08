@@ -15,6 +15,7 @@ from pyomo.network import Arc
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.util.initialization import propagate_state
+from idaes.models.unit_models.flash import FlashData
 
 from prommis.produced_water.finishing.accounts import (
     HOURS,
@@ -29,11 +30,11 @@ from prommis.produced_water.finishing.connections import (
     view,
 )
 from prommis.produced_water.unit_models import (
-    CakeWasher,
-    CarbonateProductDryer,
     IonExchangePolisher,
     ReactiveElectrolyteFlash,
     SensibleEconomizer,
+    SolidDryer,
+    SolidWasher,
 )
 
 K_FIT = 0.2872902673678629
@@ -82,18 +83,35 @@ def _add_reactive_flash(fs, name, model, problem, derivatives):
     return unit
 
 
+def default_flash_builder():
+    """Return the IDAES Flash builder when Flash routes phase outlets.
+
+    Released IDAES versions without ``phase_outlet_map`` use the reactive flash
+    and the algebraic economizer instead.
+    """
+    if "phase_outlet_map" in FlashData.CONFIG:
+        # pylint: disable-next=import-outside-toplevel
+        from prommis.produced_water.native_flowsheet import add_native_flash
+
+        return add_native_flash
+    return _add_reactive_flash
+
+
 def flashes(
     fs,
     hot_pco2=None,
     derivatives="first_order",
     interaction=K_FIT,
-    flash_builder=_add_reactive_flash,
+    flash_builder=None,
 ):
     """Build the cold flash, IX polishing, economizer and hot flash liquor train.
 
     The hardness load and the hot side of the economizer stay fixed until
-    ``build_model`` connects them.
+    ``build_model`` connects them. ``flash_builder`` defaults to
+    :func:`default_flash_builder`. IDAES ``Flash`` units are joined by an IDAES
+    ``HeatExchanger``, reactive flashes by a ``SensibleEconomizer``.
     """
+    flash_builder = flash_builder or default_flash_builder()
     try:
         from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, C, K, W
         from epcsaft.examples.li_bicarbonate.model import case as bicarbonate_case
@@ -128,7 +146,9 @@ def flashes(
     ids = model.component_ids
     cold = flash_builder(fs, "bicarbonation", model, cp, derivatives)
     fs.ix_polishing = ix = IonExchangePolisher(liquor_species=ids)
-    fs.economizer = hx = SensibleEconomizer(liquor_species=ids)
+    native = isinstance(cold, FlashData)
+    if not native:
+        fs.economizer = hx = SensibleEconomizer(liquor_species=ids)
     hot = flash_builder(fs, "decarbonation", model, hp, derivatives)
 
     cold.tc = pe.Var(bounds=(15, 30), initialize=20)
@@ -167,35 +187,41 @@ def flashes(
     # IX trace metal removal and sodium release enter the separate steady
     # inventory of build_model, which also connects the economizer hot side.
     ix.hardness_load_kg_h.fix(0)
-    hx.liquid_in.fix()
-    hx.conc_in.fix()
-    hot.feed_volume_m3 = pe.Var(
-        initialize=1e-3, domain=pe.NonNegativeReals, units=u.m**3
-    )
     port(
         cold,
         "liquor_outlet",
         volume_m3=cold.liquid_volume_m3,
         species_mol={i: cold.liquid_mol_comp[i] for i in ids},
     )
-    port(
-        hot,
-        "liquor_inlet",
-        volume_m3=hot.feed_volume_m3,
-        species_mol={i: hot.feed_mol_comp[i] for i in ids},
-    )
     fs.cold_filtrate = Arc(source=cold.liquor_outlet, destination=ix.inlet)
-    fs.polished_liquor = Arc(source=ix.outlet, destination=hx.cold_inlet)
-    fs.preheated_liquor = Arc(source=hx.cold_outlet, destination=hot.liquor_inlet)
-    fs.economizer_temperatures = pe.Constraint(
-        fs.time,
-        ["hot", "cold"],
-        rule=lambda b, t, side: (
-            hx.temperature_hot_in[t] == hot.temperature
-            if side == "hot"
-            else hx.temperature_cold_in[t] == cold.temperature
-        ),
-    )
+    if native:
+        # pylint: disable-next=import-outside-toplevel
+        from prommis.produced_water.native_flowsheet import add_native_economizer
+
+        add_native_economizer(fs, ids)
+    else:
+        hx.liquid_in.fix()
+        hx.conc_in.fix()
+        hot.feed_volume_m3 = pe.Var(
+            initialize=1e-3, domain=pe.NonNegativeReals, units=u.m**3
+        )
+        port(
+            hot,
+            "liquor_inlet",
+            volume_m3=hot.feed_volume_m3,
+            species_mol={i: hot.feed_mol_comp[i] for i in ids},
+        )
+        fs.polished_liquor = Arc(source=ix.outlet, destination=hx.cold_inlet)
+        fs.preheated_liquor = Arc(source=hx.cold_outlet, destination=hot.liquor_inlet)
+        fs.economizer_temperatures = pe.Constraint(
+            fs.time,
+            ["hot", "cold"],
+            rule=lambda b, t, side: (
+                hx.temperature_hot_in[t] == hot.temperature
+                if side == "hot"
+                else hx.temperature_cold_in[t] == cold.temperature
+            ),
+        )
     view(
         ix,
         "feed",
@@ -250,16 +276,53 @@ def initialize_liquor(fs):
         calculate_variable_from_constraint(flash.temperature, flash.temperature_eq)
         calculate_variable_from_constraint(flash.pressure, flash.pressure_eq)
     calculate_variable_from_constraint(cold.feed_mol_comp[C], cold.carbonate_feed)
-    for t in fs.time:
-        hx.temperature_hot_in[t].set_value(V(hot.temperature))
-        hx.temperature_cold_in[t].set_value(V(cold.temperature))
+    native = isinstance(cold, FlashData)
+    if not native:
+        for t in fs.time:
+            hx.temperature_hot_in[t].set_value(V(hot.temperature))
+            hx.temperature_cold_in[t].set_value(V(cold.temperature))
     cold.seed_properties()
     propagate_state(fs.cold_filtrate)
     ix.initialize()
+    if native:
+        # pylint: disable-next=import-outside-toplevel
+        from prommis.produced_water.native_flowsheet import initialize_native_liquor
+
+        initialize_native_liquor(fs)
+        return
     propagate_state(fs.polished_liquor)
     hx.initialize()
     propagate_state(fs.preheated_liquor)
     hot.seed_properties()
+
+
+def _add_mother_return(fs, mother_liquor, hot_conc):
+    """Return the hot mother liquor through the algebraic economizer."""
+    cold, hx, hot = fs.bicarbonation, fs.economizer, fs.decarbonation
+    outlet(
+        hot,
+        "mother_outlet",
+        liquid_m3_h=mother_liquor.liquid_m3_h * M3_H,
+        conc_mol_l={k: x * MOL_L for k, x in hot_conc.items()},
+    )
+    fs.mother_liquor = Arc(source=hot.mother_outlet, destination=hx.hot_inlet)
+    hx.liquid_in.unfix()
+    hx.conc_in.unfix()
+    propagate_state(fs.mother_liquor)
+    hx.initialize()
+    view(
+        hx,
+        "hot_feed",
+        liquid_m3_h=hx.liquid_in[0] / M3_H,
+        **{f"{k.lower()}_mol_l": hx.conc_in[0, k] / MOL_L for k in hx.hot_components},
+    )
+    cooled = connect(fs, "cooled_mother", hx.hot_outlet, cold, "recycle_feed")
+    return view(
+        cold,
+        "recycle_in",
+        liquid_m3_h=cooled.liquid_m3_h[0] / M3_H,
+        **{f"{k.lower()}_mol_l": cooled.conc_mol_l[0, k] / MOL_L for k in hot_conc},
+    )
 
 
 def build_model(
@@ -275,7 +338,7 @@ def build_model(
     displacement=0.90,
     cake_load=1.0,
     ix_slip=0.01,
-    flash_builder=_add_reactive_flash,
+    flash_builder=None,
 ):
     try:
         from epcsaft.examples.li_bicarbonate.model import (
@@ -317,10 +380,10 @@ def build_model(
     # Equal cake wetness at wash inlet and product centrifuge.
     feed = feed_y * 1000 / HOURS
     held = 0.105 / 0.895
-    fs.hot_wash = wash = CakeWasher(
+    fs.hot_wash = wash = SolidWasher(
         wash_ratio=wash_ratio, displacement=displacement, cake_load=cake_load
     )
-    fs.product_handling = dryer = CarbonateProductDryer()
+    fs.product_handling = dryer = SolidDryer()
     outlet(
         fs,
         "crude_cake",
@@ -376,47 +439,29 @@ def build_model(
         **{f"{k.lower()}_mol_l": x for k, x in concentrations.items()},
     )
     hot_conc = {k: mother_liquor.vars[f"{k.lower()}_mol_l"] for k in concentrations}
-    outlet(
-        hot,
-        "mother_outlet",
-        liquid_m3_h=mother_liquor.liquid_m3_h * M3_H,
-        conc_mol_l={k: x * MOL_L for k, x in hot_conc.items()},
-    )
-    fs.mother_liquor = Arc(source=hot.mother_outlet, destination=hx.hot_inlet)
-    hx.liquid_in.unfix()
-    hx.conc_in.unfix()
-    propagate_state(fs.mother_liquor)
-    hx.initialize()
-    view(
-        hx,
-        "hot_feed",
-        liquid_m3_h=hx.liquid_in[0] / M3_H,
-        **{f"{k.lower()}_mol_l": hx.conc_in[0, k] / MOL_L for k in hx.hot_components},
-    )
-    cooled = connect(fs, "cooled_mother", hx.hot_outlet, cold, "recycle_feed")
-    recycle = view(
-        cold,
-        "recycle_in",
-        liquid_m3_h=cooled.liquid_m3_h[0] / M3_H,
-        **{f"{k.lower()}_mol_l": cooled.conc_mol_l[0, k] / MOL_L for k in hot_conc},
-    )
-    returned_l_h = recycle.liquid_m3_h * 1000
+    if isinstance(cold, FlashData):
+        # pylint: disable-next=import-outside-toplevel
+        from prommis.produced_water.native_flowsheet import add_native_mother_return
+
+        recycle, returned = add_native_mother_return(fs, (vh - purge - cake) / vh)
+    else:
+        recycle = _add_mother_return(fs, mother_liquor, hot_conc)
+        # Returned species, mol/h.
+        returned = {
+            k: recycle.liquid_m3_h * 1000 * recycle.vars[f"{k.lower()}_mol_l"]
+            for k in concentrations
+        }
     cold.li_balance = pe.Constraint(
-        expr=(fresh + returned_l_h * recycle.li_mol_l * 0.036945) / feed
-        == batches * vc * c / feed
+        expr=(fresh + returned["Li"] * 0.036945) / feed == batches * vc * c / feed
     )
     cold.co2_makeup_kg_h = pe.Expression(
         expr=gross
         - co2_return
         + 0.04401
-        * (
-            batches * vh * 1000 * hot_conc["excess_co2"]
-            - returned_l_h * recycle.excess_co2_mol_l
-        )
+        * (batches * vh * 1000 * hot_conc["excess_co2"] - returned["excess_co2"])
     )
     cold.water_makeup_mol_h = pe.Expression(
-        expr=batches * vh * 1000 * hot_conc["water_equiv"]
-        - returned_l_h * recycle.water_equiv_mol_l
+        expr=batches * vh * 1000 * hot_conc["water_equiv"] - returned["water_equiv"]
     )
     # All overhead water is refluxed. The TEA prices replacement liquor at
     # its water-like volume and the dryer moisture at the retained cake basis.
@@ -441,7 +486,7 @@ def build_model(
         ("Cl", cold.cl, 35.453),
         ("K", cold.k, 39.098),
     ]:
-        returned_ion = returned_l_h * recycle.vars[elem.lower() + "_mol_l"]
+        returned_ion = returned[elem]
         cold.add_component(
             "inventory_" + elem,
             pe.Constraint(

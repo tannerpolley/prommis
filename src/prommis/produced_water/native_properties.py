@@ -10,6 +10,21 @@ H/2, Li, C, Na, K and Cl are independent molar inventories. Oxygen follows
 from charge neutrality for the specified aqueous, vapor and solid species.
 A one-second reference interval maps the rates to the equilibrium solver's
 extensive mole basis. Total physical moles must be computed from true species.
+
+States built with ``has_phase_equilibrium=True`` (the Flash default) resolve the
+liquid, vapor and solid amounts from the ePC-SAFT equilibrium. States built
+without it, as in a heat exchanger, carry a single liquid phase of fixed
+composition.
+
+Only the liquid has an enthalpy, a sensible heat on the finishing train's
+water-like basis of 4.18 MJ/(m3 K) relative to 25 C. ``vol_mol_liq`` sets the
+liquid volume per mole of conserved inventory and so the heat capacity of the
+stream; a flowsheet can tie it to the ePC-SAFT liquid volume of the flash the
+liquor leaves. epcsaft 0.2.1 already evaluates the residual enthalpy, and its
+``epcsaft_equilibrium_system_enthalpy`` external function gives the total
+equilibrium enthalpy of all three phases once the ``li_bicarbonate`` packet
+carries ideal-state formation enthalpies and heat capacities. That function can
+then replace the sensible liquid enthalpy here.
 """
 
 from dataclasses import replace
@@ -20,6 +35,7 @@ from pyomo.common.config import ConfigValue
 
 from idaes.core import (
     Component,
+    EnergyBalanceType,
     LiquidPhase,
     MaterialBalanceType,
     MaterialFlowBasis,
@@ -30,6 +46,7 @@ from idaes.core import (
     VaporPhase,
     declare_process_block_class,
 )
+from idaes.core.util.exceptions import PropertyNotSupportedError
 from idaes.core.util.initialization import fix_state_vars, revert_state_vars
 
 u = pe.units
@@ -75,7 +92,8 @@ def inventories(amounts):
     }
 
 
-def _feed(q):
+def neutral_species(q):
+    """Electroneutral species amounts of the inventories ``q``, in balance order."""
     # pylint: disable-next=import-error
     from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, C, K, W
 
@@ -130,7 +148,9 @@ class EpcsaftElectrolyteParameterData(PhysicalParameterBlock):
             )
         )
         self.anchor = inventories(self.feed_start)
-        columns = [_feed([float(i == j) for i in projection]) for j in projection]
+        columns = [
+            neutral_species([float(i == j) for i in projection]) for j in projection
+        ]
         matrix = [
             [column.get(j, 0) for column in columns] for j in engine.component_ids
         ]
@@ -150,15 +170,30 @@ class EpcsaftElectrolyteParameterData(PhysicalParameterBlock):
             ulp(1.0),
         )
         self.density_record = property_asl_record(engine)
+        self.cp_vol_liq = pe.Param(
+            initialize=4.18,
+            units=u.MJ / u.m**3 / u.K,
+            doc="Volumetric heat capacity of the liquor",
+        )
+        self.temperature_ref = pe.Param(
+            initialize=298.15, units=u.K, doc="Enthalpy reference temperature"
+        )
+        self.vol_mol_liq = pe.Var(
+            initialize=18,
+            units=u.cm**3 / u.mol,
+            doc="Liquid volume per mole of conserved inventory",
+        )
+        self.vol_mol_liq.fix()
 
     @classmethod
     def define_metadata(cls, meta):
+        # A tonne mass basis puts energy in kJ and plant heat duties in kW.
         meta.add_default_units(
             {
                 "time": u.s,
                 "amount": u.mol,
                 "temperature": u.K,
-                "mass": u.kg,
+                "mass": u.Mg,
                 "length": u.m,
             }
         )
@@ -183,7 +218,7 @@ class EpcsaftElectrolyteStateData(StateBlockData):
     def build(self):
         super().build()
         # pylint: disable-next=import-error
-        from epcsaft.examples.li_bicarbonate.model import GAS, LI, W
+        from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, K, W
 
         # pylint: disable-next=import-error
         from epcsaft.idaes import PropertyExternalFunction, asl_library
@@ -201,6 +236,19 @@ class EpcsaftElectrolyteStateData(StateBlockData):
         self.pressure = pe.Var(
             units=u.bar, initialize=problem.P / 1e5, bounds=(0.1, 10)
         )
+        cp_mol = u.convert(
+            params.cp_vol_liq * params.vol_mol_liq, to_units=u.kJ / u.mol / u.K
+        )
+        self.enth_mol_phase = pe.Expression(
+            ["Liq"], rule=lambda b, p: cp_mol * (b.temperature - params.temperature_ref)
+        )
+        if not self.config.has_phase_equilibrium:
+            # Single liquid phase at the inlet composition.
+            self.flow_mol_phase_comp = pe.Expression(
+                params.get_phase_component_set(),
+                rule=lambda b, p, k: b.flow_mol_comp[k] if p == "Liq" else 0 * RATE,
+            )
+            return
         library = str(asl_library())
         self.fluid_amount = PropertyExternalFunction(
             library=library, function="epcsaft_equilibrium_phase_component_amount"
@@ -233,6 +281,9 @@ class EpcsaftElectrolyteStateData(StateBlockData):
 
         self.equilibrium_amount = pe.Expression(pairs, rule=amount)
         self.flow_mol_phase_comp_true = pe.Var(pairs, initialize=0, units=RATE)
+        # Spectator ions stay nonnegative in trial steps, as the EOS requires.
+        for j in (NA, K, CL):
+            self.flow_mol_phase_comp_true["Liq", j].setlb(0)
         self.speciation = pe.Constraint(
             pairs,
             rule=lambda b, p, j: b.flow_mol_phase_comp_true[p, j]
@@ -270,13 +321,15 @@ class EpcsaftElectrolyteStateData(StateBlockData):
                 *engine.active_parameter_values,
                 params.density_record,
                 "0",
-                "0"
+                "0",
             )
             * u.mol
             / u.m**3
         )
 
     def seed_equilibrium(self):
+        if not self.config.has_phase_equilibrium:
+            return
         for key, var in self.flow_mol_phase_comp_true.items():
             var.set_value(pe.value(self.equilibrium_amount[key]))
 
@@ -291,5 +344,19 @@ class EpcsaftElectrolyteStateData(StateBlockData):
     def get_material_flow_basis(self):
         return MaterialFlowBasis.molar
 
+    def get_enthalpy_flow_terms(self, phase):
+        if phase == "Liq":
+            flow = sum(self.flow_mol_phase_comp["Liq", k] for k in self.component_list)
+            return flow * self.enth_mol_phase["Liq"]
+        if not self.config.has_phase_equilibrium:
+            return 0 * u.kW
+        raise PropertyNotSupportedError(
+            f"{self.name} has no {phase} enthalpy; it needs ideal-state "
+            "thermochemistry for the ePC-SAFT species."
+        )
+
     def default_material_balance_type(self):
         return MaterialBalanceType.componentTotal
+
+    def default_energy_balance_type(self):
+        return EnergyBalanceType.enthalpyTotal

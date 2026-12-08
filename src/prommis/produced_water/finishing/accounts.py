@@ -13,6 +13,7 @@ from pyomo.environ import log
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core import UnitModelBlock
+from idaes.models.unit_models.heat_exchanger import HeatExchangerData
 
 from prommis.costing.ree_costing import (
     REECosting,
@@ -70,10 +71,22 @@ def costing(
     steam = BASE_STEAM
     feed = feed_t_y * 1000 / HOURS
     hx = fs.economizer
-    hx.hot_out_C = pe.Expression(expr=th - recovery * (th - tc))
-    hx.recovered_MJ_h = pe.Expression(
-        expr=hx.hot_feed.liquid_m3_h * 4.18 * (th - hx.hot_out_C)
-    )
+    exchanger = isinstance(hx, HeatExchangerData)
+    if exchanger:
+        # The IDAES HeatExchanger solves both liquor enthalpy balances on the
+        # flashes' one-batch-per-second basis.
+        batches = 1000 * fs.bicarbonation.circulation
+        hx.hot_out_C = pe.Expression(
+            expr=hx.hot_side.properties_out[0].temperature / u.K - 273.15
+        )
+        hx.recovered_MJ_h = pe.Expression(
+            expr=batches * u.convert(hx.heat_duty[0] * u.s, to_units=u.MJ) / u.MJ
+        )
+    else:
+        hx.hot_out_C = pe.Expression(expr=th - recovery * (th - tc))
+        hx.recovered_MJ_h = pe.Expression(
+            expr=hx.hot_feed.liquid_m3_h * 4.18 * (th - hx.hot_out_C)
+        )
     recovered = hx.recovered_MJ_h
     compressor_kw = (
         (recycle_co2 + makeup_co2) / 44.01 * 8.314 * 298 * log(pc / ph) / (0.70 * 3600)
@@ -173,11 +186,15 @@ def costing(
     unit(4, "Agitated crystallizer", liquid * 1.5 / 0.8, "m3", 80, 1400000)
     unit(4, "Crystallizer steam heater", stripper / 3600, "MW", 3, 450000)
     unit(4, "CO2 reflux condenser", overhead_heat / 3600, "MW", 1, 215000)
-    # Balanced hot and cold water heat capacities, countercurrent.
-    dt1 = th - tc - recovered / (liquid * 4.18)
-    dt2 = hx.hot_out_C - tc
-    hx.chen_lmtd_K = pe.Expression(expr=(dt1 * dt2 * (dt1 + dt2) / 2) ** (1 / 3))
-    area = recovered / (3.6 * hx.chen_lmtd_K)
+    # Countercurrent, 1 kW/(m2 K), with the Chen approximation of the LMTD.
+    if exchanger:
+        hx.chen_lmtd_K = pe.Expression(expr=hx.delta_temperature[0] / u.K)
+        area = batches / 3600 * hx.area / u.m**2
+    else:
+        dt1 = th - tc - recovered / (liquid * 4.18)
+        dt2 = hx.hot_out_C - tc
+        hx.chen_lmtd_K = pe.Expression(expr=(dt1 * dt2 * (dt1 + dt2) / 2) ** (1 / 3))
+        area = recovered / (3.6 * hx.chen_lmtd_K)
     unit(4, "Feed-effluent exchanger", area, "m2", 100, 185000)
     unit(4, "Recycle trim cooler", trim / 3600, "MW", 3, 280000)
     unit(4, "Packaged chiller", chilled / 3600 + 1e-9, "MW cooling", 1, 350000)

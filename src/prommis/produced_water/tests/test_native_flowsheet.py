@@ -13,8 +13,9 @@ from pyomo.util.check_units import assert_units_consistent
 
 from idaes.core import EnergyBalanceType, FlowsheetBlock
 from idaes.core.util.model_statistics import degrees_of_freedom
-from idaes.models.unit_models import Flash
+from idaes.models.unit_models import Flash, HeatExchanger
 from idaes.models.unit_models.flash import FlashData
+from idaes.models.unit_models.heat_exchanger import HeatExchangerData
 
 import pytest
 
@@ -81,6 +82,60 @@ def test_flash_initialize_and_report(capsys):
             for name in native.PHASE_OUTLETS.values()
         )
         assert total == pytest.approx(pe.value(f.inlet.flow_mol_comp[0, key]), abs=1e-8)
+
+
+@pytest.mark.component
+def test_heat_exchanger_on_liquid_states():
+    # pylint: disable-next=import-error
+    from epcsaft.examples.li_bicarbonate.model import case
+
+    m = pe.ConcreteModel()
+    m.fs = FlowsheetBlock(dynamic=False)
+    engine, problem = case(
+        293.15,
+        5e5,
+        interaction=K_FIT,
+        nacl=0.025,
+        kcl=0.0002,
+        extended_temperature=True,
+    )
+    m.fs.params = params = EpcsaftElectrolyteParameterBlock(
+        engine=engine, problem=problem
+    )
+    m.fs.hx = hx = HeatExchanger(
+        hot_side={"property_package": params},
+        cold_side={"property_package": params},
+        delta_temperature_callback=native.delta_temperature_chen_callback,
+    )
+    for port, temperature, scale in (
+        (hx.hot_side_inlet, 363.15, 0.8),
+        (hx.cold_side_inlet, 293.15, 1.0),
+    ):
+        for k, amount in params.anchor.items():
+            port.flow_mol_comp[0, k].fix(scale * amount)
+        port.temperature.fix(temperature)
+        port.pressure.fix(1)
+    hx.overall_heat_transfer_coefficient.fix(1)
+    hx.area.fix(0.5)
+    assert_units_consistent(m)
+    assert degrees_of_freedom(m) == 0
+    hx.initialize()
+    pe.assert_optimal_termination(pe.SolverFactory("ipopt").solve(m))
+
+    # Liquid only, at 4.18 MJ/(m3 K) over the inventory volume of each side.
+    cp = 4.18e-3 * pe.value(params.vol_mol_liq)  # kJ/(mol K)
+    duty = pe.value(hx.heat_duty[0])
+    for side, sign in ((hx.hot_side, -1), (hx.cold_side, 1)):
+        inlet, outlet = side.properties_in[0], side.properties_out[0]
+        flow = sum(pe.value(x) for x in inlet.flow_mol_comp.values())
+        rise = pe.value(outlet.temperature - inlet.temperature)
+        assert sign * flow * cp * rise == pytest.approx(duty, rel=1e-8)
+        for k in params.component_list:
+            assert pe.value(outlet.flow_mol_phase_comp["Vap", k]) == 0
+    dt1 = pe.value(hx.delta_temperature_in[0])
+    dt2 = pe.value(hx.delta_temperature_out[0])
+    chen = (dt1 * dt2 * (dt1 + dt2) / 2) ** (1 / 3)
+    assert duty == pytest.approx(0.5 * chen, rel=1e-8)
 
 
 def check_flash_balances(unit):
@@ -170,6 +225,28 @@ def test_full_plant(scenario, expected):
         model.fs.delivered_cost_usd_y / model.fs.finished_t_y
     ) == pytest.approx(expected[0], abs=0.005)
     assert abs(row["li_closure_kg_h"]) < 1e-6
-    for unit in (model.fs.bicarbonation, model.fs.decarbonation):
-        assert isinstance(unit, Flash)
+    fs = model.fs
+    for unit in (fs.bicarbonation, fs.decarbonation):
+        assert isinstance(unit, FlashData)
         check_flash_balances(unit)
+
+    # The IDAES economizer reproduces the 4.18 MJ/(m3 K) sensible heat basis
+    # and Chen-LMTD area of the finishing accounts.
+    hx = fs.economizer
+    assert isinstance(hx, HeatExchangerData)
+    assert_units_consistent(hx)
+    th, tc, eps = row["hot_C"], row["cold_C"], row["sensible_recovery"]
+    batches = 1000 * pe.value(fs.bicarbonation.circulation)
+    duty = batches * pe.value(
+        pe.units.convert(hx.heat_duty[0] * pe.units.s, to_units=pe.units.MJ)
+    )
+    assert duty == pytest.approx(
+        pe.value(hx.hot_feed.liquid_m3_h) * 4.18 * eps * (th - tc), rel=1e-6
+    )
+    cold_out = pe.value(hx.cold_side.properties_out[0].temperature) - 273.15
+    assert cold_out == pytest.approx(
+        tc + duty / (row["circulation_m3_h"] * 4.18), rel=1e-6
+    )
+    dt1, dt2 = th - cold_out, (1 - eps) * (th - tc)
+    area = duty / (3.6 * (dt1 * dt2 * (dt1 + dt2) / 2) ** (1 / 3))
+    assert batches / 3600 * pe.value(hx.area) == pytest.approx(area, rel=1e-6)

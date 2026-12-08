@@ -11,10 +11,10 @@ Lithium carbonate finishing unit models
 Steady-state material balances for the finishing operations of a lithium
 carbonate train that do not require a phase-equilibrium calculation:
 
-* :class:`CakeWasher` -- hot-water displacement washing of crude cake.
+* :class:`SolidWasher` -- displacement washing of a crystalline solid cake.
 * :class:`IonExchangePolisher` -- sodium-form chelating removal of Ca and Mg.
 * :class:`SensibleEconomizer` -- liquor-to-liquor sensible heat recovery.
-* :class:`CarbonateProductDryer` -- cake drying and product grade.
+* :class:`SolidDryer` -- dewatering and drying of a solid cake with product grade.
 
 The units use rates and compositions directly, without a property package, so
 that they can be connected to equilibrium stages of any kind. All port members
@@ -179,13 +179,14 @@ class _FinishingUnitData(UnitModelBlockData):
         init_log.info("Initialization complete.")
 
 
-@declare_process_block_class("CakeWasher")
-class CakeWasherData(_FinishingUnitData):
+@declare_process_block_class("SolidWasher")
+class SolidWasherData(_FinishingUnitData):
     """
-    Hot-water displacement washing of crude lithium carbonate cake.
+    Displacement washing of a crystalline solid cake (Aspen Plus ``SWash``).
 
-    Wash water dissolves lithium carbonate up to its solubility, and displaces a
-    fraction of the mother liquor held in the cake. The liquor that remains
+    Here the solid is crude lithium carbonate washed with hot water. Wash water
+    dissolves the solid up to its solubility and displaces a fraction of the
+    mother liquor held in the cake. The liquor that remains
     carries Na, K and Cl forward with the washed cake.
 
     Ports:
@@ -495,12 +496,14 @@ class SensibleEconomizerData(_FinishingUnitData):
         ]
 
 
-@declare_process_block_class("CarbonateProductDryer")
-class CarbonateProductDryerData(_FinishingUnitData):
+@declare_process_block_class("SolidDryer")
+class SolidDryerData(_FinishingUnitData):
     """
-    Drying of lithium carbonate crystal cake with product grade limits.
+    Dewatering and drying of a crystalline solid cake with product grade limits
+    (Aspen Plus ``CFuge`` followed by ``Dryer``).
 
-    The wet cake holds mother liquor. On drying, the lithium carbonate dissolved
+    Here the solid is lithium carbonate crystal cake. The wet cake holds mother
+    liquor. On drying, the lithium carbonate dissolved
     in that liquor joins the product, and its Na, K and Cl solidify with it. Ca
     and Mg slipping from upstream also report to the solids, and carbonate closes
     the charge balance.

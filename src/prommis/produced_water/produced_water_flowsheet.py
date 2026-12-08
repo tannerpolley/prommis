@@ -74,11 +74,7 @@ import pyomo.environ as pe
 
 from idaes.core.util.model_statistics import degrees_of_freedom
 
-from prommis.produced_water.finishing.finishing import (
-    HOURS,
-    _add_reactive_flash,
-    failed_checks,
-)
+from prommis.produced_water.finishing.finishing import HOURS, failed_checks
 
 # Plotting helpers are re-exported for the tutorial's ``pw.plot_*`` calls.
 # pylint: disable-next=unused-import
@@ -312,7 +308,7 @@ def add_finishing_package(
     finishing_return_route="none",
     bleed_return=None,
     square_start=None,
-    flash_builder=_add_reactive_flash,
+    flash_builder=None,
 ):
     """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
 
@@ -346,13 +342,19 @@ def build(
     capacity_m3_h=1000,
     square_start=False,
     bleed_return=None,
-    flash_builder=_add_reactive_flash,
+    flash_builder=None,
 ):
     """Build the complete upstream + finishing plant onto ``model`` (creating one if omitted).
 
     Pass a Pyomo ``ConcreteModel`` as ``model`` (standard IDAES/PrOMMiS pattern), plus optional
     ``brine`` (:class:`BrineFeed` or ``{ion: mg_L}`` dict), ``site``, ``solvent``
     (:class:`SolventSystem`), or ``stages`` to customize the plant.
+
+    When the installed IDAES ``Flash`` accepts ``phase_outlet_map``, the two finishing
+    flashes are IDAES ``Flash`` units on the ePC-SAFT electrolyte property package and the
+    economizer is an IDAES ``HeatExchanger``. Otherwise the finishing train uses the
+    reactive electrolyte flash and the algebraic economizer. ``flash_builder`` overrides
+    the choice.
     """
     model = build_upstream(
         model,

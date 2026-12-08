@@ -7,19 +7,19 @@
 """Unit models for produced-water lithium recovery."""
 
 from prommis.produced_water.unit_models.carbonate_finishing_units import (
-    CakeWasher,
-    CarbonateProductDryer,
     IonExchangePolisher,
     SensibleEconomizer,
+    SolidDryer,
+    SolidWasher,
 )
 from prommis.produced_water.unit_models.reactive_electrolyte_flash import (
     ReactiveElectrolyteFlash,
 )
 
 __all__ = [
-    "CakeWasher",
-    "CarbonateProductDryer",
     "IonExchangePolisher",
     "ReactiveElectrolyteFlash",
     "SensibleEconomizer",
+    "SolidDryer",
+    "SolidWasher",
 ]

@@ -24,10 +24,10 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 import pytest
 
 from prommis.produced_water.unit_models.carbonate_finishing_units import (
-    CakeWasher,
-    CarbonateProductDryer,
     IonExchangePolisher,
     SensibleEconomizer,
+    SolidDryer,
+    SolidWasher,
 )
 
 FEED_T_Y = 17373.584846900623
@@ -150,7 +150,7 @@ def _exact(value):
 @pytest.mark.component
 def test_cake_washer():
     m = _flowsheet()
-    m.fs.washer = CakeWasher()
+    m.fs.washer = SolidWasher()
     _feed(m.fs, "s1", m.fs.washer.inlet, lce_kg_h=CRUDE_KG_H, mother_mol_kg=MOTHER)
     _solve(m)
 
@@ -245,7 +245,7 @@ def _check_dryer(dryer, case):
 def test_carbonate_product_dryer(name):
     case = CASES[name]
     m = _flowsheet()
-    m.fs.dryer = CarbonateProductDryer()
+    m.fs.dryer = SolidDryer()
     _feed_dryer(m.fs, case)
     slip = {ion: 0.01 * load for ion, load in HARDNESS.items()}
     _feed(m.fs, "slip", m.fs.dryer.hardness_inlet, hardness_kg_h=slip)
@@ -261,10 +261,10 @@ def test_carbonate_product_dryer(name):
 def test_initialize():
     case = CASES["optimum"]
     m = _flowsheet()
-    m.fs.washer = CakeWasher()
+    m.fs.washer = SolidWasher()
     m.fs.ix = IonExchangePolisher(liquor_species=SPECIES)
     m.fs.hx = SensibleEconomizer(liquor_species=SPECIES)
-    m.fs.dryer = CarbonateProductDryer(max_Na_mg_kg=1)
+    m.fs.dryer = SolidDryer(max_Na_mg_kg=1)
 
     m.fs.washer.crude_lce_kg_h[0].set_value(CRUDE_KG_H)
     m.fs.washer.initialize()
@@ -313,7 +313,14 @@ def test_matches_finishing_flowsheet(name):
     # pylint: disable-next=import-outside-toplevel
     from prommis.produced_water.finishing import finishing
 
-    reference = finishing.build_model(FEED_T_Y, GATE_USD_T, MOTHER)
+    # The algebraic economizer belongs to the reactive-flash finishing train.
+    reference = finishing.build_model(
+        FEED_T_Y,
+        GATE_USD_T,
+        MOTHER,
+        # pylint: disable-next=protected-access
+        flash_builder=finishing._add_reactive_flash,
+    )
     ref = reference.fs
     if name == "baseline":
         for var, value in (
@@ -351,10 +358,10 @@ def test_matches_finishing_flowsheet(name):
     }
 
     m = _flowsheet()
-    m.fs.washer = CakeWasher()
+    m.fs.washer = SolidWasher()
     m.fs.ix = IonExchangePolisher(liquor_species=species)
     m.fs.hx = SensibleEconomizer(liquor_species=species)
-    m.fs.dryer = CarbonateProductDryer()
+    m.fs.dryer = SolidDryer()
     _feed(m.fs, "crude", m.fs.washer.inlet, lce_kg_h=CRUDE_KG_H, mother_mol_kg=MOTHER)
     _feed(m.fs, "filtrate", m.fs.ix.inlet, volume_m3=volume, species_mol=amounts)
     for ion, load in HARDNESS.items():

@@ -17,7 +17,6 @@ from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
 from prommis.produced_water.finishing.finishing import (
     HOURS,
     LATENT,
-    _add_reactive_flash,
     build_model,
     solve_model,
     water_saturation_bar,
@@ -131,7 +130,7 @@ def add_finishing_package(
     bleed_return: Literal["none", "extraction", "carbonation"] = "none",
     bleed_return_fraction: float = 0.0,
     square=None,
-    flash_builder=_add_reactive_flash,
+    flash_builder=None,
 ):
     """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
 
