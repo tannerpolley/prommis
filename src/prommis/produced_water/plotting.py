@@ -526,15 +526,20 @@ def plot_flowsheet(
     subtitle=None,
     feed_label="Produced water",
     product_label="Battery-grade\nLi₂CO₃",
-    figsize=(11.2, 5.5),
+    figsize=None,
     ax=None,
     show=True,
+    model=None,
+    row=None,
 ):
     """Render the unified 10-unit produced-water lithium PFD with optional spotlighting.
 
     Draws crisp equipment symbols directly on the flow lines with filled-blue unit pills
     for ePC-SAFT equilibrium units, outlined white pills for algebraic balance units, and
     a quiet dashed frame around the modular, extraction-agnostic finishing package.
+
+    Pass a solved ``model`` (and optionally its ``row`` from ``solve_system``) to stamp the
+    numbered streams S1-S12 of ``detailed_stream_table`` on the PFD with solved callouts.
     """
     import matplotlib.pyplot as plt
     from matplotlib.patches import FancyBboxPatch
@@ -563,12 +568,13 @@ def plot_flowsheet(
 
     with plt.rc_context(_base_rc()):
         if ax is None:
-            fig, ax = plt.subplots(figsize=figsize, dpi=180)
+            default_size = (11.2, 5.5) if model is None else (11.2, 6.75)
+            fig, ax = plt.subplots(figsize=figsize or default_size, dpi=180)
         else:
             fig = ax.figure
 
         ax.set_xlim(0.0, 13.15)
-        ax.set_ylim(-0.05, 6.45 if title else 5.80)
+        ax.set_ylim(-0.05 if model is None else -1.55, 6.45 if title else 5.80)
         ax.set_aspect("equal")
         ax.axis("off")
 
@@ -584,6 +590,11 @@ def plot_flowsheet(
         def hw(key):
             return icon_half_w[_UNIT_MAP[key].icon]
 
+        if model is not None and title and subtitle is None and row:
+            subtitle = (
+                f"Delivered cost {_usd(row['total_usd_t'])}/t LCE  ·  "
+                f"{row['purity_pct']:.3f} wt% Li₂CO₃  ·  {row['Na_ppm']:.1f} ppm Na"
+            )
         if title:
             ax.text(
                 0.22,
@@ -1068,10 +1079,224 @@ def plot_flowsheet(
                 zorder=2.7,
             )
 
+        if model is not None:
+            _annotate_streams(ax, model, row, center, hw)
+
         fig.tight_layout(pad=0.32)
         if show:
             plt.show()
         return fig, ax
+
+
+def _annotate_streams(ax, model, row, center, hw):
+    """Stamp numbered stream badges and a row of solved callout cards on the PFD."""
+    from matplotlib.patches import FancyBboxPatch
+
+    from prommis.produced_water.produced_water_flowsheet import detailed_stream_table
+
+    table = detailed_stream_table(model, row)
+
+    def badge_width(label):
+        return 0.13 + 0.09 * len(label)
+
+    data = {name.split()[0]: table[name] for name in table.columns}
+
+    def badge(x, y, label):
+        # A fixed-size patch: text bounding boxes undersize these bold glyphs.
+        width, height = badge_width(label), 0.19
+        ax.add_patch(
+            FancyBboxPatch(
+                (x - width / 2, y - height / 2),
+                width,
+                height,
+                boxstyle="round,pad=0.0,rounding_size=0.05",
+                facecolor=_PALETTE["ink"],
+                edgecolor=_PALETTE["bg"],
+                linewidth=1.0,
+                zorder=6,
+            )
+        )
+        ax.text(
+            x,
+            y,
+            label,
+            fontsize=6.4,
+            fontweight="bold",
+            color="#FFFFFF",
+            ha="center",
+            va="center",
+            zorder=7,
+            parse_math=False,
+        )
+
+    ex_x, ex_y = center("extract")
+    carb_x, carb_y = center("carbonate")
+    hr_x, hr_y = center("hot_recryst")
+    organic_x = (ex_x + hw("extract") + center("strip")[0] - hw("strip")) / 2
+    pipe_mid = {
+        u: (center(u)[0] + hw(u) + center(v)[0] - hw(v)) / 2
+        for u, v in (
+            ("strip", "clean"),
+            ("clean", "evaporate"),
+            ("evaporate", "carbonate"),
+        )
+    }
+
+    # Unit outlets missing from the base PFD: the carbonation purge returned to the SX
+    # feed and the finishing purge bled from the hot decarbonation liquor.
+    purge_y, purge_x = 5.16, 1.80
+    ax.plot(
+        [carb_x, carb_x, purge_x],
+        [carb_y + 0.42, purge_y, purge_y],
+        color=_PALETTE["muted"],
+        lw=1.2,
+        ls=(0, (4, 2.2)),
+        zorder=2.4,
+    )
+    _draw_poly_arrow(
+        ax,
+        [(purge_x, purge_y), (purge_x, ex_y + 0.14)],
+        color=_PALETTE["muted"],
+        lw=1.2,
+        ls=(0, (4, 2.2)),
+        mutation_scale=10,
+        zorder=2.4,
+    )
+    bleed_x = hr_x + 0.34
+    _draw_poly_arrow(
+        ax,
+        [(bleed_x, hr_y + 0.26), (bleed_x, 2.12)],
+        color=_PALETTE["muted"],
+        lw=1.2,
+        mutation_scale=10,
+        zorder=2.4,
+    )
+    for text, x, y in (
+        ("Mother-liquor purge to SX feed", 5.80, purge_y),
+        ("Purge", bleed_x + 0.26, 2.24),
+    ):
+        ax.text(
+            x,
+            y,
+            text,
+            fontsize=7.2,
+            color=_PALETTE["muted"],
+            ha="left",
+            va="center",
+            parse_math=False,
+            bbox=dict(boxstyle="round,pad=0.1", facecolor=_PALETTE["bg"], lw=0),
+            zorder=2.6,
+        )
+
+    for label, x, y in (
+        ("S1", 1.02, ex_y + 0.12),
+        ("S2", 1.38, ex_y - 0.12),
+        ("S3", organic_x, ex_y + 0.11),
+        ("S4", organic_x, ex_y - 0.11),
+        ("S5", pipe_mid["strip"], ex_y),
+        ("S6", pipe_mid["clean"], ex_y),
+        ("S7", pipe_mid["evaporate"], ex_y),
+        ("S8", 5.50, purge_y),
+        ("S9", 9.20, 3.12),
+        ("S10", (center("cold_bicarb")[0] + center("ix_resin")[0]) / 2, hr_y),
+        ("S11", bleed_x, 2.24),
+        ("S12", 12.20, hr_y),
+    ):
+        badge(x, y, label)
+
+    li = {k: v["Li flow (kg/h)"] for k, v in data.items()}
+    product = [f"{data['S12']['Li₂CO₃(s) (kg/h)']:,.0f} kg/h Li₂CO₃"]
+    if row and "purity_pct" in row:
+        product.append(f"{row['purity_pct']:.3f} wt% · {row['Na_ppm']:.1f} ppm Na")
+    if row and "total_usd_t" in row:
+        product.append(f"{_usd(row['total_usd_t'])}/t LCE delivered")
+    s11 = data["S11"]
+    cards = (
+        (
+            "S1",
+            "Raw brine",
+            [
+                f"{data['S1']['Volumetric flow (m³/h)']:,.0f} m³/h",
+                f"{li['S1']:,.1f} kg/h Li",
+            ],
+        ),
+        (
+            "S2",
+            "Raffinate",
+            [
+                f"{100 * (1 - li['S2'] / li['S1']):.1f}% of feed Li extracted",
+                f"{li['S2']:,.1f} kg/h Li",
+            ],
+        ),
+        (
+            "S5",
+            "Strip liquor",
+            [
+                f"{li['S5']:,.1f} kg/h Li",
+                f"{data['S5']['Li concentration (mg/L)']:,.0f} mg/L Li",
+            ],
+        ),
+        (
+            "S9",
+            "Crude Li₂CO₃",
+            [
+                f"{data['S9']['Li₂CO₃(s) (kg/h)']:,.0f} kg/h",
+                f"{li['S9']:,.1f} kg/h Li",
+            ],
+        ),
+        (
+            "S11",
+            "Finishing purge",
+            [
+                f"{100 * pe.value(model.fs.decarbonation.bleed):.2f}% bleed",
+                f"{s11['Volumetric flow (m³/h)']:,.2f} m³/h · {li['S11']:,.1f} kg/h Li",
+            ],
+        ),
+        ("S12", "Battery-grade", product),
+    )
+    x0, x1, gap = 0.22, 12.96, 0.12
+    width = (x1 - x0 - gap * (len(cards) - 1)) / len(cards)
+    top, height = -0.28, 1.18
+    for i, (label, name, lines) in enumerate(cards):
+        left = x0 + i * (width + gap)
+        ax.add_patch(
+            FancyBboxPatch(
+                (left, top - height),
+                width,
+                height,
+                boxstyle="round,pad=0.0,rounding_size=0.10",
+                facecolor="#F8FAFC",
+                edgecolor=_PALETTE["rule_strong"],
+                linewidth=0.9,
+                zorder=3,
+            )
+        )
+        badge_w = badge_width(label)
+        badge(left + 0.14 + badge_w / 2, top - 0.22, label)
+        ax.text(
+            left + 0.26 + badge_w,
+            top - 0.22,
+            name,
+            fontsize=7.8,
+            fontweight="bold",
+            color=_PALETTE["ink"],
+            ha="left",
+            va="center",
+            zorder=4,
+            parse_math=False,
+        )
+        for j, line in enumerate(lines):
+            ax.text(
+                left + 0.14,
+                top - 0.52 - 0.25 * j,
+                line,
+                fontsize=7.3,
+                color=_PALETTE["ink_secondary"],
+                ha="left",
+                va="center",
+                zorder=4,
+                parse_math=False,
+            )
 
 
 def _draw_benchmarks(ax, benchmarks):

@@ -7,6 +7,7 @@
 """Tests for the produced-water lithium solvent-extraction flowsheet."""
 
 import csv
+import math
 import os
 from types import SimpleNamespace
 
@@ -185,6 +186,53 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
     assert len(inputs) >= 30
     assert any("O_A" in item["Input"] for item in inputs)
     assert any("BuPhen" in item["Input"] for item in inputs)
+    check_detailed_stream_table(model, row, streams)
+
+
+def check_detailed_stream_table(model, row, streams):
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    table = plant.detailed_stream_table(model, row)
+    assert [name.split()[0] for name in table.columns] == [
+        f"S{i}" for i in range(1, 13)
+    ]
+    numbers = [v for v in table.drop(index="Phase").to_numpy().ravel() if v != "—"]
+    assert all(isinstance(v, float) and math.isfinite(v) for v in numbers)
+    li = {name.split()[0]: kg for name, kg in table.loc["Li flow (kg/h)"].items()}
+    li_per_lce = 2 * 6.941 / 73.891
+    fs = model.fs
+    # Lithium closes over extraction, strip, carbonation, and finishing.
+    returned = pe.value(fs.mother_liquor_return.fraction)
+    assert li["S1"] + returned * li["S8"] + li["S4"] == pytest.approx(
+        li["S2"] + li["S3"], rel=1e-6
+    )
+    assert li["S3"] == pytest.approx(li["S4"] + li["S5"], rel=1e-6)
+    assert li["S6"] == li["S7"]
+    finishing_return = fs.component("finishing_return")
+    bleed_li = 0.0
+    if finishing_return is not None:
+        capacity_l_h = model.unified_candidate["objective"]["capacity_m3_h"] * 1000
+        bleed_li = pe.value(finishing_return.stream["Li"]) * capacity_l_h * 6.941e-3
+    assert li["S7"] + bleed_li == pytest.approx(li["S8"] + li["S9"], rel=1e-4)
+    wash_li = row["wash_loss_kg_h"] * li_per_lce
+    assert li["S9"] == pytest.approx(li["S11"] + li["S12"] + wash_li, rel=1e-4)
+    assert li["S11"] == pytest.approx(row["purge_loss_kg_h"] * li_per_lce, rel=1e-4)
+    product = table["S12 Battery-grade Li2CO3"]
+    assert product["Li₂CO₃ purity (wt%)"] == row["purity_pct"]
+    assert product["Li₂CO₃(s) (kg/h)"] == pytest.approx(row["dry_product_kg_h"])
+    assert product["Total mass flow (kg/h)"] == pytest.approx(
+        row["dry_product_kg_h"] / (row["purity_pct"] / 100), rel=1e-9
+    )
+    assert li["S1"] == pytest.approx(streams[0]["Li (kg/h)"], abs=0.01)
+    assert table.loc["LiB2A (kg/h)", "S1 Raw brine"] == "—"
+
+    fig, _ = plant.plot_flowsheet(model=model, row=row, title="Solved", show=False)
+    texts = {t.get_text() for t in fig.axes[0].texts}
+    assert {f"S{i}" for i in range(1, 13)} <= texts
+    assert any(f"{row['Na_ppm']:.1f} ppm Na" in t for t in texts)
+    plt.close(fig)
 
 
 @pytest.mark.unit

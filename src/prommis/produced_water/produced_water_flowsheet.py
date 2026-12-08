@@ -854,6 +854,208 @@ def stream_table(model, row=None):
     ]
 
 
+_SPECIES_LABELS = {
+    "water": "H₂O",
+    "H2O": "H₂O",
+    "lithium-cation": "Li⁺",
+    "Li": "Li⁺",
+    "sodium-cation": "Na⁺",
+    "Na": "Na⁺",
+    "potassium-cation": "K⁺",
+    "magnesium-cation": "Mg²⁺",
+    "calcium-cation": "Ca²⁺",
+    "strontium-cation": "Sr²⁺",
+    "chloride-anion": "Cl⁻",
+    "Cl": "Cl⁻",
+    "hydrogen-cation": "H⁺",
+    "hydronium-cation": "H₃O⁺",
+    "hydroxide-anion": "OH⁻",
+    "carbonate-anion": "CO₃²⁻",
+    "C": "CO₃²⁻",  # upstream liquor carries dissolved carbon as carbonate
+    "bicarbonate-anion": "HCO₃⁻",
+    "carbon-dioxide": "CO₂(aq)",
+    "Li2CO3": "Li₂CO₃(s)",
+    "lib2a": "LiB2A",
+    "naa": "NaA",
+    "mga2": "MgA2",
+    "caa2": "CaA2",
+    "sra2": "SrA2",
+    "ha": "HA",
+    "buphen": "BuPhen",
+    "diluent": "Diluent",
+}
+
+
+def detailed_stream_table(model, row=None):
+    """Return a stream table of conditions, lithium quality, and species flows for streams S1-S12.
+
+    Columns follow the numbered streams on ``plot_flowsheet(model=...)``. Species flows are in
+    kg/h; ``—`` marks a species or property the model does not track for that stream. Pass the
+    solved ``row`` from :func:`solve_system` to report the finished-product purity and impurities.
+    """
+    import pandas as pd
+
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_acc
+    from prommis.produced_water.finishing.finishing import water_saturation_bar
+    from prommis.produced_water.process import carbonation as crude
+    from prommis.produced_water.process import waters as brines
+
+    V = pe.value
+    fs, case = model.fs, model.case
+    q = float(model.unified_candidate["objective"]["capacity_m3_h"]) * 1000.0  # L/h
+    w_mw = brines.WATER_MOLAR_MASS_KG
+    g = {e: brines.MOLAR_MASS[e] / 1000 for e in ("H", "O", "C")}
+    mw = {  # kg/mol
+        "H₂O": w_mw,
+        **{
+            _SPECIES_LABELS[s]: brines.MOLAR_MASS[e] / 1000
+            for s, e in (
+                ("lithium-cation", "Li"),
+                ("sodium-cation", "Na"),
+                ("potassium-cation", "K"),
+                ("magnesium-cation", "Mg"),
+                ("calcium-cation", "Ca"),
+                ("strontium-cation", "Sr"),
+                ("chloride-anion", "Cl"),
+            )
+        },
+        "H⁺": g["H"],
+        "H₃O⁺": 3 * g["H"] + g["O"],
+        "OH⁻": g["H"] + g["O"],
+        "CO₃²⁻": g["C"] + 3 * g["O"],
+        "HCO₃⁻": brines.MOLAR_MASS["HCO3"] / 1000,
+        "CO₂(aq)": g["C"] + 2 * g["O"],
+        "Li₂CO₃(s)": 2 * brines.MOLAR_MASS["Li"] / 1000 + g["C"] + 3 * g["O"],
+        "HA": d2_acc.MOLAR_MASS_KG_MOL["D2EHDTPA"],
+    }
+    mixture = case.chemistry.mixture
+    for s, m_kg in zip(mixture.component_ids, mixture.parameters.molar_masses):
+        if s in case.chemistry.supports[1]:
+            mw[_SPECIES_LABELS[s]] = m_kg
+
+    def kg_h(amounts, scale=q):
+        """Species kg/h from mol per scale unit (mol per raw litre by default)."""
+        flows = {}
+        for s, n in amounts.items():
+            label = _SPECIES_LABELS[s]
+            flows[label] = flows.get(label, 0.0) + V(n) * scale * mw[label]
+        return flows
+
+    aq_species = case.chemistry.supports[0]
+    n_stages = len(fs.stages)
+    raffinate = kg_h({s: fs.stage[n_stages].outlet[s] for s in aq_species})
+    for label, kg in kg_h(getattr(fs, "raffinate_entrained_organic", {})).items():
+        raffinate[label] = raffinate.get(label, 0.0) + kg
+    strip_liquor = kg_h(fs.strip.aqueous_out)
+    strip_liquor["H₂O"] = V(fs.strip.preparation["strip_liquor_water_kg"]) * q
+    strip_liquor.update(kg_h(fs.organic_recycle.strip_loss))  # entrained organic
+    cleanup_water = fs.cleanup.water
+    cleaned = kg_h(fs.cleanup.liquor)
+    concentrate = dict(cleaned)
+    cleaned["H₂O"] = V(cleanup_water["combined_filtrate_water_kg"]) * q
+    concentrate["H₂O"] = V(cleanup_water["concentrate_water_kg"]) * q
+
+    # Finishing flashes are solved per batch; the circulation sets batches per hour.
+    cold, hot = fs.bicarbonation, fs.decarbonation
+    batches = 1000 * V(cold.circulation)
+    liquid_ids = [
+        key[1]
+        for kind, key in hot.hot.outputs
+        if kind == "phase_comp_amount" and key[0] == "L"
+    ]
+    bicarb = kg_h({i: cold.component(f"filtrate_{i}") for i in liquid_ids}, batches)
+    bicarb_m3_h = V(cold.filtrate_volume_m3) * batches
+    bleed = V(hot.bleed)
+    purge_m3_h = V(hot.mother_liquid_m3_h) * bleed / (1 - bleed)
+    liquid = hot.hot.outputs
+    hot_liquid = {i: V(liquid["phase_comp_amount", ("L", i)]) for i in liquid_ids}
+    # Hot-flash batches per hour leaving as purge, from the Li concentration of the hot liquor.
+    purge_batches = (
+        purge_m3_h * 1000 * V(hot.mother_li_mol_l) / hot_liquid["lithium-cation"]
+    )
+    purge = kg_h(hot_liquid, purge_batches)
+
+    crude_kg_h = V(fs.crude_kg_h)
+    dry_kg_h = V(hot.cake_lce_kg_h)
+    product = {"Li₂CO₃(s)": dry_kg_h}
+    quality = {}
+    if row and "purity_pct" in row:
+        solids_kg_h = dry_kg_h / (row["purity_pct"] / 100)
+        for key, label in (
+            ("Na", "Na⁺"),
+            ("K", "K⁺"),
+            ("Cl", "Cl⁻"),
+            ("Ca", "Ca²⁺"),
+            ("Mg", "Mg²⁺"),
+            ("carbonate", "CO₃²⁻"),
+        ):
+            product[label] = row[f"{key}_ppm"] * 1e-6 * solids_kg_h
+            if key != "carbonate":
+                quality[f"{key} in product solids (ppm)"] = row[f"{key}_ppm"]
+        quality["Li₂CO₃ purity (wt%)"] = row["purity_pct"]
+
+    # Conditions (°C, bar) exist only where a unit model sets them.
+    sx = (case.chemistry.problem.T - 273.15, case.chemistry.problem.P / 1e5)
+    crude_tp = (
+        case.process_assumptions["carbonation_temperature_k"] - 273.15,
+        crude.PRESSURE_PA / 1e5,
+    )
+    hot_c = V(hot.th)
+    hot_tp = (hot_c, water_saturation_bar(hot_c) + V(hot.excess))
+    unset = (None, None)
+    recycle = fs.organic_recycle
+    loaded_l = V(recycle.loaded_volume_l)
+    barren_l = loaded_l - V(recycle.strip_entrained_volume_l)
+    strip_l = V(fs.strip.preparation["outlet_volume_l"])
+    loaded = kg_h(fs.strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp)
+    crude_purge = kg_h(fs.carbonation.splitter.purge_state[0].flow_mol_comp)
+    aq, org, solid = "Liquid (aq)", "Liquid (org)", "Solid"
+    m3 = q / 1000  # m³/h per litre of raw brine
+    streams = {  # name: (phase, (°C, bar), m³/h, species kg/h, quality)
+        "S1 Raw brine": (aq, sx, m3, kg_h(case.feeds[0]), {}),
+        "S2 Raffinate": (aq, sx, V(fs.aqueous_volume) * m3, raffinate, {}),
+        "S3 Loaded organic": (org, sx, loaded_l * m3, loaded, {}),
+        "S4 Barren organic": (org, sx, barren_l * m3, kg_h(recycle.returned), {}),
+        "S5 Strip liquor": (aq, unset, strip_l * m3, strip_liquor, {}),
+        "S6 Cleaned liquor": (aq, unset, None, cleaned, {}),
+        "S7 MVR concentrate": (aq, unset, None, concentrate, {}),
+        "S8 Carbonation purge": (aq, crude_tp, None, crude_purge, {}),
+        "S9 Crude Li2CO3": (solid, crude_tp, None, {"Li₂CO₃(s)": crude_kg_h}, {}),
+        "S10 Bicarb filtrate": (aq, (V(cold.tc), V(cold.pc)), bicarb_m3_h, bicarb, {}),
+        "S11 Finishing purge": (aq, hot_tp, purge_m3_h, purge, {}),
+        "S12 Battery-grade Li2CO3": (solid, unset, None, product, quality),
+    }
+
+    li_mass = {"Li⁺": 1.0, "LiB2A": mw["Li⁺"] / mw["LiB2A"]}
+    li_mass["Li₂CO₃(s)"] = 2 * mw["Li⁺"] / mw["Li₂CO₃(s)"]
+    na_mass = {"Na⁺": 1.0, "NaA": mw["Na⁺"] / mw["NaA"]}
+    species_order = list(dict.fromkeys(_SPECIES_LABELS.values()))
+    tracked = [s for s in species_order if any(s in v[3] for v in streams.values())]
+    quality_rows = [
+        "Li₂CO₃ purity (wt%)",
+        *(f"{e} in product solids (ppm)" for e in ("Na", "K", "Cl", "Ca", "Mg")),
+    ]
+    columns = {}
+    for name, (phase, (t_c, p_bar), m3_h, flows, extra) in streams.items():
+        li = sum(kg * li_mass.get(s, 0.0) for s, kg in flows.items())
+        na = sum(kg * na_mass.get(s, 0.0) for s, kg in flows.items())
+        liquid = phase != solid
+        column = {
+            "Phase": phase,
+            "Temperature (°C)": t_c,
+            "Pressure (bar)": p_bar,
+            "Volumetric flow (m³/h)": m3_h,
+            "Total mass flow (kg/h)": sum(flows.values()),
+            "Li flow (kg/h)": li,
+            "Li concentration (mg/L)": li / m3_h * 1000 if m3_h else None,
+            "Na/Li mass ratio (kg/kg)": na / li if liquid else None,
+            **{r: extra.get(r) for r in quality_rows},
+            **{f"{s} (kg/h)": flows.get(s) for s in tracked},
+        }
+        columns[name] = {k: "—" if v is None else v for k, v in column.items()}
+    return pd.DataFrame(columns)
+
+
 def display_results(row, model=None):
     """Print key product purity, lithium recovery, and degree-of-freedom metrics."""
     print(f"Product purity:          {row['purity_pct']:.3f} wt% Li2CO3")
