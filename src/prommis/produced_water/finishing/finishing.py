@@ -11,6 +11,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyomo.environ as pe
+from pyomo.network import Arc
+from pyomo.util.calc_var_value import calculate_variable_from_constraint
+
+from idaes.core.util.initialization import propagate_state
 
 from prommis.produced_water.finishing.accounts import (
     HOURS,
@@ -20,39 +24,58 @@ from prommis.produced_water.finishing.accounts import (
 from prommis.produced_water.finishing.connections import (
     connect,
     finishing_flowsheet,
+    outlet,
+    port,
+    view,
+)
+from prommis.produced_water.unit_models import (
+    CakeWasher,
+    CarbonateProductDryer,
+    IonExchangePolisher,
+    ReactiveElectrolyteFlash,
+    SensibleEconomizer,
 )
 
 K_FIT = 0.2872902673678629
 V = pe.value
+u = pe.units
+KG_H = u.kg / u.hr
+M3_H = u.m**3 / u.hr
+MOL_L = u.mol / u.L
+# Ca and Mg carried with the crude cake, kg per kg LCE.
+HARDNESS = {"Ca": 0.00012, "Mg": 0.00008}
 
 
 def water_saturation_bar(temperature_c):
     return 10 ** (8.07131 - 1730.63 / (233.426 + temperature_c)) * 0.00133322368
 
 
+def _alias(block, name, target):
+    """Name ``target`` on ``block`` without declaring a second component."""
+    object.__setattr__(block, name, target)
+
+
 def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
+    """Build the cold flash, IX polishing, economizer and hot flash liquor train.
+
+    The hardness load and the hot side of the economizer stay fixed until
+    ``build_model`` connects them.
+    """
     try:
         from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, C, K, W
         from epcsaft.examples.li_bicarbonate.model import case as bicarbonate_case
-        from epcsaft_pse import EpcsaftBlock
     except ModuleNotFoundError as exc:
-        if exc.name not in {"epcsaft", "epcsaft_pse"}:
+        if exc.name != "epcsaft":
             raise
         raise ModuleNotFoundError(
             "Install the lithium tutorial environment (lithium_setup.md)."
         ) from exc
 
-    fs.bicarbonation.tc = pe.Var(bounds=(15, 30), initialize=20)
-    fs.decarbonation.th = pe.Var(bounds=(80, 95), initialize=90)
-    fs.bicarbonation.pc = pe.Var(bounds=(1, 8.1), initialize=5)
     # Wet CO2 headspace above a condenser under pressure or mild vacuum.
     # Parameterize away from pure steam. Actual partial pressures come from VLE.
     # For a prescribed headspace, start from its requested CO2 partial
     # pressure above water saturation. VLE determines the actual partial pressure.
-    fs.decarbonation.excess = pe.Var(
-        bounds=(0.008, 0.85), initialize=0.32 if hot_pco2 is None else hot_pco2
-    )
-    ph = water_saturation_bar(fs.decarbonation.th) + fs.decarbonation.excess
+    excess = 0.32 if hot_pco2 is None else hot_pco2
     model, cp = bicarbonate_case(
         293.15,
         5e5,
@@ -63,89 +86,119 @@ def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
     )
     _, hp = bicarbonate_case(
         363.15,
-        V(ph) * 1e5,
+        (water_saturation_bar(90) + excess) * 1e5,
         interaction=interaction,
         nacl=0.025,
         kcl=0.0002,
         extended_temperature=True,
     )
     ids = model.component_ids
-    feed = dict.fromkeys(ids, 0.0)
-    feed.update({W: 1 / model.parameters.molar_masses[0], LI: 4.0, C: 2.0, GAS: 3.0})
-    fs.bicarbonation.na = pe.Var(bounds=(1e-9, 0.15), initialize=0.025)
-    fs.bicarbonation.cl = pe.Var(bounds=(1e-9, 0.15), initialize=0.015)
-    fs.bicarbonation.k = pe.Var(bounds=(1e-12, 0.1), initialize=0.0002)
-    feed.update(
-        {
-            NA: fs.bicarbonation.na,
-            CL: fs.bicarbonation.cl,
-            K: fs.bicarbonation.k,
-            C: 2 + (fs.bicarbonation.na + fs.bicarbonation.k - fs.bicarbonation.cl) / 2,
-        }
+    flash = dict(
+        model=model,
+        counter_ion=LI,
+        identity_component=W,
+        vapor_species=(W, GAS),
+        solid_species=("Li2CO3",),
+        derivatives=derivatives,
     )
+    fs.bicarbonation = cold = ReactiveElectrolyteFlash(problem=cp, **flash)
+    fs.ix_polishing = ix = IonExchangePolisher(liquor_species=ids)
+    fs.economizer = hx = SensibleEconomizer(liquor_species=ids)
+    fs.decarbonation = hot = ReactiveElectrolyteFlash(problem=hp, **flash)
 
-    def block(owner, name, t, p, problem, feed):
-        state = dict(temperature=t + 273.15, pressure=p * 1e5)
-        outputs = {("phase_comp_amount", ("L", i)): None for i in ids}
-        outputs.update({("phase_comp_amount", ("V", i)): None for i in (W, GAS)})
-        outputs["solid_amount", "Li2CO3"] = None
-        b = EpcsaftBlock(
-            model=model,
-            mode="equilibrium",
-            problem=problem,
-            state=state,
-            composition=feed,
-            outputs=outputs,
-            counter_ion=LI,
-            identity_component=W,
-            basis="mol",
-            derivatives=derivatives,
+    cold.tc = pe.Var(bounds=(15, 30), initialize=20)
+    cold.pc = pe.Var(bounds=(1, 8.1), initialize=5)
+    hot.th = pe.Var(bounds=(80, 95), initialize=90)
+    hot.excess = pe.Var(bounds=(0.008, 0.85), initialize=excess)
+    ph = water_saturation_bar(hot.th) + hot.excess
+    for flash_unit, t, p in ((cold, cold.tc, cold.pc), (hot, hot.th, ph)):
+        flash_unit.temperature_eq = pe.Constraint(
+            expr=flash_unit.temperature == (t + 273.15) * u.K
         )
-        setattr(owner, name, b)
-        b.initialize()
-        liquid = {i: b.outputs["phase_comp_amount", ("L", i)] for i in ids}
-        gas, steam = (b.outputs["phase_comp_amount", ("V", i)] for i in (GAS, W))
-        density = EpcsaftBlock(
-            model=model,
-            state=state,
-            composition=liquid,
-            basis="mol",
-            outputs={("density", None): None},
-            counter_ion=LI,
-            derivatives=derivatives,
-        )
-        setattr(owner, name + "_density", density)
-        density.initialize()
-        volume = sum(liquid.values()) / density.outputs["density", None]
-        return liquid, volume / pe.units.m**3, gas / pe.units.mol, steam / pe.units.mol
+        flash_unit.pressure_eq = pe.Constraint(expr=flash_unit.pressure == p * u.bar)
 
-    cold, vc, gc, wc = block(
-        fs.bicarbonation, "cold", fs.bicarbonation.tc, fs.bicarbonation.pc, cp, feed
-    )
-    # The EOS feed basis is one cold flash batch. IX trace metal removal
-    # and sodium release are included in the separate steady inventory below.
-    stream = {
-        "volume_m3": vc,
-        **{key: amount / pe.units.mol for key, amount in cold.items()},
-    }
-    for name, source, outlet, destination, inlet in (
-        ("cold_filtrate", fs.bicarbonation, "filtrate", fs.ix_polishing, "feed"),
-        ("polished_liquor", fs.ix_polishing, "outlet", fs.economizer, "cold_feed"),
-        ("preheated_liquor", fs.economizer, "cold_out", fs.decarbonation, "feed"),
+    # The EOS feed basis is one cold flash batch: 1 kg water, 4 mol Li with
+    # charge-balancing carbonate, 3 mol CO2 and the recycled brine salts.
+    feed = cold.feed_mol_comp
+    feed.fix(0)
+    feed[W].fix(1 / model.parameters.molar_masses[0])
+    feed[LI].fix(4.0)
+    feed[GAS].fix(3.0)
+    for name, i, upper, lower, start in (
+        ("na", NA, 0.15, 1e-9, 0.025),
+        ("cl", CL, 0.15, 1e-9, 0.015),
+        ("k", K, 0.1, 1e-12, 0.0002),
     ):
-        stream = connect(fs, name, source, outlet, destination, inlet, **stream).vars
-    hot_feed = {i: stream[i] for i in ids}
-    hot, vh, gh, wh = block(
-        fs.decarbonation, "hot", fs.decarbonation.th, ph, hp, hot_feed
+        feed[i].unfix()
+        feed[i].setlb(lower)
+        feed[i].setub(upper)
+        feed[i].set_value(start)
+        _alias(cold, name, feed[i])
+    feed[C].unfix()
+    cold.carbonate_feed = pe.Constraint(
+        expr=feed[C] == 2 * u.mol + (cold.na + cold.k - cold.cl) / 2
     )
-    fs.bicarbonation.compression = pe.Constraint(expr=fs.bicarbonation.pc >= ph + 0.001)
-    fs.bicarbonation.ppcold = pe.Expression(expr=fs.bicarbonation.pc * gc / (gc + wc))
-    fs.bicarbonation.cold_pressure = pe.Constraint(
-        expr=pe.inequality(1, fs.bicarbonation.ppcold, 8)
+
+    # IX trace metal removal and sodium release enter the separate steady
+    # inventory of build_model, which also connects the economizer hot side.
+    ix.hardness_load_kg_h.fix(0)
+    hx.liquid_in.fix()
+    hx.conc_in.fix()
+    hot.feed_volume_m3 = pe.Var(
+        initialize=1e-3, domain=pe.NonNegativeReals, units=u.m**3
     )
+    port(
+        cold,
+        "liquor_outlet",
+        volume_m3=cold.liquid_volume_m3,
+        species_mol={i: cold.liquid_mol_comp[i] for i in ids},
+    )
+    port(
+        hot,
+        "liquor_inlet",
+        volume_m3=hot.feed_volume_m3,
+        species_mol={i: hot.feed_mol_comp[i] for i in ids},
+    )
+    fs.cold_filtrate = Arc(source=cold.liquor_outlet, destination=ix.inlet)
+    fs.polished_liquor = Arc(source=ix.outlet, destination=hx.cold_inlet)
+    fs.preheated_liquor = Arc(source=hx.cold_outlet, destination=hot.liquor_inlet)
+    fs.economizer_temperatures = pe.Constraint(
+        fs.time,
+        ["hot", "cold"],
+        rule=lambda b, t, side: (
+            hx.temperature_hot_in[t] == hot.temperature
+            if side == "hot"
+            else hx.temperature_cold_in[t] == cold.temperature
+        ),
+    )
+    view(
+        ix,
+        "feed",
+        volume_m3=ix.volume_in[0] / u.m**3,
+        **{i: ix.species_mol_in[0, i] / u.mol for i in ids},
+    )
+    view(
+        cold,
+        "filtrate",
+        volume_m3=cold.liquid_volume_m3 / u.m**3,
+        **{i: cold.liquid_mol_comp[i] / u.mol for i in ids},
+    )
+    for flash_unit, name in ((cold, "cold"), (hot, "hot")):
+        _alias(flash_unit, name, flash_unit.equilibrium)
+        _alias(flash_unit, name + "_density", flash_unit.liquid_density)
+
+    initialize_liquor(fs)
+
+    vc = cold.liquid_volume_m3 / u.m**3
+    vh = hot.liquid_volume_m3 / u.m**3
+    gc, wc = (cold.vapor_mol_comp[i] / u.mol for i in (GAS, W))
+    gh, wh = (hot.vapor_mol_comp[i] / u.mol for i in (GAS, W))
+    cold.compression = pe.Constraint(expr=cold.pc >= ph + 0.001)
+    cold.ppcold = pe.Expression(expr=cold.pc * gc / (gc + wc))
+    cold.cold_pressure = pe.Constraint(expr=pe.inequality(1, cold.ppcold, 8))
     return (
-        cold[LI] * 0.036945 / pe.units.mol / vc,
-        hot[LI] * 0.036945 / pe.units.mol / vh,
+        cold.liquid_mol_comp[LI] * 0.036945 / u.mol / vc,
+        hot.liquid_mol_comp[LI] * 0.036945 / u.mol / vh,
         vc,
         vh,
         gh,
@@ -153,6 +206,32 @@ def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
         ph,
         ph * gh / (gh + wh),
     )
+
+
+def initialize_liquor(fs):
+    """Initialize the liquor train in flow order at the current controls and salts."""
+    from epcsaft.examples.li_bicarbonate.model import C
+
+    cold, ix, hx, hot = (
+        fs.bicarbonation,
+        fs.ix_polishing,
+        fs.economizer,
+        fs.decarbonation,
+    )
+    for flash in (cold, hot):
+        calculate_variable_from_constraint(flash.temperature, flash.temperature_eq)
+        calculate_variable_from_constraint(flash.pressure, flash.pressure_eq)
+    calculate_variable_from_constraint(cold.feed_mol_comp[C], cold.carbonate_feed)
+    for t in fs.time:
+        hx.temperature_hot_in[t].set_value(V(hot.temperature))
+        hx.temperature_cold_in[t].set_value(V(cold.temperature))
+    cold.initialize()
+    propagate_state(fs.cold_filtrate)
+    ix.initialize()
+    propagate_state(fs.polished_liquor)
+    hx.initialize()
+    propagate_state(fs.preheated_liquor)
+    hot.initialize()
 
 
 def build_model(
@@ -167,7 +246,7 @@ def build_model(
     wash_ratio=0.25,
     displacement=0.90,
     cake_load=1.0,
-    ix_slip=0.01
+    ix_slip=0.01,
 ):
     try:
         from epcsaft.examples.li_bicarbonate.model import (
@@ -192,189 +271,187 @@ def build_model(
     m = finishing_flowsheet(model)
     fs = m.fs
     c, r, vc, vh, gas, water, ph, pp = flashes(fs, hot_pco2, derivatives, interaction)
+    cold, ix, hx, hot = (
+        fs.bicarbonation,
+        fs.ix_polishing,
+        fs.economizer,
+        fs.decarbonation,
+    )
     if hot_pco2 is not None:
-        fs.decarbonation.fixed_headspace = pe.Constraint(expr=pp == hot_pco2)
-    fs.economizer.hx = pe.Var(bounds=(0.01, 0.97), initialize=0.7)
-    fs.decarbonation.bleed = pe.Var(bounds=(1e-6, 0.8), initialize=0.05)
+        hot.fixed_headspace = pe.Constraint(expr=pp == hot_pco2)
+    _alias(hx, "hx", hx.effectiveness[0])
+    hot.bleed = pe.Var(bounds=(1e-6, 0.8), initialize=0.05)
+    ix.divalent_slip.set_value(ix_slip)
     # Each hot-flash batch supplies aqueous mother liquor and dry crystals.
     # Equal cake wetness at wash inlet and product centrifuge.
     feed = feed_y * 1000 / HOURS
     held = 0.105 / 0.895
-    residual = held * (1 - displacement) * cake_load
-    fresh = feed * (1 - wash_ratio * 7.83 / 1000)
-    washed = connect(
+    fs.hot_wash = wash = CakeWasher(
+        wash_ratio=wash_ratio, displacement=displacement, cake_load=cake_load
+    )
+    fs.product_handling = dryer = CarbonateProductDryer()
+    outlet(
         fs,
-        "washed_cake",
-        fs.hot_wash,
-        "outlet",
-        fs.bicarbonation,
-        "feed",
-        lce_kg_h=fresh,
+        "crude_cake",
+        lce_kg_h=feed * KG_H,
+        mother_mol_kg={k: mother[k] * u.mol / u.kg for k in wash.ions},
     )
-    crystal = (
-        fs.decarbonation.hot.outputs["solid_amount", "Li2CO3"] * 0.07389 / pe.units.mol
-    )
+    fs.crude_feed = Arc(source=fs.crude_cake, destination=wash.inlet)
+    propagate_state(fs.crude_feed)
+    wash.initialize()
+    washed = connect(fs, "washed_cake", wash.outlet, cold, "cake_feed")
+    fresh = washed.lce_kg_h[0] / KG_H
+    crystal = hot.solid_mol_comp["Li2CO3"] * 0.07389 / u.mol
     cake = crystal * held / 1000
-    purge = (vh - cake) * fs.decarbonation.bleed
+    purge = (vh - cake) * hot.bleed
     dry_per_batch = crystal + cake * r
-    cold, hot = fs.bicarbonation, fs.decarbonation
     # Express the circulation in thousands of flash batches/h for the NLP.
     cold.circulation = pe.Var(
         domain=pe.PositiveReals,
-        initialize=V(washed.lce_kg_h / (dry_per_batch + purge * r)) / 1000,
+        initialize=V(fresh / (dry_per_batch + purge * r)) / 1000,
     )
     batches = 1000 * cold.circulation
-    dry = batches * dry_per_batch
     gross = batches * gas * 0.04401
     hot.co2_capture = pe.Param(initialize=0.95, mutable=True, within=pe.UnitInterval)
-    gas_recycle = connect(
-        fs,
-        "co2_recycle",
-        hot,
-        "gas_out",
-        cold,
-        "gas_feed",
-        co2_kg_h=hot.co2_capture * gross,
-    )
+    outlet(hot, "gas_out", co2_kg_h=hot.co2_capture * gross * KG_H)
+    gas_recycle = connect(fs, "co2_recycle", hot.gas_out, cold, "gas_feed")
+    co2_return = gas_recycle.co2_kg_h[0] / KG_H
 
     # Cooling changes the temperature, without separation or reaction. Carry
     # the hot-liquor composition on both legs of the recycle. Concentrations
     # are mol/L on the hot volume basis, including hydrogen as water equivalents.
     def concentration(i):
-        return (
-            hot.hot.outputs["phase_comp_amount", ("L", i)] / pe.units.mol / (1000 * vh)
-        )
+        return hot.liquid_mol_comp[i] / u.mol / (1000 * vh)
 
     concentrations = {
         name: concentration(key)
-        for name, key in [
-            ("li_mol_l", LI),
-            ("na_mol_l", NA),
-            ("k_mol_l", K),
-            ("cl_mol_l", CL),
-        ]
+        for name, key in [("Li", LI), ("Na", NA), ("K", K), ("Cl", CL)]
     }
-    concentrations["water_equiv_mol_l"] = (
+    concentrations["water_equiv"] = (
         concentration(W)
         + (concentration(B) + 3 * concentration(H) + concentration(OH)) / 2
     )
-    concentrations["excess_co2_mol_l"] = (
+    concentrations["excess_co2"] = (
         concentration(GAS)
         + concentration(B)
         + concentration(C)
         - (concentration(LI) + concentration(NA) + concentration(K) - concentration(CL))
         / 2
     )
-    hot_return = connect(
-        fs,
-        "mother_liquor",
+    mother_liquor = view(
         hot,
         "mother",
-        fs.economizer,
-        "hot_feed",
         liquid_m3_h=batches * (vh - purge - cake),
-        **concentrations,
+        **{f"{k.lower()}_mol_l": x for k, x in concentrations.items()},
     )
-    recycle = connect(
-        fs,
-        "cooled_mother",
-        fs.economizer,
-        "hot_out",
+    hot_conc = {k: mother_liquor.vars[f"{k.lower()}_mol_l"] for k in concentrations}
+    outlet(
+        hot,
+        "mother_outlet",
+        liquid_m3_h=mother_liquor.liquid_m3_h * M3_H,
+        conc_mol_l={k: x * MOL_L for k, x in hot_conc.items()},
+    )
+    fs.mother_liquor = Arc(source=hot.mother_outlet, destination=hx.hot_inlet)
+    hx.liquid_in.unfix()
+    hx.conc_in.unfix()
+    propagate_state(fs.mother_liquor)
+    hx.initialize()
+    view(
+        hx,
+        "hot_feed",
+        liquid_m3_h=hx.liquid_in[0] / M3_H,
+        **{f"{k.lower()}_mol_l": hx.conc_in[0, k] / MOL_L for k in hx.hot_components},
+    )
+    cooled = connect(fs, "cooled_mother", hx.hot_outlet, cold, "recycle_feed")
+    recycle = view(
         cold,
         "recycle_in",
-        **hot_return.vars,
+        liquid_m3_h=cooled.liquid_m3_h[0] / M3_H,
+        **{f"{k.lower()}_mol_l": cooled.conc_mol_l[0, k] / MOL_L for k in hot_conc},
     )
     returned_l_h = recycle.liquid_m3_h * 1000
     cold.li_balance = pe.Constraint(
-        expr=(washed.lce_kg_h + returned_l_h * recycle.li_mol_l * 0.036945) / feed
+        expr=(fresh + returned_l_h * recycle.li_mol_l * 0.036945) / feed
         == batches * vc * c / feed
     )
     cold.co2_makeup_kg_h = pe.Expression(
         expr=gross
-        - gas_recycle.co2_kg_h
+        - co2_return
         + 0.04401
         * (
-            batches * vh * 1000 * concentrations["excess_co2_mol_l"]
+            batches * vh * 1000 * hot_conc["excess_co2"]
             - returned_l_h * recycle.excess_co2_mol_l
         )
     )
     cold.water_makeup_mol_h = pe.Expression(
-        expr=batches * vh * 1000 * concentrations["water_equiv_mol_l"]
+        expr=batches * vh * 1000 * hot_conc["water_equiv"]
         - returned_l_h * recycle.water_equiv_mol_l
     )
     # All overhead water is refluxed. The TEA prices replacement liquor at
     # its water-like volume and the dryer moisture at the retained cake basis.
     purge_m3_h = batches * (vh - cake) - recycle.liquid_m3_h
     makeup = cold.co2_makeup_kg_h
-    # Mother analyses in mol/kg water. Wet-cake Li is excluded from the crude
-    # dry-crystal basis. Na released during sodium-form chelation is included.
-    impurity = {
-        k: feed * residual * mother[k] * aw / 1000
-        for k, aw in [("Na", 22.99), ("K", 39.098), ("Cl", 35.453)]
-    }
-    ca, mg = feed * 0.00012, feed * 0.00008
-    impurity["Na"] += 2 * (1 - ix_slip) * (ca / 40.078 + mg / 24.305) * 22.99
+    # Crude-cake Ca and Mg load the IX bed, which releases two Na per divalent.
+    ix.hardness_load_kg_h.unfix()
+    fs.hardness_feed = pe.Constraint(
+        fs.time,
+        ix.divalents,
+        rule=lambda b, t, j: ix.hardness_load_kg_h[t, j] == feed * HARDNESS[j] * KG_H,
+    )
+    for t, j in ix.hardness_load_kg_h:
+        ix.hardness_load_kg_h[t, j].set_value(V(feed) * HARDNESS[j])
+    ix.initialize()
+    # Washed-cake salt from the mother liquor (mol/kg water) plus the Na
+    # released during sodium-form chelation enters the recycle inventory.
+    impurity = {k: washed.impurity_kg_h[0, k] / KG_H for k in wash.ions}
+    impurity["Na"] += ix.sodium_release_kg_h[0] / KG_H
     for elem, count, aw in [
-        ("Na", fs.bicarbonation.na, 22.99),
-        ("Cl", fs.bicarbonation.cl, 35.453),
-        ("K", fs.bicarbonation.k, 39.098),
+        ("Na", cold.na, 22.99),
+        ("Cl", cold.cl, 35.453),
+        ("K", cold.k, 39.098),
     ]:
         returned_ion = returned_l_h * recycle.vars[elem.lower() + "_mol_l"]
         cold.add_component(
             "inventory_" + elem,
             pe.Constraint(
-                expr=count * cold.circulation
+                expr=count / u.mol * cold.circulation
                 == (impurity[elem] * 1000 / aw + returned_ion) / 1000
             ),
         )
     # Salt carried into the dryer is the hot mother-liquor concentration
     # times entrained volume, including when the liquor return is throttled.
-    solids = {
-        name: batches * cake * concentrations[name.lower() + "_mol_l"] * aw
-        for name, aw in [("Na", 22.99), ("K", 39.098), ("Cl", 35.453)]
-    }
-    solids.update(Ca=ix_slip * ca, Mg=ix_slip * mg)
-    equivalents = (
-        solids["Na"] / 22.99
-        + solids["K"] / 39.098
-        + 2 * solids["Ca"] / 40.078
-        + 2 * solids["Mg"] / 24.305
-        - solids["Cl"] / 35.453
+    outlet(
+        hot,
+        "cake_outlet",
+        crystal_kg_h=batches * crystal * KG_H,
+        conc_mol_l={k: hot_conc[k] * MOL_L for k in dryer.liquor_ions},
     )
-    solids["carbonate"] = equivalents * 30.005
-    purity = dry / (dry + sum(solids.values()))
-    fs.product_handling.purity = pe.Constraint(expr=purity >= 0.995)
-    for k, limit in [("Na", 100), ("K", 50), ("Cl", 200)]:
-        setattr(
-            fs.product_handling,
-            "limit_" + k,
-            pe.Constraint(expr=solids[k] * 1e6 / dry <= limit),
-        )
-    product = connect(
-        fs,
-        "crystal_cake",
-        fs.decarbonation,
-        "cake",
-        fs.product_handling,
-        "feed",
-        lce_kg_h=dry,
-    )
+    fs.crystal_cake = Arc(source=hot.cake_outlet, destination=dryer.feed)
+    fs.hardness_slip = Arc(source=ix.slip_outlet, destination=dryer.hardness_inlet)
+    propagate_state(fs.crystal_cake)
+    propagate_state(fs.hardness_slip)
+    dryer.initialize()
+    dry = dryer.product_lce_kg_h[0] / KG_H
+    view(hot, "cake", lce_kg_h=dry)
+    _alias(dryer, "purity", dryer.purity_constraint[0])
+    for k in ("Na", "K", "Cl"):
+        _alias(dryer, "limit_" + k, dryer.grade_constraint[0, k])
     pe.TransformationFactory("network.expand_arcs").apply_to(m)
     costs, installed, steam = costing(
         fs,
         feed_y,
-        product.lce_kg_h,
-        batches * fs.decarbonation.feed.volume_m3,
+        dry,
+        batches * hot.feed_volume_m3 / u.m**3,
         purge_m3_h,
-        fs.economizer.hx,
+        hx.hx,
         gross,
         makeup,
-        gas_recycle.co2_kg_h,
+        co2_return,
         recycle.liquid_m3_h,
         batches * water * 0.018015,
-        fs.bicarbonation.tc,
-        fs.decarbonation.th,
-        fs.bicarbonation.pc,
+        cold.tc,
+        hot.th,
+        cold.pc,
         ph,
         wash_ratio=wash_ratio,
     )
@@ -399,20 +476,19 @@ def build_model(
             K: (0, 0, 0, 0, 0, 1, 0, 1),
             CL: (0, 0, 0, 0, 0, 0, 1, -1),
         }
-        for stage in (fs.bicarbonation.cold, fs.decarbonation.hot):
-            eq = stage._equilibrium
+        for side, stage in (("cold", cold), ("hot", hot)):
+            eq = stage.equilibrium._equilibrium
             incoming = eq.problem_at_inputs(eq.problem).feed
             # Use the actual state-dependent feed map in the adapter.
             net = {
-                i: V(stage.outputs["phase_comp_amount", ("L", i)]) - incoming.values[i]
-                for i in formulas
+                i: V(stage.liquid_mol_comp[i]) - incoming.values[i] for i in formulas
             }
             for i in (W, GAS):
-                net[i] += V(stage.outputs["phase_comp_amount", ("V", i)])
-            n = V(stage.outputs["solid_amount", "Li2CO3"])
+                net[i] += V(stage.vapor_mol_comp[i])
+            n = V(stage.solid_mol_comp["Li2CO3"])
             net[LI] += 2 * n
             net[C] += n
-            diag[stage.local_name + "_mol_residuals"] = {
+            diag[side + "_mol_residuals"] = {
                 name: sum(net[i] * f[j] for i, f in formulas.items())
                 for j, name in enumerate(
                     ("Li", "C", "H", "O", "Na", "K", "Cl", "charge")
@@ -422,10 +498,7 @@ def build_model(
         # and entrained hot liquor leave before filtrate drying. Decompose the
         # measured salt load into neutral formal carbonate and chloride salts.
         drain = V((purge_m3_h + batches * cake) / vh)
-        net = {
-            i: drain * V(fs.decarbonation.hot.outputs["phase_comp_amount", ("L", i)])
-            for i in formulas
-        }
+        net = {i: drain * V(hot.liquid_mol_comp[i]) for i in formulas}
         n_solid = V(batches * crystal / 0.07389)
         net[LI] += 2 * (n_solid - V(fresh) / 0.07389)
         net[C] += n_solid - V(fresh) / 0.07389
@@ -435,7 +508,7 @@ def build_model(
             net[ion] -= n
             alk += formulas[ion][-1] * n
         net[C] -= alk / 2
-        net[GAS] += V((gross - hot.gas_out.co2_kg_h - makeup) / 0.04401)
+        net[GAS] += V((gross - co2_return - makeup) / 0.04401)
         # DI makeup replaces the total H equivalents lost in the liquid drain.
         net[W] -= V(cold.water_makeup_mol_h)
         residuals = {
@@ -459,28 +532,21 @@ def build_model(
             re.search(r"Number of Iterations....:\s+(\d+)", log)[1]
         )
         diag["minimum_phase_amount_mol"] = min(
-            V(
-                sum(
-                    v
-                    for (kind, key), v in stage.outputs.items()
-                    if kind == "phase_comp_amount" and key[0] == phase
-                )
-            )
-            for stage in (fs.bicarbonation.cold, fs.decarbonation.hot)
-            for phase in ("L", "V")
+            V(sum(phase.values()))
+            for stage in (cold, hot)
+            for phase in (stage.liquid_mol_comp, stage.vapor_mol_comp)
         )
         diag["minimum_solid_mol"] = min(
-            V(stage.outputs["solid_amount", "Li2CO3"])
-            for stage in (fs.decarbonation.hot, fs.bicarbonation.cold)
+            V(stage.solid_mol_comp["Li2CO3"]) for stage in (hot, cold)
         )
         row = dict(
             feed_t_y=feed_y,
             gate_usd_t=gate,
-            cold_C=fs.bicarbonation.tc,
-            hot_C=fs.decarbonation.th,
-            cold_total_bar=fs.bicarbonation.pc,
+            cold_C=cold.tc,
+            hot_C=hot.th,
+            cold_total_bar=cold.pc,
             hot_total_bar=ph,
-            cold_pco2_bar=fs.bicarbonation.ppcold,
+            cold_pco2_bar=cold.ppcold,
             hot_pco2_bar=pp,
             cold_g_L=c,
             hot_g_L=r,
@@ -489,7 +555,7 @@ def build_model(
             circulation_m3_h=batches * vc,
             steam_t_h=steam,
             steam_GJ_t=steam * LATENT * 1000 / dry,
-            co2_return_kg_h=gas_recycle.co2_kg_h,
+            co2_return_kg_h=co2_return,
             water_makeup_mol_h=cold.water_makeup_mol_h,
             co2_makeup_kg_h=makeup,
             capex_M=installed / 1e6,
@@ -497,17 +563,16 @@ def build_model(
             purge_loss_usd_t=gate * purge_m3_h * r / dry,
             wash_loss_usd_t=gate * (feed - fresh) / dry,
             total_usd_t=total,
-            purity_pct=100 * purity,
-            sensible_recovery=fs.economizer.hx,
-            bleed_fraction=fs.decarbonation.bleed,
+            purity_pct=100 * dryer.product_purity[0],
+            sensible_recovery=hx.hx,
+            bleed_fraction=hot.bleed,
             dry_product_kg_h=dry,
             wash_loss_kg_h=feed - fresh,
             purge_loss_kg_h=purge_m3_h * r,
             hot_recycle_m3_h=recycle.liquid_m3_h,
-            hx_approach_K=(1 - fs.economizer.hx)
-            * (fs.decarbonation.th - fs.bicarbonation.tc),
+            hx_approach_K=(1 - hx.hx) * (hot.th - cold.tc),
             li_closure_kg_h=fresh - dry - purge_m3_h * r,
-            **{k + "_ppm": v * 1e6 / (dry / purity) for k, v in solids.items()},
+            **{k + "_ppm": dryer.impurity_ppm[0, k] for k in dryer.impurities},
         )
         return (
             {k: V(v) for k, v in row.items()},

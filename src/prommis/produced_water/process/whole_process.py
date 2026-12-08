@@ -9,18 +9,15 @@
 
 from pyomo.common.collections import ComponentSet
 from pyomo.contrib.incidence_analysis import solve_strongly_connected_components
-from pyomo.environ import Block, Constraint, Expr_if, Expression, Var
+from pyomo.environ import Block, Constraint, Expression, Var
 from pyomo.environ import units as pyunits
 from pyomo.environ import value
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from pyomo.util.subsystems import TemporarySubsystemManager, create_subsystem_block
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
-from prommis.produced_water.process import (
-    costing,
-)
+from prommis.produced_water.process import cleanup_and_evaporation, costing
 from prommis.produced_water.process import design as flowsheet
-from prommis.produced_water.process import design as references
 from prommis.produced_water.process import strip_and_carbonation as downstream
 from prommis.produced_water.process import strip_and_carbonation as mother_liquor_return
 from prommis.produced_water.process import waters as brines
@@ -43,95 +40,6 @@ def strip_preparation(acid, volume_l):
         "stock_water_kg": stock - active,
         "fresh_dilution_water_kg": dilution,
         "strip_liquor_water_kg": dilution + stock - active,
-    }
-
-
-def cleanup(stripped, acid, assumptions, *, preparation):
-    """Exact-stoichiometry complete Mg/Ca/Sr removal; Li carbonate co-precipitation is excluded by assumption."""
-    mg, ca, sr = (stripped[e] for e in ("Mg", "Ca", "Sr"))
-    free_h = acid - sum(d2_stage.rc.ION[e][2] * n for e, n in stripped.items())
-    naoh, soda = free_h + 2 * mg, ca + sr
-    before = {"Li": stripped["Li"], "Na": stripped["Na"] + naoh + 2 * soda, "Cl": acid}
-    water = preparation["strip_liquor_water_kg"] + free_h * brines.WATER_MOLAR_MASS_KG
-    mass = water + sum(n * d2_stage.owner.MASSES[e] for e, n in before.items())
-    atomic = brines.MOLAR_MASS
-    dry = (
-        mg * (atomic["Mg"] + 2 * (atomic["O"] + atomic["H"]))
-        + ca * (atomic["Ca"] + atomic["C"] + 3 * atomic["O"])
-        + sr * (atomic["Sr"] + atomic["C"] + 3 * atomic["O"])
-    ) / 1000
-    washes = assumptions["wash_volumes"]
-    held, fraction, loss = downstream.held_liquid_loss(
-        dry, mass, assumptions["moisture"], washes
-    )
-    cake = {e: loss * n for e, n in before.items()}
-    clean = {e: (1 - loss) * n for e, n in before.items()}
-    solid = {"Mg": mg, "Ca": ca, "Sr": sr, "C": soda}
-    incoming = dict(stripped, Cl=acid, C=soda)
-    incoming["Na"] += naoh + 2 * soda
-    rows = {
-        e: (
-            value(n),
-            -value(clean.get(e, 0.0)),
-            -value(cake.get(e, 0.0)),
-            -value(solid.get(e, 0.0)),
-        )
-        for e, n in incoming.items()
-    }
-    rows["charge"] = (value(clean["Li"]), value(clean["Na"]), -value(clean["Cl"]))
-    closure, cleanup_relative = references.closure_residuals(rows)
-    if max(cleanup_relative.values()) > references.RELATIVE_CLOSURE_TOLERANCE:
-        raise RuntimeError(
-            f"Ideal cleanup exceeds relative closure tolerance: {closure}; {cleanup_relative}"
-        )
-    charge = closure.pop("charge")
-    concentrated = clean["Li"] / assumptions["concentrate_li_mol_kg"]
-    # Separate screening densities (cleanup liquor and pure wash water), both 1 kg/L.
-    held_l = held / 1.0
-    wash = washes * held_l * 1.0
-    cake_water = loss * water + (fraction - loss) * water
-    wash_return = fraction * water + wash - cake_water
-    filtrate = (1 - fraction) * water + wash_return
-    excess = filtrate - concentrated
-
-    def positive(x):
-        return (
-            Expr_if(IF=x > 0.0, THEN=x, ELSE=0.0)
-            if hasattr(x, "is_expression_type")
-            else max(x, 0.0)
-        )
-
-    water_streams = {
-        "post_precipitation_water_kg": water,
-        "neutralization_reaction_water_kg": free_h * brines.WATER_MOLAR_MASS_KG,
-        "post_precipitation_liquor_l": mass / 1.0,
-        "held_liquor_l": held_l,
-        "held_liquor_fraction": fraction,
-        "fresh_wash_water_kg": wash,
-        "final_cake_water_kg": cake_water,
-        "recovered_wash_water_kg": wash_return,
-        "recovered_wash_mol": {e: (fraction - loss) * n for e, n in before.items()},
-        "combined_filtrate_water_kg": filtrate,
-        "concentrator_vapor_kg": positive(excess),
-        "concentrator_trim_water_kg": positive(-excess),
-    }
-    return {
-        "naoh_mol": naoh,
-        "na2co3_mol": soda,
-        "unconsumed_hcl_mol": free_h,
-        "dry_sludge_kg": dry,
-        "wet_sludge_kg": dry / (1 - assumptions["moisture"]),
-        "concentrate_water_kg": concentrated,
-        "liquor_kg": mass,
-        "held_liquid_kg": held,
-        "solute_loss_fraction": loss,
-        "cake_mol": cake,
-        "solid_mol": solid,
-        "cleaned_mol": clean,
-        "closure_mol": closure,
-        "charge_mol": charge,
-        "li_coprecipitation_bound_fraction": 2 * soda / stripped["Li"],
-        **water_streams,
     }
 
 
@@ -258,7 +166,7 @@ def connect_strip(model, case, assumptions, ratio_bounds):
 
 
 def connect_cleanup(model, initial, assumptions):
-    """Connect ideal cleanup and common carbonation to the D2EHDTPA/BuPhen strip."""
+    """Connect softening cleanup, MVR concentration and carbonation to the D2EHDTPA/BuPhen strip."""
     fs, strip = model.fs, model.fs.strip
     if model.case.returns_aqueous:
         mother_liquor_return.mix(
@@ -271,43 +179,27 @@ def connect_cleanup(model, initial, assumptions):
             calculate_variable_from_constraint(fs.parameters[name], equation)
         for species, equation in fs.design.organic_inlet.items():
             calculate_variable_from_constraint(fs.boundary[species], equation)
-    fs.cleanup = Block()
     amounts = d2_stage.strip_accounts(
         {f"strip_{e}_mol_L_feed": n for e, n in strip.metals.items()},
         model.case.solvent,
     )
     preparation = strip.preparation
-    cleaned = cleanup(
-        {e: amounts[f"strip_{e}_mol_L_feed"] for e in ("Li", "Na", "Mg", "Ca", "Sr")},
-        strip.acid_mol,
-        assumptions,
-        preparation=preparation,
-    )
-    for key in ("naoh_mol", "na2co3_mol", "wet_sludge_kg", "solute_loss_fraction"):
-        fs.cleanup.add_component(key, Expression(expr=cleaned[key]))
-    fs.cleanup.liquor = Expression(
-        ("Li", "Na", "Cl"), rule=lambda b, e: cleaned["cleaned_mol"][e]
-    )
-    water = {
-        k: n
-        for k, n in cleaned.items()
-        if k.endswith("_water_kg") or k == "concentrator_vapor_kg"
+    strip_liquor = {
+        **{e: amounts[f"strip_{e}_mol_L_feed"] for e in ("Li", "Na", "Mg", "Ca", "Sr")},
+        "H2O": preparation["strip_liquor_water_kg"] / brines.WATER_MOLAR_MASS_KG,
+        "Cl": strip.acid_mol,
+        "C": 0.0,
     }
-    fs.cleanup.water = Expression(tuple(water), initialize=water)
-    model.case.process_assumptions = assumptions
-    downstream.connect(
-        fs, dict(fs.cleanup.liquor.items(), H=0.0, C=0.0), assumptions, initial
+    cleanup_and_evaporation.connect_cleanup_and_evaporation(
+        fs, strip_liquor, assumptions
     )
+    model.case.process_assumptions = assumptions
+    downstream.connect(fs, assumptions, initial)
     if model.case.returns_aqueous:
         mother_liquor_return.split(fs)
-    for e, n in cleaned["cleaned_mol"].items():
-        fs.carbonation.mixer.concentrate_state[0].flow_mol_comp[e].set_value(value(n))
-    fs.carbonation.mixer.concentrate_state[0].flow_mol_comp["H2O"].set_value(
-        value(cleaned["cleaned_mol"]["Li"])
-        / assumptions["concentrate_li_mol_kg"]
-        / brines.WATER_MOLAR_MASS_KG
-    )
-    fs.carbonation.mixer.concentrate_state[0].flow_mol_comp["C"].set_value(0.0)
+    concentrate = fs.concentration.concentrate_state[0].flow_mol_comp
+    for e, n in fs.carbonation.mixer.concentrate_state[0].flow_mol_comp.items():
+        n.set_value(value(concentrate[e]))
     downstream.initialize(fs, initial, assumptions["mother_recycle"])
     # Design-dependent accounts: the shared entrainment on raffinate and strip liquor, octanol, BuPhen,
     # D2EHDTPA and dodecane losses and the saponification NaOH follow the solved design and stage outlets.

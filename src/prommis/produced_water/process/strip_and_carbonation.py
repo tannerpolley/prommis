@@ -6,8 +6,6 @@
 #####################################################################################################
 """Shared fixed-fraction acid strip and ePC-SAFT carbonation, per raw litre."""
 
-import math
-
 from pyomo.environ import (
     Block,
     Constraint,
@@ -37,15 +35,6 @@ from prommis.solvent_extraction.solvent_extraction import SolventExtraction
 LIQUOR = ("H2O", "Li", "Na", "Cl", "C")
 
 
-def held_liquid_loss(dry_kg, liquor_kg, moisture, wash_volumes):
-    """Fully mixed displacement wash used by the softening owner."""
-    held = dry_kg * moisture / (1 - moisture)
-    fraction = held / liquor_kg
-    if not 0 <= value(fraction) < 1:
-        raise ValueError("Cake liquid exceeds available stage liquor")
-    return held, fraction, fraction * math.exp(-wash_volumes)
-
-
 def liquor_properties(fs):
     water = brines.WATER_MOLAR_MASS_KG
     fs.liquor_properties = stage.MolarFlowParameters(
@@ -70,8 +59,8 @@ def liquor_properties(fs):
     }
 
 
-def connect(fs, liquor, assumptions, owner):
-    """Connected concentrate → Mixer/Precipitator/Separator with pure-solid ePC-SAFT equilibrium."""
+def connect(fs, assumptions, owner):
+    """``fs.concentration`` concentrate → Mixer/Precipitator/Separator with pure-solid ePC-SAFT equilibrium."""
     # The Precipitator is the physical reactor: concentrate, soda ash and recycled mother liquor enter;
     # 2 mol Li and 1 mol C leave per mol Li2CO3; the purge closes steady-state Li, Na, Cl, C and water.
     water = brines.WATER_MOLAR_MASS_KG
@@ -106,21 +95,8 @@ def connect(fs, liquor, assumptions, owner):
         source=carbon.splitter.recycle, destination=carbon.mixer.recycle
     )
     carbon.splitter.split_fraction[0, "recycle"].fix(assumptions["mother_recycle"])
-    if hasattr(fs, "acid_recovery"):
-        carbon.concentrate_feed = Arc(
-            source=fs.concentration.concentrate, destination=carbon.mixer.concentrate
-        )
-    concentrate = carbon.mixer.concentrate_state[0].flow_mol_comp
-    carbon.concentrate = Constraint(
-        () if hasattr(fs, "acid_recovery") else LIQUOR,
-        rule=lambda b, e: concentrate[e]
-        == {
-            "H2O": liquor["Li"] / assumptions["concentrate_li_mol_kg"] / water,
-            "Li": liquor["Li"],
-            "Na": liquor["Na"],
-            "Cl": liquor["Cl"],
-            "C": liquor["C"],
-        }[e],
+    carbon.concentrate_feed = Arc(
+        source=fs.concentration.concentrate, destination=carbon.mixer.concentrate
     )
     soda = carbon.mixer.soda_ash_state[0].flow_mol_comp
     for e in ("H2O", "Li", "Cl"):

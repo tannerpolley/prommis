@@ -211,6 +211,9 @@ def add_finishing_package(
             target = model.find_component(v.name)
             if target is not None and not target.fixed and v.value is not None:
                 target.set_value(v.value, skip_validation=True)
+        # Prepare the equation-of-state records at the copied flash states.
+        for flash in (fs.bicarbonation, fs.decarbonation):
+            flash.initialize()
 
     model.initialize_finishing = initialize_finishing
     return model, controls
@@ -296,8 +299,9 @@ def _connect_finishing_return(m, route, fraction):
             target = loop.conditioned[e]
             target.set_value(target.expr + n)
     else:
-        for e, eq in fs.carbonation.concentrate.items():
-            inlet, concentrate = eq.expr.args
+        feed = fs.carbonation.concentrate_feed_expanded.flow_mol_comp_equality
+        for (_, e), eq in feed.items():
+            concentrate, inlet = eq.expr.args
             eq.set_value(inlet == concentrate + b.stream[e])
     # Cool the returned hot bleed to the upstream 25 C utility basis.
     b.cool_MJ_h = pe.Expression(expr=b.volume * 4.18 * (fs.decarbonation.th - 25))

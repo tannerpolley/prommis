@@ -4,41 +4,89 @@
 # University of California, through Lawrence Berkeley National Laboratory, et al. All rights reserved.
 # Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
 #####################################################################################################
-"""Steady-state finishing flowsheet and equality ports for hourly rates and finite-flash compositions."""
+"""Finishing flowsheet and the ports that join per-batch flashes to hourly units.
+
+The reactive flashes work on one batch, while the cake, polishing, economizer and
+drying units carry rates indexed by flowsheet time. ``outlet``, ``port`` and
+``connect`` build time-indexed ports on the flashes so that every finishing stream is
+an ``Arc`` between unit ports. ``view`` exposes scalar, unitless stream values
+under the member names used by the reports.
+"""
 
 import pyomo.environ as pe
 from pyomo.network import Arc, Port
 
-from idaes.core import FlowsheetBlock, UnitModelBlock
+from idaes.core import FlowsheetBlock
+from idaes.core.base.flowsheet_model import FlowsheetBlockData
 
 
 def finishing_flowsheet(model=None):
+    """Return ``model`` (a new one if omitted) with a steady-state ``fs``."""
     if model is None:
         model = pe.ConcreteModel()
         model.fs = FlowsheetBlock(dynamic=False)
-    for name in (
-        "hot_wash",
-        "bicarbonation",
-        "ix_polishing",
-        "economizer",
-        "decarbonation",
-        "product_handling",
-    ):
-        model.fs.add_component(name, UnitModelBlock())
     return model
 
 
-def connect(fs, name, source, outlet, destination, inlet, **flows):
-    """Build matched, initialized stream members on the sending and receiving units."""
-    sending, receiving = Port(), Port()
-    source.add_component(outlet, sending)
-    destination.add_component(inlet, receiving)
-    for member, flow in flows.items():
-        sent = pe.Expression(expr=flow)
-        received = pe.Var(initialize=pe.value(flow), domain=pe.NonNegativeReals)
-        source.add_component(f"{outlet}_{member}", sent)
-        destination.add_component(f"{inlet}_{member}", received)
-        sending.add(sent, member)
-        receiving.add(received, member)
-    fs.add_component(name, Arc(source=sending, destination=receiving))
+def _time(owner):
+    return (
+        owner.time if isinstance(owner, FlowsheetBlockData) else owner.flowsheet().time
+    )
+
+
+def outlet(owner, name, **members):
+    """Add an outlet Port of time-indexed Expressions of the given rates."""
+    port = Port()
+    owner.add_component(name, port)
+    time = _time(owner)
+    for member, x in members.items():
+        if isinstance(x, dict):
+            expr = pe.Expression(time, list(x), rule=lambda b, t, k, x=x: x[k])
+        else:
+            expr = pe.Expression(time, rule=lambda b, t, x=x: x)
+        owner.add_component(f"{name}_{member}", expr)
+        port.add(expr, member)
+    return port
+
+
+def port(owner, name, **members):
+    """Add a Port over existing components, each indexed by flowsheet time."""
+    p = Port()
+    owner.add_component(name, p)
+    for member, values in members.items():
+        time = _time(owner)
+        if isinstance(values, dict):
+            ref = pe.Reference({(t, k): v for t in time for k, v in values.items()})
+        else:
+            ref = pe.Reference({t: values for t in time})
+        owner.add_component(f"{name}_{member}", ref)
+        p.add(ref, member)
+    return p
+
+
+def connect(fs, name, source, owner, inlet):
+    """Add an inlet Port of Vars matching ``source`` on ``owner`` and an Arc to it."""
+    receiving = Port()
+    owner.add_component(inlet, receiving)
+    for member, sent in source.vars.items():
+        var = pe.Var(
+            sent.index_set(),
+            initialize={k: pe.value(sent[k], exception=False) for k in sent},
+            domain=pe.NonNegativeReals,
+            units=pe.units.get_units(sent[next(iter(sent))]),
+        )
+        owner.add_component(f"{inlet}_{member}", var)
+        receiving.add(var, member)
+    fs.add_component(name, Arc(source=source, destination=receiving))
     return receiving
+
+
+def view(owner, name, **members):
+    """Add a Port of scalar Expressions named ``{name}_{member}``."""
+    p = Port()
+    owner.add_component(name, p)
+    for member, value in members.items():
+        expr = pe.Expression(expr=value)
+        owner.add_component(f"{name}_{member}", expr)
+        p.add(expr, member)
+    return p
