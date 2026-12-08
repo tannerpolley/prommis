@@ -37,6 +37,93 @@ def test_retained_full_chain_basis():
 
 
 @pytest.mark.unit
+def test_operating_window_reports_assays_and_recipe():
+    mars = plant.operating_window(plant.BrineFeed.from_site("MarsHill"))
+    west = plant.operating_window(plant.BrineFeed.from_site("Westmoreland"))
+    with pytest.warns(UserWarning, match="Internal mixer-settler organic recycle"):
+        wolf = plant.operating_window(plant.BrineFeed.from_site("115557"))
+
+    assert mars["fresh_li_mg_l"] == pytest.approx(423)
+    assert mars["square_recipe"] == {
+        "O_A": 1.50,
+        "B": 1.0,
+        "S": 1.20,
+        "strip_aqueous_to_organic": 0.22,
+    }
+    assert west["fresh_li_mg_l"] == pytest.approx(117)
+    assert west["tds_mg_l"] == pytest.approx(48200)
+    assert west["square_recipe"]["O_A"] == pytest.approx(0.60683, abs=1e-5)
+    assert west["estimated_sites_mol_l"] == pytest.approx(0.040)
+    assert west["inside_experimental_sites"]
+    assert not west["internal_organic_recycle_assumed"]
+    assert west["unrepresented_ions_mol_per_mol_li"]["Ba"] == pytest.approx(
+        0.5054, abs=1e-4
+    )
+    assert wolf["estimated_inlet_li_mg_l"] == pytest.approx(36)
+    assert wolf["adjustable"]["inlet_mg_l"][0] == pytest.approx(13.882)
+    assert wolf["adjustable"]["fresh_mg_l"][0] == pytest.approx(11.56833, abs=1e-5)
+    fresh_floor = wolf["adjustable"]["fresh_mg_l"][0]
+    with pytest.warns(UserWarning, match="Internal mixer-settler organic recycle"):
+        floor_case = plant.operating_window(
+            {"Li": fresh_floor, "Na": 16200, "Ca": 2980, "Mg": 212}
+        )
+    assert floor_case["square_recipe"]["O_A"] == 0.15
+    assert floor_case["square_recipe"]["S"] == 1.50
+    assert wolf["square_recipe"]["O_A"] == pytest.approx(0.1556, abs=1e-4)
+    assert wolf["estimated_sites_mol_l"] == pytest.approx(0.040)
+    assert wolf["internal_organic_recycle_assumed"] is True
+    wolf_ions = wolf["unrepresented_ions_mol_per_mol_li"]
+    assert {"HCO3", "SO4"} <= wolf_ions.keys()
+    with pytest.warns(UserWarning, match="Internal mixer-settler organic recycle"):
+        assert (
+            plant.operating_window("115557")["unrepresented_ions_mol_per_mol_li"]
+            == wolf_ions
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ratio", [-1, 2])
+def test_operating_window_rejects_invalid_strip_ratio(ratio):
+    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import OutsideDomain
+
+    settings = {"strip_aqueous_to_organic": ratio}
+    window = plant.operating_window("MarsHill", design_point=settings)
+    assert window["square_recipe"] is None
+    assert "Strip A/O" in window["diagnostic"]
+    with pytest.raises(OutsideDomain, match="Strip A/O"):
+        plant.build_upstream(design_point=settings)
+
+
+@pytest.mark.component
+def test_wolfcamp_standalone_cascade_reports_internal_recycle():
+    pytest.importorskip("epcsaft")
+    with pytest.warns(UserWarning, match="Internal mixer-settler organic recycle"):
+        model = plant.build_extraction_cascade(
+            site="115557", solvent=plant.D2EHDTPA_BUPHEN
+        )
+    assert pe.value(model.case.decisions["O_A"]) == pytest.approx(0.15)
+    assert model.internal_organic_recycle_assumed is True
+    with pytest.warns(UserWarning, match="Internal mixer-settler organic recycle"):
+        result = plant.solve_extraction_cascade(model)
+    assert result["termination"] == "optimal"
+    assert result["internal_organic_recycle_assumed"] is True
+
+
+@pytest.mark.unit
+def test_dilute_feed_rejected_before_ipopt(monkeypatch):
+    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import OutsideDomain
+
+    def unexpected_solver(*_args, **_kw):
+        pytest.fail("The outside-domain feed reached the solver")
+
+    monkeypatch.setattr(pe, "SolverFactory", unexpected_solver)
+    with pytest.raises(
+        OutsideDomain, match=r"12\.0 mg/L.*13\.9.*11\.6 mg/L.*pre-concentrate"
+    ):
+        plant.build(brine={"Li": 10, "Na": 16200, "Ca": 2980, "Mg": 212})
+
+
+@pytest.mark.unit
 def test_operating_conditions_restore_retained_controls():
     model = pe.ConcreteModel()
     model.buphen = pe.Var(initialize=0.30)
@@ -147,6 +234,45 @@ def test_build_and_solve_extraction_cascade(monkeypatch):
     plant.solve_extraction_cascade(cascade)
     outlet = cascade.fs.stage[3].outlet
     assert pe.value(outlet["lithium-cation"]) > 0
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("physical_water", [False, True])
+def test_standalone_westmoreland_uses_assay_and_solvent_stage_count(physical_water):
+    pytest.importorskip("epcsaft")
+    brine = plant.BrineFeed.from_site("Westmoreland")
+    model = plant.build_extraction_cascade(
+        brine=brine,
+        solvent=plant.SolventSystem(stages=4),
+        physical_water=physical_water,
+    )
+    assert len(model.fs.stages) == 4
+    assert "K" not in model.case.physical_feed["physical_feed"]
+    assert "potassium-cation" not in model.case.feeds[0]
+    assert model.case.feeds[0]["magnesium-cation"] > 0
+    water = brine.water_kg_per_l / 0.018016 if physical_water else 55.508
+    assert model.case.feeds[0]["water"] == pytest.approx(water)
+    window = plant.operating_window(brine, physical_water=physical_water)
+    assert window["water_mol_l"] == pytest.approx(water)
+    assert model.case.physical_feed["water_mass_basis"] == window["water_mass_basis"]
+    assert plant.solve_extraction_cascade(model)["termination"] == "optimal"
+
+
+@pytest.mark.component
+def test_held_requires_its_own_fit():
+    pytest.importorskip("epcsaft")
+    solvent = plant.SolventSystem(name="D2EHDTPA-Held")
+    for builder in (plant.build_extraction_cascade, plant.build_upstream):
+        with pytest.raises(ValueError, match="No packaged fit for D2EHDTPA-Held"):
+            builder(solvent=solvent)
+    with pytest.raises(
+        ValueError, match="Unsupported explicit packet .* for D2EHDTPA-Held"
+    ):
+        plant.build_upstream(
+            solvent=plant.SolventSystem(
+                name="D2EHDTPA-Held", packet_id="figiel-2025-chloride-activity-refit/2"
+            )
+        )
 
 
 @pytest.mark.component

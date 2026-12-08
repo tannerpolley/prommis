@@ -152,7 +152,7 @@ def seed_equilibrium(fs):
         state.seed_equilibrium()
 
 
-def initialize(fs, retained, recycle):
+def initialize(fs, retained, recycle, *, feed_derived=False):
     """Initialize the common recycle loop from its closed-form material balance."""
     carbon, water = fs.carbonation, brines.WATER_MOLAR_MASS_KG
     mother = dict(
@@ -161,18 +161,22 @@ def initialize(fs, retained, recycle):
         Cl=retained["mother_nacl_mol_kg"] * retained["reactor_water_kg"],
     )
     product = retained["product_li2co3_mol"]
-    carbonate = (
-        product
-        + retained["mother_purge_mol"]["C"]
-        - value(carbon.mixer.concentrate_state[0].flow_mol_comp["C"])
-    )
-    soda = {"H2O": 0.0, "Li": 0.0, "Na": 2 * carbonate, "Cl": 0.0, "C": carbonate}
-    feed = {
-        e: value(carbon.mixer.concentrate_state[0].flow_mol_comp[e])
-        + soda[e]
-        + recycle * mother[e]
-        for e in LIQUOR
+    concentrate = {
+        e: value(v) for e, v in carbon.mixer.concentrate_state[0].flow_mol_comp.items()
     }
+    if feed_derived:
+        # Nonvolatile water and chloride leave only through the purge.
+        scale = concentrate["Li"] / (2 * product + retained["mother_purge_mol"]["Li"])
+        mother = {e: n * scale for e, n in mother.items()}
+        for e in ("H2O", "Cl"):
+            mother[e] = concentrate[e] / (1 - recycle)
+        product *= scale
+        carbonate = product + (1 - recycle) * mother["C"] - concentrate["C"]
+        mother["Na"] = (concentrate["Na"] + 2 * carbonate) / (1 - recycle)
+    else:
+        carbonate = product + retained["mother_purge_mol"]["C"] - concentrate["C"]
+    soda = {"H2O": 0.0, "Li": 0.0, "Na": 2 * carbonate, "Cl": 0.0, "C": carbonate}
+    feed = {e: concentrate[e] + soda[e] + recycle * mother[e] for e in LIQUOR}
     if FLASH:
         cv = carbon.reactor.control_volume
         reactor = [(cv.properties_in, feed), (cv.properties_out, feed)]
@@ -283,7 +287,7 @@ def condition(stream):
     }
 
 
-def mix(model, fraction, initial):
+def mix(model, fraction, initial, *, seed_li_scale=None):
     """Return part of the carbonation purge, acidified with HCl, to the raw brine feed.
 
     The Separator takes the returned fraction, the Translator carries the HCl conditioning from
@@ -346,11 +350,13 @@ def mix(model, fraction, initial):
         source=fs.feed_mixer.outlet, destination=fs.extraction.mscontactor.aqueous_inlet
     )
 
-    # Initialize from the retained purge so the feed starts at its mixed nominal value.
+    # Scale the retained purge estimate on the fresh-feed lithium basis.
     purge = initial["mother_purge_mol"] | {
         "Cl": initial["mother_nacl_mol_kg"] * initial["fresh_water_kg"],
         "H2O": initial["fresh_water_kg"] / brines.WATER_MOLAR_MASS_KG,
     }
+    if seed_li_scale is not None:
+        purge = {e: n * seed_li_scale for e, n in purge.items()}
     splitter = loop.splitter
     splitter.split_fraction[0, "returned"].set_value(fraction)
     splitter.split_fraction[0, "waste"].set_value(1 - fraction)

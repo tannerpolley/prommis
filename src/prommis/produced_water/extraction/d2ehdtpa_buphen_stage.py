@@ -46,6 +46,7 @@ def build_flowsheet(
     aqueous_return=False,
     first_order=False,
     model=None,
+    physical_water=False,
 ):
     """One basis per process; chemistry assembly and direct certificates remain source-owned."""
     if solvent not in records.SOLVENTS or scope not in records.SCOPES:
@@ -87,7 +88,9 @@ def build_flowsheet(
     feed = (
         dict(brine)
         if "physical_feed" in brine
-        else records.extraction_feed(brine, solvent, scope)
+        else records.extraction_feed(
+            brine, solvent, scope, physical_water=physical_water
+        )
     )
     if "physical_feed" not in brine:
         feed["raw_brine"] = brine
@@ -111,6 +114,7 @@ def build_flowsheet(
         organic_to_aqueous=ratio,
         sr_decade=scenario["Sr_decade"],
         packet_id=packet_id,
+        water_mol_l=feed["model_feed"]["water"],
     )
     totals = {"sites_total_mol": sites * ratio, "buphen_total_mol": b * ratio}
     fixed_species = (rc.ION["Cl"][0], "naa", "buphen") + (
@@ -178,6 +182,7 @@ def build_flowsheet(
             loading=loaded,
             sr_decade=scenario["Sr_decade"],
             packet_id=packet_id,
+            water_mol_l=inlet["water"] / aqueous_volume,
         )
         direct_amounts = [
             {s: amount * aqueous_volume for s, amount in phase.items()}
@@ -236,9 +241,23 @@ def build_flowsheet(
     return model
 
 
-def strip_accounts(accounts, solvent):
-    """Figiel's selected ion basis lumps Sr into Ca; every other strip amount is required."""
-    return accounts | records.SOLVENTS[solvent]["strip_lumped"]
+def single_contact_profile(model, design):
+    """Initialize a cascade from an Engine contact on its own feed chemistry."""
+    feed = model.case.physical_feed["model_feed"]
+    initial = rc.solve(
+        {e: feed.get(e, 0) for e in rc.ION if e != "Cl"},
+        design["S"] * design["site_basis_li_mol_l"] / design["O_A"],
+        design["B"],
+        design["ln_K_Li_Mg_Ca"],
+        organic_to_aqueous=design["O_A"],
+        sr_decade=design["Sr_decade"],
+        packet_id=model.case.packet_id,
+        water_mol_l=feed["water"],
+    )
+    return {
+        s: sum(p.get(s, 0) for p in initial["amounts_mol"])
+        for s in model.case.chemistry.species
+    }
 
 
 def decisions(model, *, organic_recycle=False):

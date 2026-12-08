@@ -80,13 +80,12 @@ def add_native_flash(fs, name, engine, problem, derivatives):
     flash.isothermal = pe.Constraint(expr=outlet_state.temperature == inlet.temperature)
     if name == "decarbonation":
         # Report the inlet inventories as electroneutral species.
-        species = neutral_species(
-            [inlet.flow_mol_comp[k] * u.s for k in params.component_list]
-        )
-        flash.feed_mol_comp = pe.Expression(
-            engine.component_ids, rule=lambda b, j: species.get(j, 0 * u.mol)
-        )
         rates = {k: inlet.flow_mol_comp[k] * u.s for k in params.component_list}
+        species = neutral_species(rates)
+        flash.feed_mol_comp = pe.Expression(
+            engine.component_ids,
+            rule=lambda b, j: species.get(j, 0 * u.mol),
+        )
     else:
         flash.feed_mol_comp = pe.Var(
             engine.component_ids,
@@ -272,13 +271,14 @@ def _liquor_view(fs, port, props):
     """Hourly volume and mol/L concentrations of a liquor port at its source volume."""
     f = {k: port.flow_mol_comp[0, k] / RATE for k in props.component_list}
     litres = props.vol_mol_liq / (1000 * u.cm**3 / u.mol) * sum(f.values())
-    charge = f["lithium"] + f["sodium"] + f["potassium"] - f["chloride"]
+    k, cl = f.get("potassium", 0), f.get("chloride", 0)
+    charge = f["lithium"] + f["sodium"] + k - cl
     return {
         "liquid_m3_h": fs.bicarbonation.circulation * litres,
         "li_mol_l": f["lithium"] / litres,
         "na_mol_l": f["sodium"] / litres,
-        "k_mol_l": f["potassium"] / litres,
-        "cl_mol_l": f["chloride"] / litres,
+        "k_mol_l": k / litres,
+        "cl_mol_l": cl / litres,
         "water_equiv_mol_l": f["water_equivalent"] / litres,
         "excess_co2_mol_l": (f["carbon"] - charge / 2) / litres,
     }
@@ -315,12 +315,13 @@ def add_native_mother_return(fs, retained):
     f = {
         k: batches * cooled.flow_mol_comp[0, k] / RATE for k in hot_props.component_list
     }
-    charge = f["lithium"] + f["sodium"] + f["potassium"] - f["chloride"]
+    k, cl = f.get("potassium", 0), f.get("chloride", 0)
+    charge = f["lithium"] + f["sodium"] + k - cl
     returned = {
         "Li": f["lithium"],
         "Na": f["sodium"],
-        "K": f["potassium"],
-        "Cl": f["chloride"],
+        "K": k,
+        "Cl": cl,
         "water_equiv": f["water_equivalent"],
         "excess_co2": f["carbon"] - charge / 2,
     }

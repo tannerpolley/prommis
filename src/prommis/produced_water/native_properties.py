@@ -89,15 +89,19 @@ def inventories(amounts):
     return {
         k: sum(a * amounts[j] for j, a in row.items() if j in amounts)
         for k, row in _projection().items()
+        if any(j in amounts for j in row)
     }
 
 
 def neutral_species(q):
-    """Electroneutral species amounts of the inventories ``q``, in balance order."""
+    """Electroneutral true-species amounts from the conserved inventory mapping."""
     # pylint: disable-next=import-error
     from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, C, K, W
 
-    water, li, carbon, na, k, cl = q
+    water, li, carbon, na = (
+        q[name] for name in ("water_equivalent", "lithium", "carbon", "sodium")
+    )
+    k, cl = q.get("potassium", 0), q.get("chloride", 0)
     carbonate = (li + na + k - cl) / 2
     return {
         W: water,
@@ -122,7 +126,6 @@ class EpcsaftElectrolyteParameterData(PhysicalParameterBlock):
 
     def build(self):
         super().build()
-        projection = _projection()  # reports a missing ePC-SAFT installation
         # pylint: disable-next=import-error
         from epcsaft import equilibrium
 
@@ -137,8 +140,6 @@ class EpcsaftElectrolyteParameterData(PhysicalParameterBlock):
         self.Liq = LiquidPhase()
         self.Vap = VaporPhase()
         self.Sol = SolidPhase()
-        for k in projection:
-            self.add_component(k, Component())
         compiled = equilibrium.compile_problem(engine, problem)
         self.feed_start = dict(
             zip(
@@ -148,8 +149,11 @@ class EpcsaftElectrolyteParameterData(PhysicalParameterBlock):
             )
         )
         self.anchor = inventories(self.feed_start)
+        for k in self.anchor:
+            self.add_component(k, Component())
         columns = [
-            neutral_species([float(i == j) for i in projection]) for j in projection
+            neutral_species({i: float(i == j) for i in self.anchor})
+            for j in self.anchor
         ]
         matrix = [
             [column.get(j, 0) for column in columns] for j in engine.component_ids
@@ -283,7 +287,8 @@ class EpcsaftElectrolyteStateData(StateBlockData):
         self.flow_mol_phase_comp_true = pe.Var(pairs, initialize=0, units=RATE)
         # Spectator ions stay nonnegative in trial steps, as the EOS requires.
         for j in (NA, K, CL):
-            self.flow_mol_phase_comp_true["Liq", j].setlb(0)
+            if j in ids:
+                self.flow_mol_phase_comp_true["Liq", j].setlb(0)
         self.speciation = pe.Constraint(
             pairs,
             rule=lambda b, p, j: b.flow_mol_phase_comp_true[p, j]

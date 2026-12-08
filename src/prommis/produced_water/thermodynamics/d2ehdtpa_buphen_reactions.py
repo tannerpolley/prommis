@@ -35,6 +35,7 @@ except ModuleNotFoundError as exc:
 
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process.liquor_properties import MASSES
+from prommis.produced_water.process.waters import NOMINAL_WATER_MOL_L
 
 ANALYSIS = REPO_ROOT / "d2ehdtpa_buphen"
 
@@ -286,9 +287,11 @@ def reference_offsets(mixture):
     return offsets, diluent
 
 
-def aqueous_feed(feed):
+def aqueous_feed(feed, *, water_mol_l=NOMINAL_WATER_MOL_L):
     """The existing stage aqueous inventory, independent of its equilibrium solve."""
-    aq = {"water": 55.508, **{ION[e][0]: n for e, n in feed.items() if n > 0}}
+    if not math.isfinite(water_mol_l) or water_mol_l <= 0:
+        raise ValueError("Extraction water inventory must be finite and positive")
+    aq = {"water": water_mol_l, **{ION[e][0]: n for e, n in feed.items() if n > 0}}
     aq[ION["Na"][0]] = feed.get("Na", 0)
     aq[ION["Cl"][0]] = math.fsum(ION[e][2] * n for e, n in feed.items())
     return aq
@@ -305,6 +308,7 @@ def build_problem(
     sr_decade=0.0,
     fraction=SEEDS[0],
     packet_id=None,
+    water_mol_l=NOMINAL_WATER_MOL_L,
 ):
     """Source-owned problem assembly shared by direct solves and the generic stage adapter."""
     v, loading = organic_to_aqueous, loading or {}
@@ -315,7 +319,7 @@ def build_problem(
     active = {
         e: nu for e, nu in REACTIONS.items() if feed.get(e, 0) + loading.get(e, 0) > 0
     }
-    aq = aqueous_feed(feed)
+    aq = aqueous_feed(feed, water_mol_l=water_mol_l)
     for e in active:
         aq.setdefault(ION[e][0], 0.0)
     org = {
@@ -385,6 +389,7 @@ def solve(
     sr_decade=0.0,
     seeds=SEEDS,
     packet_id=None,
+    water_mol_l=NOMINAL_WATER_MOL_L,
 ):
     v = organic_to_aqueous
     failures = []
@@ -399,6 +404,7 @@ def solve(
             sr_decade=sr_decade,
             fraction=fraction,
             packet_id=packet_id,
+            water_mol_l=water_mol_l,
         )
         compiled = equilibrium.compile_problem(mixture, problem)
         result = equilibrium.solve_equilibrium(mixture, problem)
@@ -484,7 +490,7 @@ def solve(
             "D": d,
             "alpha": {e: d["Li"] / d[e] for e in active if e != "Li"},
             "amounts_mol": amounts,
-            "Na_mol_kg_water": amounts[0][ION["Na"][0]] / (55.508 * WATER_MW),
+            "Na_mol_kg_water": amounts[0][ION["Na"][0]] / (water_mol_l * WATER_MW),
             "certificate": check,
             "evidence_type": EVIDENCE,
             "activity_error_label": activity_error_label(packet_id),

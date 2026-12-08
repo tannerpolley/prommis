@@ -30,6 +30,7 @@ MOLAR_MASS = {
     "SO4": 96.06509715981777,
     "HCO3": 61.01964857990889,
 }
+NOMINAL_WATER_MOL_L = 55.508
 WATER_MOLAR_MASS_KG = 0.018016  # Reaktoro 2.13 pitzer.dat H2O, kg/mol; not the Engine's water approximation.
 CHARGE = {
     "Li": 1,
@@ -156,7 +157,7 @@ def raw_feed(name, scale=1.0, *, lithium_scale=1.0, reference_cations=None):
             "pH: not reported"
             if e == "pH"
             else (
-                f"{e}: curated omission (#{177})"
+                f"{e}: curated omission"
                 if curated
                 else f"{e}: not reported; assumed zero"
             )
@@ -191,6 +192,7 @@ def raw_feed(name, scale=1.0, *, lithium_scale=1.0, reference_cations=None):
         "dic_mg_c_l": dic,
         "measured_pH": ph,
         "water_kg": water,
+        "tds_mg_l": tds,
         "mol": mol,
         "omitted": omitted,
         "labels": labels,

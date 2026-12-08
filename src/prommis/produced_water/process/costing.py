@@ -395,16 +395,27 @@ with (REPO_ROOT / "mars_hill/ligand_prices/revision_prices.csv").open(
 PRICES["TOPO"] = 0.0  # Unquoted ceiling before the plant scenario is applied.
 
 
-def purchase_price(name):
-    if name in PRICES:
-        return PRICES[name]
-    for suffix, component in (("HCl31", "HCl"), ("NaOH", "NaOH"), ("Na2CO3", "Na2CO3")):
+def purchase_price(name, prices=None, *, octanol_masses=None):
+    prices = PRICES if prices is None else prices
+    if name in prices:
+        return prices[name]
+    for suffix, component in (
+        ("HCl31", "HCl"),
+        ("HCl", "HCl"),
+        ("NaOH", "NaOH"),
+        ("Na2CO3", "Na2CO3"),
+    ):
         if name.endswith(suffix):
-            return PRICES[component]
-    if name.startswith("octanol_") and PRICES["1_octanol"] == PRICES["2_octanol"]:
-        return PRICES["1_octanol"]
+            return prices[component]
+    if name.startswith("octanol_"):
+        a, b = prices["1_octanol"], prices["2_octanol"]
+        if a == b:
+            return a
+        if octanol_masses is not None:
+            x, y = octanol_masses
+            return (a * x + b * y) / (x + y) if x + y else 0.0
     if name == "diluent":
-        return PRICES["n_dodecane"]
+        return prices["n_dodecane"]
     raise ValueError(f"Missing purchase price for {name}")
 
 
@@ -440,10 +451,14 @@ def attach_levelized(model, obj):
     crf = rate / (1 - (1 + rate) ** -INPUTS["operating_life"])
     purchase_prices = {}
     for name in fs.costing.used_flows:
-        purchase_prices[name] = (
-            prices["Na2CO3"]
-            if name.endswith("Na2CO3")
-            else (prices[name] if name in prices else purchase_price(name))
+        octanol_masses = None
+        if name.startswith("octanol_"):
+            mechanism = name.removeprefix("octanol_")
+            octanol_masses = tuple(
+                value(fs.losses[f"octanol_{i}_{mechanism}"]) for i in (1, 2)
+            )
+        purchase_prices[name] = purchase_price(
+            name, prices, octanol_masses=octanol_masses
         )
     scenario = obj | dict(
         prices=prices,

@@ -278,7 +278,7 @@ def _solve_subsystem(equations, variables):
         solve_strongly_connected_components(block, solver=SolverFactory("ipopt"))
 
 
-def connect_cleanup(model, initial, assumptions):
+def connect_cleanup(model, initial, assumptions, *, seed_li_scale=None):
     """Connect softening cleanup, MVR concentration and carbonation to the D2EHDTPA/BuPhen strip."""
     fs, strip = model.fs, model.fs.strip
     if model.case.returns_aqueous:
@@ -286,19 +286,30 @@ def connect_cleanup(model, initial, assumptions):
             model,
             assumptions["mother_liquor_return"],
             initial,
+            seed_li_scale=seed_li_scale,
         )
-        # Retained organic profiles were charged against mixed-feed lithium.
+        # Organic profiles were charged against mixed-feed lithium.
         for name, equation in fs.design.ligand_totals.items():
             calculate_variable_from_constraint(fs.parameters[name], equation)
         for species, equation in fs.design.organic_inlet.items():
             calculate_variable_from_constraint(fs.boundary[species], equation)
-    amounts = d2_stage.strip_accounts(
-        {f"strip_{e}_mol_L_feed": n for e, n in strip.metals.items()},
-        model.case.solvent,
-    )
+    amounts = dict(strip.metals.items())
+    missing = {"Li", "Na"} - amounts.keys()
+    for e in cleanup_and_evaporation.HARDNESS:
+        if e in amounts:
+            continue
+        ion = d2_stage.rc.ION[e][0]
+        if ion in fs.boundary or model.case.physical_feed["model_feed"].get(e, 0):
+            missing.add(e)
+        else:
+            amounts[e] = 0.0
+    unexpected = amounts.keys() - set(cleanup_and_evaporation.SPECIES)
+    if missing or unexpected:
+        raise ValueError(f"Unaccounted strip metals: {sorted(missing | unexpected)}")
+    # K has no extraction complex and leaves in the raffinate.
     preparation = strip.preparation
     strip_liquor = {
-        **{e: amounts[f"strip_{e}_mol_L_feed"] for e in ("Li", "Na", "Mg", "Ca", "Sr")},
+        **amounts,
         "H2O": preparation["strip_liquor_water_kg"] / brines.WATER_MOLAR_MASS_KG,
         "Cl": strip.acid_mol,
         "C": 0.0,
@@ -313,7 +324,12 @@ def connect_cleanup(model, initial, assumptions):
     concentrate = fs.concentration.concentrate_state[0].flow_mol_comp
     for e, n in fs.carbonation.mixer.concentrate_state[0].flow_mol_comp.items():
         n.set_value(value(concentrate[e]))
-    downstream.initialize(fs, initial, assumptions["mother_recycle"])
+    downstream.initialize(
+        fs,
+        initial,
+        assumptions["mother_recycle"],
+        feed_derived=seed_li_scale is not None,
+    )
     # Design-dependent accounts: the shared entrainment on raffinate and strip liquor, octanol, BuPhen,
     # D2EHDTPA and dodecane losses and the saponification NaOH follow the solved design and stage outlets.
     recycle = fs.organic_recycle

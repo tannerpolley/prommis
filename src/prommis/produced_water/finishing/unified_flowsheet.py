@@ -4,15 +4,17 @@
 # University of California, through Lawrence Berkeley National Laboratory, et al. All rights reserved.
 # Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
 #####################################################################################################
-"""Mars Hill four-stage D2 plant and carbonate finishing on one steady-state flowsheet."""
+"""D2EHDTPA/BuPhen extraction and carbonate finishing on one steady-state flowsheet."""
 
 import csv
+import math
 from typing import Literal
 
 import pyomo.environ as pe
 
 import numpy as np
 
+from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_accounts
 from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
 from prommis.produced_water.finishing.finishing import (
     HOURS,
@@ -23,7 +25,7 @@ from prommis.produced_water.finishing.finishing import (
 )
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import design as candidate
-from prommis.produced_water.process import design as levelized_designs
+from prommis.produced_water.process import feeds, plant_duties
 from prommis.produced_water.process import strip_and_carbonation as mother_liquor_return
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process import whole_process as full_process
@@ -43,24 +45,43 @@ def build_upstream(
     square=False,
     square_solver=None,
     objective_inputs=None,
+    design_point=None,
+    physical_water=False,
 ):
     """Build the upstream extraction, strip, cleanup, MVR, and crude carbonation train onto ``model``.
 
     Attaches upstream units onto a caller-supplied Pyomo ``ConcreteModel`` (creating one if
     omitted) so downstream battery-grade finishing packages can be attached modularly.
     """
-    _, record = levelized_designs.selected_plants()["MarsHill", "all_data"]
+    _, record = candidate.selected_plants()["MarsHill", "all_data"]
     job = record["candidate"].copy()
-    job["d2_aqueous"] = dict(job["d2_aqueous"])
-    job["objective"] = job["objective"] | (objective_inputs or {})
+    objective_inputs = objective_inputs or {}
+    job["objective"] = job["objective"] | objective_inputs
     job["process_assumptions"] = job["process_assumptions"] | {
         "mother_liquor_return": record["mother_liquor_return"]["return_fraction"]
     }
-    custom = (
+    if solvent is not None and stages is None:
+        stages = int(solvent.stages)
+    needs_custom_start = (
         brine is not None
         or site != "MarsHill"
-        or solvent is not None
+        or design_point is not None
+        or physical_water
         or (stages is not None and stages != job["stages"])
+        or (
+            solvent is not None
+            and (
+                solvent.name != job["solvent"]
+                or solvent.ln_K_Li_Mg_Ca is not None
+                or solvent.packet_id is not None
+                or solvent.entrainment_l_per_l is not None
+                or solvent.design_range is not None
+            )
+        )
+    )
+    needs_resizing = needs_custom_start or (
+        job["objective"]["capacity_m3_h"]
+        != record["candidate"]["objective"]["capacity_m3_h"]
     )
     if brine is not None and brine.get("name"):
         job["site"] = brine["name"]
@@ -69,34 +90,105 @@ def build_upstream(
     if stages is not None:
         job["stages"] = int(stages)
     if solvent is not None:
+        retained = job["d2_aqueous"] if solvent.name == job["solvent"] else None
+        job["d2_aqueous"] = feeds.extraction_chemistry(
+            solvent.name,
+            retained=retained,
+            ln_k=solvent.ln_K_Li_Mg_Ca,
+            packet_id=solvent.packet_id,
+        )
         job["solvent"] = solvent.name
-        if stages is None:
-            job["stages"] = int(solvent.stages)
-        if solvent.ln_K_Li_Mg_Ca is not None:
-            job["d2_aqueous"]["ln_k"] = list(solvent.ln_K_Li_Mg_Ca)
-        if solvent.packet_id is not None:
-            job["d2_aqueous"]["packet"] = solvent.packet_id
         if solvent.entrainment_l_per_l is not None:
             job["process_assumptions"][
                 "entrainment_l_per_l"
             ] = solvent.entrainment_l_per_l
+        job["design_range"] = d2_accounts.merge_design_range(
+            job["design_range"], solvent.design_range
+        )
         if solvent.unit_prices:
             job["objective"]["unit_prices"] = job["objective"].get(
                 "unit_prices", {}
             ) | dict(solvent.unit_prices)
+    if needs_custom_start:
+        brine = brine if brine is not None else brines.raw_feed(job["site"])
+        job["fixed_design"] = d2_accounts.square_recipe(
+            brine["mol"]["Li"],
+            job["design_range"],
+            job["stages"],
+            design_point=design_point,
+        )
+    if needs_resizing:
+        for key in (
+            "mvr_configuration",
+            "dryer_configuration",
+            "product_thickener_count",
+            "product_thickener_rating",
+            "cleanup_thickener_count",
+            "cleanup_thickener_rating",
+        ):
+            if key not in objective_inputs:
+                job["objective"].pop(key, None)
     model, raw, assumptions = candidate.build_d2(
-        job, record, brine=brine, custom=custom, model=model
+        job,
+        record,
+        brine=brine,
+        custom=needs_custom_start,
+        model=model,
+        physical_water=physical_water,
     )
     fs = model.fs
-    full_process.connect_cleanup(model, record["full_process"], assumptions)
-    for var in model.component_data_objects(pe.Var):
-        if not var.fixed and var.name in record["state_at_release"]:
-            var.set_value(record["state_at_release"][var.name], skip_validation=True)
+    full_process.connect_cleanup(
+        model,
+        record["full_process"],
+        assumptions,
+        seed_li_scale=(
+            raw["mol"]["Li"] / record["fixed_design"]["site_basis_li_mol_l"]
+            if needs_custom_start
+            else None
+        ),
+    )
+    if needs_custom_start:
+        # Get consistent duties before selecting the equipment and its cost correlations.
+        # Default bound pushes perturb trace inventories beyond the Engine interval.
+        solver = pe.SolverFactory(
+            "ipopt",
+            options=dict(
+                tol=1e-9,
+                max_iter=180,
+                bound_push=1e-11,
+                bound_frac=1e-11,
+                bound_relax_factor=0,
+            ),
+        )
+        pe.assert_optimal_termination(solver.solve(model))
+        if (
+            job["fixed_design"] == d2_accounts.PUBLISHED_RECIPE
+            and not physical_water
+            and job["stages"] == record["candidate"]["stages"]
+            and job["d2_aqueous"] == record["candidate"]["d2_aqueous"]
+            and (solvent is None or solvent.entrainment_l_per_l is None)
+            and _retained_brine_matrix(raw, record)
+        ):
+            # Lithium and reagent-price sensitivities retain the installed cleanup bank.
+            # Its corresponding duty at the reference design is recorded per litre.
+            reference_dry = record["full_process"]["cleanup"]["dry_sludge_kg"]
+            job["objective"]["cleanup_thickener_count"] = plant_duties.thickener_count(
+                1000 * job["objective"]["capacity_m3_h"] * reference_dry
+            )
+            job["objective"]["cleanup_thickener_rating"] = {"lower": False}
+    else:
+        for var in model.component_data_objects(pe.Var):
+            if not var.fixed and var.name in record["state_at_release"]:
+                var.set_value(
+                    record["state_at_release"][var.name], skip_validation=True
+                )
     attach(model, job["objective"])
-    if square or custom:
+    if square or needs_custom_start:
         d2_stage.release(model, job["objective"], minimum_li_extraction=0)
         fs.design.li_target.deactivate()
-        for key, setting in zip(UPSTREAM, (1.50, 1.0, 1.20, 0.22), strict=True):
+        for key, setting in job.get(
+            "fixed_design", d2_accounts.PUBLISHED_RECIPE
+        ).items():
             model.case.decisions[key].fix(setting)
         pe.assert_optimal_termination(square_solver.solve(model))
     for objective in model.component_data_objects(pe.Objective, active=True):
@@ -106,7 +198,11 @@ def build_upstream(
     )
     upstream_controls = {k: model.case.decisions[k] for k in UPSTREAM}
     for key, var in upstream_controls.items():
-        var.fix(pe.value(var) if (square or custom) else record["fixed_design"][key])
+        var.fix(
+            pe.value(var)
+            if (square or needs_custom_start)
+            else record["fixed_design"][key]
+        )
     fs.crude_mol_h = pe.Expression(
         expr=fs.carbonation.product_mol * 1000 * job["objective"]["capacity_m3_h"]
     )
@@ -118,10 +214,19 @@ def build_upstream(
         "raw": raw,
         "record": record,
         "job": job,
-        "custom": custom,
+        "custom": needs_custom_start,
         "square": square,
     }
     return model, upstream_controls
+
+
+def _retained_brine_matrix(raw, record):
+    reference = brines.raw_feed(record["candidate"]["site"])["mol"]
+    return all(
+        math.isclose(raw["mol"].get(e, 0), reference.get(e, 0))
+        for e in reference.keys() | raw["mol"].keys()
+        if e not in ("Li", "Cl")
+    )
 
 
 def add_finishing_package(
@@ -131,6 +236,8 @@ def add_finishing_package(
     bleed_return_fraction: float = 0.0,
     square=None,
     flash_builder=None,
+    crude_cake_mother_mol_kg=None,
+    crude_cake_hardness_kg_kg=None,
 ):
     """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
 
@@ -160,11 +267,26 @@ def add_finishing_package(
         initialize=pe.value(production), domain=pe.PositiveReals
     )
     fs.crude_to_finishing = pe.Constraint(expr=fs.finishing_feed_t_y == production)
+    raw = ctx["raw"]["mol"]
+    mother_assay = crude_cake_mother_mol_kg or {}
+    if mother_assay.keys() - {"K", "Cl"} or any(
+        not math.isfinite(v) or v < 0 for v in mother_assay.values()
+    ):
+        raise ValueError("Crude-cake mother liquor accepts finite nonnegative K and Cl")
+    potassium = mother_assay.get("K", 0.01 if raw.get("K", 0) > 0 else 0.0)
     mother = {
         "Na": fs.carbonation.mother["Na"] / fs.carbonation.water_kg,
-        "K": 0.01,
-        "Cl": fs.carbonation.nacl_mol_kg + 0.01,
+        "K": potassium,
+        "Cl": mother_assay.get("Cl", fs.carbonation.nacl_mol_kg + potassium),
     }
+    hardness = {e: 0.0 for e in ("Ca", "Mg") if raw.get(e, 0) == 0} | (
+        crude_cake_hardness_kg_kg or {}
+    )
+    finish_inputs = dict(
+        hardness_kg_kg=hardness,
+        unit_prices=ctx["job"]["objective"].get("unit_prices"),
+        flash_builder=flash_builder,
+    )
     with (HERE / "results/five_water_battery_grade.csv").open() as stream:
         baseline = next(
             r
@@ -186,7 +308,7 @@ def add_finishing_package(
         mother,
         model=model,
         derivatives="exact",
-        flash_builder=flash_builder,
+        **finish_inputs,
     )
     pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
         fs.finishing_costing
@@ -196,6 +318,20 @@ def add_finishing_package(
     for key in FINISH:
         controls[key].fix(settings[key])
     fs.crude_kg_h = pe.Expression(expr=fs.finishing_feed_t_y * 1000 / HOURS)
+    raw_l_h = ctx["job"]["objective"]["capacity_m3_h"] * 1000
+    report_finishing = model.report_solution
+
+    def report(log):
+        row, costs, diagnostics = report_finishing(log)
+        diagnostics["finishing_loop_mol_per_raw_l"] = {
+            e: n / raw_l_h for e, n in diagnostics["finishing_loop_mol_h"].items()
+        }
+        diagnostics["finishing_loop_mass_g_per_raw_l"] = (
+            diagnostics["finishing_loop_mass_g_h"] / raw_l_h
+        )
+        return row, costs, diagnostics
+
+    model.report_solution = report
     if bleed_return != "none":
         _connect_finishing_return(model, bleed_return, bleed_return_fraction)
 
@@ -205,7 +341,7 @@ def add_finishing_package(
             pe.value(production),
             pe.value(fs.plant_costing.cost_of_production) * 1000,
             {k: pe.value(v) for k, v in mother.items()},
-            flash_builder=flash_builder,
+            **finish_inputs,
         )
         for key, var in finishing_controls(finish_seed.fs).items():
             var.fix(pe.value(controls[key]))
@@ -234,6 +370,9 @@ def build_unified(
     objective_inputs=None,
     bleed_return: Literal["none", "extraction", "carbonation"] = "none",
     bleed_return_fraction: float = 0.0,
+    physical_water=False,
+    crude_cake_mother_mol_kg=None,
+    crude_cake_hardness_kg_kg=None,
 ):
     """Build the coupled upstream and finishing plant onto ``model`` (creating one if omitted)."""
     model, _ = build_upstream(
@@ -245,12 +384,15 @@ def build_unified(
         square=square,
         square_solver=square_solver,
         objective_inputs=objective_inputs,
+        physical_water=physical_water,
     )
     return add_finishing_package(
         model,
         bleed_return=bleed_return,
         bleed_return_fraction=bleed_return_fraction,
         square=square,
+        crude_cake_mother_mol_kg=crude_cake_mother_mol_kg,
+        crude_cake_hardness_kg_kg=crude_cake_hardness_kg_kg,
     )
 
 
@@ -371,6 +513,7 @@ def _finishing_return_diagnostics(m, route, row, diag):
     fs, b = m.fs, m.fs.finishing_return
     c, loop = fs.carbonation, fs.mother_liquor_return
     q = m.unified_candidate["objective"]["capacity_m3_h"] * 1000
+    finishing = diag["finishing_loop_mol_per_raw_l"]
     ret = {e: pe.value(n) for e, n in b.stream.items()}
     purge = c.splitter.purge_state[0].flow_mol_comp
     # Fresh boundary is captured before the D2 reporter synchronizes inlet states.
@@ -399,10 +542,7 @@ def _finishing_return_diagnostics(m, route, row, diag):
         )
         product = 2 * c.product_mol if e == "Li" else 0
         # Upstream uses inputs minus outputs. Finishing reports outputs minus inputs.
-        r[e] = (
-            pe.value(supply + ret[e] - losses - product)
-            - diag["finishing_loop_mol_per_raw_l"][e]
-        )
+        r[e] = pe.value(supply + ret[e] - losses - product) - finishing[e]
     acid = 2 * (loop.returned["C"] + (ret["C"] if route == "extraction" else 0))
     r["Cl"] = pe.value(
         aq["Cl"]
@@ -413,7 +553,7 @@ def _finishing_return_diagnostics(m, route, row, diag):
         - fs.strip.acid_mol * carry
         - (1 - loop.fraction) * purge["Cl"]
     )
-    r["Cl"] -= diag["finishing_loop_mol_per_raw_l"]["Cl"]
+    r["Cl"] -= finishing["Cl"]
     water = fs.cleanup.water
     fresh_carbon = water["concentrate_water_kg"]
     mw = brines.WATER_MOLAR_MASS_KG
@@ -466,11 +606,11 @@ def _finishing_return_diagnostics(m, route, row, diag):
         },
         balance_mol_raw_l=r,
         water_residual_kg_raw_l={
-            "external": w_external - diag["finishing_loop_mol_per_raw_l"]["H"] * mw / 2,
+            "external": w_external - finishing["H"] * mw / 2,
             "carbonation": w_carbon,
             "extraction_mixer": w_mix,
             "concentrator": w_clean,
-            "finishing": diag["finishing_loop_mol_per_raw_l"]["H"] * mw / 2,
+            "finishing": finishing["H"] * mw / 2,
         },
         heat_residual_MJ_h=supplied - uses,
         heat_net_MJ_h=supplied,

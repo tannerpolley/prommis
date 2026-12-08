@@ -21,6 +21,7 @@ from prommis.costing.ree_costing import (
     REEUnitModelCostingBlock,
 )
 from prommis.produced_water.paths import REPO_ROOT
+from prommis.produced_water.process.costing import PRICES, purchase_price
 
 DATA = REPO_ROOT / "reference/tea"
 
@@ -31,7 +32,6 @@ def register(path, key, field):
 
 
 FINANCE = register(DATA / "levelized_cost_inputs.csv", "quantity", "value")
-PRICES = register(DATA / "screening_cost_assumptions.csv", "assumption_id", "base")
 HOURS = FINANCE["operating_hours"]
 RATE = FINANCE["discount_rate"]
 CRF = RATE / (1 - (1 + RATE) ** -FINANCE["operating_life"])
@@ -56,6 +56,7 @@ def costing(
     pc,
     ph,
     wash_ratio=0.25,
+    unit_prices=None,
 ):
     """Size finishing equipment and register 2023 USD accounts with PrOMMiS."""
     fs.finishing_costing = REECosting(
@@ -247,12 +248,21 @@ def costing(
         cooling / 1000 * u.GJ / u.hr,
         0.35 * u.USD_2023 / u.GJ,
     )
+    prices = PRICES | (unit_prices or {})
     purchases = {
         "CO2 makeup": (makeup_co2, u.kg, 0.14),
         "Resin replacement": (2 * bed / (4 * HOURS), u.m**3, 8500),
         "GAC replacement": (carbon * 500 / HOURS, u.kg, 2.50),
-        "HCl regeneration": (regen_m3_h * 60 / 0.31, u.kg, PRICES["hcl_price"]),
-        "NaOH regeneration": (regen_m3_h * 40, u.kg, PRICES["naoh_price"]),
+        "HCl regeneration": (
+            regen_m3_h * 60 / 0.31,
+            u.kg,
+            prices.get("HCl regeneration", purchase_price("HCl", prices)),
+        ),
+        "NaOH regeneration": (
+            regen_m3_h * 40,
+            u.kg,
+            prices.get("NaOH regeneration", purchase_price("NaOH", prices)),
+        ),
         "Aqueous effluent": (purge + wash + 5 * regen_m3_h, u.m**3, 2),
         "Filter media and bags": (dry / 1000, u.tonne, 12),
     }

@@ -18,7 +18,7 @@ from pyomo.environ import units as u
 from pyomo.environ import value
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2
-from prommis.produced_water.process import costing
+from prommis.produced_water.process import cleanup_and_evaporation, costing
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import load_screening_cost_assumptions
@@ -27,6 +27,21 @@ SETTLER_LOADING_M3_H_M2 = 1.83
 THICKENER_WORKING_FT3 = 1000.0
 THICKENER_RESIDENCE_H = 3.0
 THICKENER_SLURRY_KG_M3 = 60.0
+
+
+def thickener_volume_ft3(slurry_m3_h):
+    """Working volume at the common thickener residence time."""
+    return (
+        slurry_m3_h
+        * THICKENER_RESIDENCE_H
+        * u.convert_value(1, from_units=u.m**3, to_units=u.ft**3)
+    )
+
+
+def thickener_count(dry_solids_kg_h):
+    """Count the installed vessels when dry solids set the slurry duty."""
+    volume = thickener_volume_ft3(dry_solids_kg_h / THICKENER_SLURRY_KG_M3)
+    return max(1, math.ceil(volume / THICKENER_WORKING_FT3))
 
 
 def thickener_power_kw(count, volume_per_vessel_ft3):
@@ -115,11 +130,7 @@ def build(model, scenario):
             slurry = flow
             if hasattr(flow - underflow, "is_expression_type"):
                 b.capacities.add(flow <= underflow)
-        ft3 = (
-            slurry
-            * THICKENER_RESIDENCE_H
-            * u.convert_value(1, from_units=u.m**3, to_units=u.ft**3)
-        )
+        ft3 = thickener_volume_ft3(slurry)
         specified = scenario.get(name + "_thickener_count")
         n = specified or max(1, math.ceil(value(ft3) / THICKENER_WORKING_FT3))
         lower = rating.get("lower", bool(specified and n > 1))
@@ -152,23 +163,24 @@ def build(model, scenario):
     strip_org = q * fs.organic_recycle.loaded_volume_l
     regen_org = strip_org - q * fs.organic_recycle.strip_entrained_volume_l
     contacts = {}
-    sludge = duty("cleanup_wet_kg_h", q * 1000 * fs.cleanup.wet_sludge_kg)
-    dry = sludge * (1 - model.case.process_assumptions["moisture"])
     liquor = strip + q * fs.cleanup.naoh_mol * flowsheet.MASS_KG_PER_MOL["NaOH"]
     mix("cleanup_hydroxide", liquor, 0.5, ("8.1", "8.2", "8.3"))
     liquor += q * fs.cleanup.na2co3_mol * flowsheet.MASS_KG_PER_MOL["Na2CO3"]
     mix("cleanup_carbonate", liquor, 0.5, ("8.1", "8.2", "8.3"))
-    separate("cleanup", liquor, dry, sludge, ("8.6", "8.4", "8.5"))
+    if any(e in fs.strip.metals for e in cleanup_and_evaporation.HARDNESS):
+        sludge = duty("cleanup_wet_kg_h", q * 1000 * fs.cleanup.wet_sludge_kg)
+        dry = sludge * (1 - model.case.process_assumptions["moisture"])
+        separate("cleanup", liquor, dry, sludge, ("8.6", "8.4", "8.5"))
     # The conveyor cost raises this duty to a fractional power. Bound
     # its own variable so a trial can violate the material balance
-    # without evaluating the equipment cost at a negative duty.
+    # without evaluating the equipment cost derivative at zero or below.
     regeneration = duty(
         "regeneration_caustic_kg_h",
         1000
         * q
         * fs.organic_recycle.regeneration_naoh
         * flowsheet.MASS_KG_PER_MOL["NaOH"],
-        lower=0.0,
+        lower=1e-6,
     )
     account("regeneration_caustic", "8.5", regeneration, u.kg / u.hr)
     mvr_feed = q * (

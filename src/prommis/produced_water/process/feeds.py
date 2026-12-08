@@ -6,10 +6,13 @@
 #####################################################################################################
 """records and feed quantities only; no equilibrium or process model is built."""
 
+import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import CALIBRATED_RANGE
+from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import waters as brines
 
 CASES = ("base", "optimistic")
@@ -50,8 +53,8 @@ D2_PROCESS = {
         "fixed": {"B": 1.0, "S": 1.2, "O_A": 1.0, "Sr_decade": 0.0},
         "site_fixed": {"MarsHill": {"O_A": 1.25}},
         # design range, released by BuPhen M, site ratio per feed Li, O/A; organic sites M.
-        "bounds": {"B": (0.25, 1.0), "S": (0.9, 1.5), "O_A": (0.5, 2.0)},
-        "sites_mol_l": (0.020, 0.060),
+        "bounds": CALIBRATED_RANGE["bounds"],
+        "sites_mol_l": CALIBRATED_RANGE["sites_mol_l"],
         "li_target": 0.95,
         "sodium_limit": None,
     },
@@ -68,7 +71,7 @@ SOLVENTS = {
             "full_process": "D2Held_{site}_full_process_{case}",
         },
         "ion_basis": "held_explicit_sr",
-        "strip_lumped": {},
+        "fit_folder": "",
         **D2_PROCESS,  # under d2ehdtpa_buphen.ANALYSIS
     },
     "D2EHDTPA-Figiel": {
@@ -83,14 +86,42 @@ SOLVENTS = {
             "full_process": "D2Figiel_{site}_full_process_{case}",
         },
         "ion_basis": "packet",
-        "strip_lumped": {
-            "strip_Sr_mol_L_feed": 0.0
-        },  # Figiel's ion basis lumps Sr into Ca
+        "fit_folder": "conditional_figiel_packet",
         **D2_PROCESS,
     },
 }
 
 SCOPES = ("extraction_only", "full_process")
+
+
+def extraction_chemistry(solvent, *, retained=None, ln_k=None, packet_id=None):
+    """Resolve the selected ion basis and its source constants before overrides."""
+    if solvent not in SOLVENTS:
+        raise ValueError(f"Unknown D2EHDTPA solvent: {solvent!r}")
+    record = SOLVENTS[solvent]
+    if record["ion_basis"] != "packet" and packet_id is not None:
+        raise ValueError(f"Unsupported explicit packet {packet_id!r} for {solvent}")
+    chemistry = dict(retained or {})
+    if ln_k is None and "ln_k" not in chemistry:
+        fit = (
+            REPO_ROOT
+            / "d2ehdtpa_buphen/results"
+            / record["fit_folder"]
+            / "fig7_exchange_start0.json"
+        )
+        try:
+            ln_k = json.loads(fit.read_text())["ln_K_Li_Mg_Ca"]
+        except FileNotFoundError as exc:
+            raise ValueError(
+                f"No packaged fit for {solvent}; supply SolventSystem.ln_K_Li_Mg_Ca"
+            ) from exc
+    if ln_k is not None:
+        chemistry["ln_k"] = list(ln_k)
+    if packet_id is not None and packet_id != chemistry.get("packet"):
+        chemistry.pop("packet_path", None)
+        chemistry.pop("packet_sha256", None)
+    chemistry["packet"] = packet_id or chemistry.get("packet")
+    return chemistry
 
 
 # Species names are transport labels, not a new reaction or element-conservation model.
@@ -109,6 +140,30 @@ SPECIES_LABELS = {
 }
 
 
+def unrepresented_ions(brine):
+    """Reported ions outside the extraction model, in mol/mol fresh lithium."""
+    mol = brine["mol"]
+    return {
+        ion: amount / mol["Li"]
+        for ion, amount in mol.items()
+        if amount > 0
+        and brines.CHARGE.get(ion, 0)
+        and ion not in SPECIES_LABELS.values()
+    }
+
+
+def extraction_water_basis(brine, *, physical_water=False):
+    """Return the water inventory used by equilibrium per litre of raw brine."""
+    if not physical_water:
+        return "nominal calibration", brines.NOMINAL_WATER_MOL_L
+    mass = brine.get("water_kg")
+    if mass is None or not math.isfinite(mass) or mass <= 0:
+        raise ValueError(
+            "Physical extraction water requires positive water_kg_per_l or site SG and TDS"
+        )
+    return "physical assay", mass / brines.WATER_MOLAR_MASS_KG
+
+
 def extraction_feed(
     brine,
     solvent,
@@ -116,6 +171,7 @@ def extraction_feed(
     *,
     process_pH=brines.PROCESS_PH,
     synthetic_softened=False,
+    physical_water=False,
 ):
     """Physical and model feed inventories per litre of raw brine."""
     record = SOLVENTS[solvent]
@@ -123,17 +179,18 @@ def extraction_feed(
         raise ValueError(f"Unknown extraction scope {scope!r}")
     if not math.isfinite(process_pH):
         raise ValueError("process pH must be finite")
-    if brine["water_kg"] is None and not synthetic_softened:
-        return {
-            "unavailable": "physical water inventory unavailable: SG or TDS not reported"
-        }
+    water_basis, water_mol_l = extraction_water_basis(
+        brine, physical_water=physical_water
+    )
     if synthetic_softened:
-        physical = {e: brine["mol"][e] for e in ("Li", "Na", "K")}
-        physical.update(water=55.508, H=10**-process_pH)
-        physical["Cl"] = sum(physical[e] for e in ("Li", "Na", "K", "H"))
+        physical = {e: brine["mol"][e] for e in ("Li", "Na", "K") if e in brine["mol"]}
+        physical.update(water=water_mol_l, H=10**-process_pH)
+        physical["Cl"] = sum(physical.get(e, 0) for e in ("Li", "Na", "K", "H"))
     else:
+        mass = brine.get("water_kg")
         physical = dict(
-            brine["mol"], water=brine["water_kg"] / brines.WATER_MOLAR_MASS_KG
+            brine["mol"],
+            water=water_mol_l if mass is None else mass / brines.WATER_MOLAR_MASS_KG,
         )
     if any(not math.isfinite(n) or n < 0 for n in physical.values()):
         raise ValueError("physical feed must be finite and nonnegative")
@@ -149,7 +206,7 @@ def extraction_feed(
         )
 
         cations = lumped_feed(cations)
-    aqueous = rc.aqueous_feed(cations)
+    aqueous = rc.aqueous_feed(cations, water_mol_l=water_mol_l)
     model = {SPECIES_LABELS[e]: n for e, n in aqueous.items()}
     if synthetic_softened:
         removed = {e: brine["mol"].get(e, 0) for e in ("Mg", "Ca", "Sr", "Ba")}
@@ -161,7 +218,12 @@ def extraction_feed(
         e: model.get(e, 0.0) - physical.get(e, 0.0)
         for e in physical.keys() | model.keys()
     }
-    labels = brine["labels"] + record["labels"]
+    labels = [*brine.get("labels", ()), *record["labels"]]
+    if brine["mol"]["Li"] > 0:
+        labels.extend(
+            f"{ion}: {ratio:.4g} mol/mol Li outside the extraction model"
+            for ion, ratio in unrepresented_ions(brine).items()
+        )
     quantities = (
         ("projected Li", model["Li"], "mol/L aqueous"),
         ("projected Na", model["Na"], "mol/L aqueous"),
@@ -191,11 +253,8 @@ def extraction_feed(
             if synthetic_softened
             else []
         ),
-        "water_mass_basis": (
-            "55.508 mol water per nominal litre"
-            if synthetic_softened
-            else "Reaktoro pitzer.dat H2O molar mass 0.018016 kg/mol"
-        ),
+        "water_mass_basis": water_basis,
+        "water_mol_l": water_mol_l,
         "process_pH": process_pH,
         "pH_basis": "process assumption; H/pH is not represented by the existing D2EHDTPA feed model",
         "labels": labels,

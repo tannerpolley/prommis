@@ -6,7 +6,9 @@
 #####################################################################################################
 """Optimize two wet reactive flashes and the five finishing operations."""
 
+import math
 import re
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -41,6 +43,9 @@ M3_H = u.m**3 / u.hr
 MOL_L = u.mol / u.L
 # Ca and Mg carried with the crude cake, kg per kg LCE.
 HARDNESS = {"Ca": 0.00012, "Mg": 0.00008}
+# Absolute tolerances corresponding to the retained full-scale closure limits.
+LOOP_ELEMENT_TOL_MOL_H = 0.01
+LOOP_MASS_TOL_G_H = 0.01
 
 
 def water_saturation_bar(temperature_c):
@@ -93,12 +98,43 @@ def default_flash_builder():
     return _add_reactive_flash
 
 
+def _chloride_free(model, problem):
+    """Remove chloride from the EOS support, balancing its charge with carbonate."""
+    from epcsaft import Mixture, Parameters, equilibrium
+    from epcsaft.examples.li_bicarbonate.model import CL, C, W
+    from epcsaft.parameters import document_mapping
+
+    ids = [j for j in model.component_ids if j != CL]
+    model = Mixture(
+        Parameters.from_mapping(document_mapping(model.parameters), components=ids)
+    )
+    feed = dict(problem.feed.values)
+    feed[C] += feed.pop(CL) / 2
+    ratios = dict(problem.neutral_reference.solute_molality_ratios)
+    ratios[C] += ratios.pop(CL) / 2
+    liquid, vapor = problem.phases
+    problem = replace(
+        problem,
+        phases=[replace(liquid, support=ids), vapor],
+        feed=equilibrium.Molalities(feed, solvent=(W,), solvent_mass_kg=1.0),
+        neutral_reference=equilibrium.NeutralReference(
+            solvent=W,
+            solute_molality_ratios=ratios,
+            standard_molality_mol_per_kg=1.0,
+        ),
+    )
+    return model, problem
+
+
 def flashes(
     fs,
     hot_pco2=None,
     derivatives="first_order",
     interaction=K_FIT,
     flash_builder=None,
+    *,
+    potassium=True,
+    chloride=True,
 ):
     """Build the cold flash, IX polishing, economizer and hot flash liquor train.
 
@@ -128,7 +164,7 @@ def flashes(
         5e5,
         interaction=interaction,
         nacl=0.025,
-        kcl=0.0002,
+        kcl=0.0002 if potassium else 0,
         extended_temperature=True,
     )
     _, hp = bicarbonate_case(
@@ -136,9 +172,12 @@ def flashes(
         (water_saturation_bar(90) + excess) * 1e5,
         interaction=interaction,
         nacl=0.025,
-        kcl=0.0002,
+        kcl=0.0002 if potassium else 0,
         extended_temperature=True,
     )
+    if not chloride:
+        _, hp = _chloride_free(model, hp)
+        model, cp = _chloride_free(model, cp)
     ids = model.component_ids
     cold = flash_builder(fs, "bicarbonation", model, cp, derivatives)
     fs.ix_polishing = ix = IonExchangePolisher(liquor_species=ids)
@@ -170,6 +209,9 @@ def flashes(
         ("cl", CL, 0.15, 1e-9, 0.015),
         ("k", K, 0.1, 1e-12, 0.0002),
     ):
+        if i not in feed:
+            cold.add_component(name, pe.Expression(expr=0 * u.mol))
+            continue
         feed[i].unfix()
         feed[i].setlb(lower)
         feed[i].setub(upper)
@@ -335,6 +377,8 @@ def build_model(
     cake_load=1.0,
     ix_slip=0.01,
     flash_builder=None,
+    hardness_kg_kg=None,
+    unit_prices=None,
 ):
     try:
         from epcsaft.examples.li_bicarbonate.model import (
@@ -356,10 +400,21 @@ def build_model(
             "Install the lithium tutorial environment (lithium_setup.md)."
         ) from exc
 
+    hardness = HARDNESS | (hardness_kg_kg or {})
+    if hardness.keys() != HARDNESS.keys() or any(
+        not math.isfinite(n) or n < 0 for n in hardness.values()
+    ):
+        raise ValueError("Crude-cake hardness accepts finite nonnegative Ca and Mg")
     m = finishing_flowsheet(model)
     fs = m.fs
     c, r, vc, vh, gas, water, ph, pp = flashes(
-        fs, hot_pco2, derivatives, interaction, flash_builder
+        fs,
+        hot_pco2,
+        derivatives,
+        interaction,
+        flash_builder,
+        potassium=V(mother["K"]) > 0,
+        chloride=V(mother["Cl"]) > 0,
     )
     cold, ix, hx, hot = (
         fs.bicarbonation,
@@ -411,7 +466,9 @@ def build_model(
     # the hot-liquor composition on both legs of the recycle. Concentrations
     # are mol/L on the hot volume basis, including hydrogen as water equivalents.
     def concentration(i):
-        return hot.liquid_mol_comp[i] / u.mol / (1000 * vh)
+        if i in hot.liquid_mol_comp:
+            return hot.liquid_mol_comp[i] / u.mol / (1000 * vh)
+        return 0.0
 
     concentrations = {
         name: concentration(key)
@@ -468,20 +525,22 @@ def build_model(
     fs.hardness_feed = pe.Constraint(
         fs.time,
         ix.divalents,
-        rule=lambda b, t, j: ix.hardness_load_kg_h[t, j] == feed * HARDNESS[j] * KG_H,
+        rule=lambda b, t, j: ix.hardness_load_kg_h[t, j] == feed * hardness[j] * KG_H,
     )
     for t, j in ix.hardness_load_kg_h:
-        ix.hardness_load_kg_h[t, j].set_value(V(feed) * HARDNESS[j])
+        ix.hardness_load_kg_h[t, j].set_value(V(feed) * hardness[j])
     ix.initialize()
     # Washed-cake salt from the mother liquor (mol/kg water) plus the Na
     # released during sodium-form chelation enters the recycle inventory.
     impurity = {k: washed.impurity_kg_h[0, k] / KG_H for k in wash.ions}
     impurity["Na"] += ix.sodium_release_kg_h[0] / KG_H
-    for elem, count, aw in [
-        ("Na", cold.na, 22.99),
-        ("Cl", cold.cl, 35.453),
-        ("K", cold.k, 39.098),
+    for elem, ion, count, aw in [
+        ("Na", NA, cold.na, 22.99),
+        ("Cl", CL, cold.cl, 35.453),
+        ("K", K, cold.k, 39.098),
     ]:
+        if ion not in cold.feed_mol_comp:
+            continue
         returned_ion = returned[elem]
         cold.add_component(
             "inventory_" + elem,
@@ -526,6 +585,7 @@ def build_model(
         cold.pc,
         ph,
         wash_ratio=wash_ratio,
+        unit_prices=unit_prices,
     )
     train = fs.finishing_costing.train_usd_t
     total = gate * feed / dry + train
@@ -550,7 +610,11 @@ def build_model(
         }
         for side, stage in (("cold", cold), ("hot", hot)):
             net = {
-                i: V(stage.liquid_mol_comp[i] - stage.feed_mol_comp[i])
+                i: (
+                    V(stage.liquid_mol_comp[i] - stage.feed_mol_comp[i])
+                    if i in stage.liquid_mol_comp
+                    else 0.0
+                )
                 for i in formulas
             }
             for i in (W, GAS):
@@ -568,25 +632,29 @@ def build_model(
         # and entrained hot liquor leave before filtrate drying. Decompose the
         # measured salt load into neutral formal carbonate and chloride salts.
         drain = V((purge_m3_h + batches * cake) / vh)
-        net = {i: drain * V(hot.liquid_mol_comp[i]) for i in formulas}
+        net = {
+            i: drain * V(hot.liquid_mol_comp[i])
+            for i in formulas
+            if i in hot.liquid_mol_comp
+        }
         n_solid = V(batches * crystal / 0.07389)
         net[LI] += 2 * (n_solid - V(fresh) / 0.07389)
         net[C] += n_solid - V(fresh) / 0.07389
         alk = 0.0
         for ion, name, aw in [(NA, "Na", 22.99), (K, "K", 39.098), (CL, "Cl", 35.453)]:
             n = V(impurity[name]) * 1000 / aw
-            net[ion] -= n
+            net[ion] = net.get(ion, 0.0) - n
             alk += formulas[ion][-1] * n
         net[C] -= alk / 2
         net[GAS] += V((gross - co2_return - makeup) / 0.04401)
         # DI makeup replaces the total H equivalents lost in the liquid drain.
         net[W] -= V(cold.water_makeup_mol_h)
         residuals = {
-            name: sum(net[i] * f[j] for i, f in formulas.items()) / 1e6
+            name: sum(net[i] * f[j] for i, f in formulas.items())
             for j, name in enumerate(("Li", "C", "H", "O", "Na", "K", "Cl", "charge"))
         }
-        diag["finishing_loop_mol_per_raw_l"] = residuals
-        diag["finishing_loop_mass_g_per_raw_l"] = sum(
+        diag["finishing_loop_mol_h"] = residuals
+        diag["finishing_loop_mass_g_h"] = sum(
             residuals[k] * aw
             for k, aw in [
                 ("Li", 6.94),
@@ -696,11 +764,11 @@ def failed_checks(row, d):
     )
     checks = {
         "finishing loop element balance": max(
-            map(abs, d["finishing_loop_mol_per_raw_l"].values())
+            map(abs, d["finishing_loop_mol_h"].values())
         )
-        <= 1e-8,
-        "finishing loop mass balance": abs(d["finishing_loop_mass_g_per_raw_l"])
-        <= 1e-8,
+        <= LOOP_ELEMENT_TOL_MOL_H,
+        "finishing loop mass balance": abs(d["finishing_loop_mass_g_h"])
+        <= LOOP_MASS_TOL_G_H,
         "positive phases": min(d["minimum_phase_amount_mol"], d["minimum_solid_mol"])
         > 0,
         "flash balance": max(
