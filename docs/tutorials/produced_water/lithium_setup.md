@@ -34,3 +34,14 @@ Open `lithium_produced_water_solvent_extraction-solution.ipynb` and choose **Run
 ```sh
 jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction-solution.ipynb
 ```
+
+## Native-properties tutorial
+
+`lithium_produced_water_native_props-solution.ipynb` solves the same plant with the two finishing flashes built as IDAES `Flash` units. It needs a `Flash` that accepts `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. Use the environment above with a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH`:
+
+```sh
+export PYTHONPATH=/path/to/idaes-pse   # PowerShell: $env:PYTHONPATH="C:\path\to\idaes-pse"
+export OMP_NUM_THREADS=1               # PowerShell: $env:OMP_NUM_THREADS="1"
+cd docs/tutorials/produced_water
+jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_native_props-solution.ipynb
+```

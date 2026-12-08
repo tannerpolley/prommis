@@ -74,7 +74,11 @@ import pyomo.environ as pe
 
 from idaes.core.util.model_statistics import degrees_of_freedom
 
-from prommis.produced_water.finishing.finishing import HOURS, failed_checks
+from prommis.produced_water.finishing.finishing import (
+    HOURS,
+    _add_reactive_flash,
+    failed_checks,
+)
 
 # Plotting helpers are re-exported for the tutorial's ``pw.plot_*`` calls.
 # pylint: disable-next=unused-import
@@ -308,6 +312,7 @@ def add_finishing_package(
     finishing_return_route="none",
     bleed_return=None,
     square_start=None,
+    flash_builder=_add_reactive_flash,
 ):
     """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
 
@@ -323,6 +328,7 @@ def add_finishing_package(
             model,
             bleed_return=bleed_return or finishing_return_route,
             square=square_start,
+            flash_builder=flash_builder,
         )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
@@ -340,6 +346,7 @@ def build(
     capacity_m3_h=1000,
     square_start=False,
     bleed_return=None,
+    flash_builder=_add_reactive_flash,
 ):
     """Build the complete upstream + finishing plant onto ``model`` (creating one if omitted).
 
@@ -361,6 +368,7 @@ def build(
         finishing_return_route=finishing_return_route,
         bleed_return=bleed_return,
         square_start=square_start,
+        flash_builder=flash_builder,
     )
 
 
@@ -413,6 +421,7 @@ def solve_system(model):
     return row | {
         "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
         "dof": degrees_of_freedom(model),
+        "ipopt_iterations": diagnostics["ipopt_iterations"],
         "finishing_accounts": costs,
     }
 
@@ -1042,17 +1051,12 @@ def detailed_stream_table(model, row=None):
     # Finishing flashes are solved per batch; the circulation sets batches per hour.
     cold, hot = fs.bicarbonation, fs.decarbonation
     batches = 1000 * V(cold.circulation)
-    liquid_ids = [
-        key[1]
-        for kind, key in hot.hot.outputs
-        if kind == "phase_comp_amount" and key[0] == "L"
-    ]
+    liquid_ids = list(hot.liquid_mol_comp)
     bicarb = kg_h({i: cold.component(f"filtrate_{i}") for i in liquid_ids}, batches)
     bicarb_m3_h = V(cold.filtrate_volume_m3) * batches
     bleed = V(hot.bleed)
     purge_m3_h = V(hot.mother_liquid_m3_h) * bleed / (1 - bleed)
-    liquid = hot.hot.outputs
-    hot_liquid = {i: V(liquid["phase_comp_amount", ("L", i)]) for i in liquid_ids}
+    hot_liquid = {i: V(hot.liquid_mol_comp[i]) for i in liquid_ids}
     # Hot-flash batches per hour leaving as purge, from the Li concentration of the hot liquor.
     purge_batches = (
         purge_m3_h * 1000 * V(hot.mother_li_mol_l) / hot_liquid["lithium-cation"]

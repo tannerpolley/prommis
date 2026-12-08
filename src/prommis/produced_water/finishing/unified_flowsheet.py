@@ -17,6 +17,7 @@ from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
 from prommis.produced_water.finishing.finishing import (
     HOURS,
     LATENT,
+    _add_reactive_flash,
     build_model,
     solve_model,
     water_saturation_bar,
@@ -130,6 +131,7 @@ def add_finishing_package(
     bleed_return: Literal["none", "extraction", "carbonation"] = "none",
     bleed_return_fraction: float = 0.0,
     square=None,
+    flash_builder=_add_reactive_flash,
 ):
     """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
 
@@ -185,6 +187,7 @@ def add_finishing_package(
         mother,
         model=model,
         derivatives="exact",
+        flash_builder=flash_builder,
     )
     pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
         fs.finishing_costing
@@ -203,6 +206,7 @@ def add_finishing_package(
             pe.value(production),
             pe.value(fs.plant_costing.cost_of_production) * 1000,
             {k: pe.value(v) for k, v in mother.items()},
+            flash_builder=flash_builder,
         )
         for key, var in finishing_controls(finish_seed.fs).items():
             var.fix(pe.value(controls[key]))
@@ -213,7 +217,7 @@ def add_finishing_package(
                 target.set_value(v.value, skip_validation=True)
         # Prepare the equation-of-state records at the copied flash states.
         for flash in (fs.bicarbonation, fs.decarbonation):
-            flash.initialize()
+            flash.seed_properties()
 
     model.initialize_finishing = initialize_finishing
     return model, controls

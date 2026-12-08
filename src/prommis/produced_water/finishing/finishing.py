@@ -55,7 +55,40 @@ def _alias(block, name, target):
     object.__setattr__(block, name, target)
 
 
-def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
+def _add_reactive_flash(fs, name, model, problem, derivatives):
+    try:
+        from epcsaft.examples.li_bicarbonate.model import GAS, LI, W
+    except ModuleNotFoundError as exc:
+        if exc.name != "epcsaft":
+            raise
+        raise ModuleNotFoundError(
+            "Install the lithium tutorial environment (lithium_setup.md)."
+        ) from exc
+
+    unit = ReactiveElectrolyteFlash(
+        problem=problem,
+        model=model,
+        counter_ion=LI,
+        identity_component=W,
+        vapor_species=(W, GAS),
+        solid_species=("Li2CO3",),
+        derivatives=derivatives,
+    )
+    fs.add_component(name, unit)
+    short = "cold" if name == "bicarbonation" else "hot"
+    _alias(unit, short, unit.equilibrium)
+    _alias(unit, short + "_density", unit.liquid_density)
+    unit.seed_properties = unit.initialize
+    return unit
+
+
+def flashes(
+    fs,
+    hot_pco2=None,
+    derivatives="first_order",
+    interaction=K_FIT,
+    flash_builder=_add_reactive_flash,
+):
     """Build the cold flash, IX polishing, economizer and hot flash liquor train.
 
     The hardness load and the hot side of the economizer stay fixed until
@@ -93,18 +126,10 @@ def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
         extended_temperature=True,
     )
     ids = model.component_ids
-    flash = dict(
-        model=model,
-        counter_ion=LI,
-        identity_component=W,
-        vapor_species=(W, GAS),
-        solid_species=("Li2CO3",),
-        derivatives=derivatives,
-    )
-    fs.bicarbonation = cold = ReactiveElectrolyteFlash(problem=cp, **flash)
+    cold = flash_builder(fs, "bicarbonation", model, cp, derivatives)
     fs.ix_polishing = ix = IonExchangePolisher(liquor_species=ids)
     fs.economizer = hx = SensibleEconomizer(liquor_species=ids)
-    fs.decarbonation = hot = ReactiveElectrolyteFlash(problem=hp, **flash)
+    hot = flash_builder(fs, "decarbonation", model, hp, derivatives)
 
     cold.tc = pe.Var(bounds=(15, 30), initialize=20)
     cold.pc = pe.Var(bounds=(1, 8.1), initialize=5)
@@ -183,10 +208,6 @@ def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
         volume_m3=cold.liquid_volume_m3 / u.m**3,
         **{i: cold.liquid_mol_comp[i] / u.mol for i in ids},
     )
-    for flash_unit, name in ((cold, "cold"), (hot, "hot")):
-        _alias(flash_unit, name, flash_unit.equilibrium)
-        _alias(flash_unit, name + "_density", flash_unit.liquid_density)
-
     initialize_liquor(fs)
 
     vc = cold.liquid_volume_m3 / u.m**3
@@ -232,13 +253,13 @@ def initialize_liquor(fs):
     for t in fs.time:
         hx.temperature_hot_in[t].set_value(V(hot.temperature))
         hx.temperature_cold_in[t].set_value(V(cold.temperature))
-    cold.initialize()
+    cold.seed_properties()
     propagate_state(fs.cold_filtrate)
     ix.initialize()
     propagate_state(fs.polished_liquor)
     hx.initialize()
     propagate_state(fs.preheated_liquor)
-    hot.initialize()
+    hot.seed_properties()
 
 
 def build_model(
@@ -254,6 +275,7 @@ def build_model(
     displacement=0.90,
     cake_load=1.0,
     ix_slip=0.01,
+    flash_builder=_add_reactive_flash,
 ):
     try:
         from epcsaft.examples.li_bicarbonate.model import (
@@ -277,7 +299,9 @@ def build_model(
 
     m = finishing_flowsheet(model)
     fs = m.fs
-    c, r, vc, vh, gas, water, ph, pp = flashes(fs, hot_pco2, derivatives, interaction)
+    c, r, vc, vh, gas, water, ph, pp = flashes(
+        fs, hot_pco2, derivatives, interaction, flash_builder
+    )
     cold, ix, hx, hot = (
         fs.bicarbonation,
         fs.ix_polishing,
@@ -484,11 +508,9 @@ def build_model(
             CL: (0, 0, 0, 0, 0, 0, 1, -1),
         }
         for side, stage in (("cold", cold), ("hot", hot)):
-            eq = stage.equilibrium._equilibrium
-            incoming = eq.problem_at_inputs(eq.problem).feed
-            # Use the actual state-dependent feed map in the adapter.
             net = {
-                i: V(stage.liquid_mol_comp[i]) - incoming.values[i] for i in formulas
+                i: V(stage.liquid_mol_comp[i] - stage.feed_mol_comp[i])
+                for i in formulas
             }
             for i in (W, GAS):
                 net[i] += V(stage.vapor_mol_comp[i])
