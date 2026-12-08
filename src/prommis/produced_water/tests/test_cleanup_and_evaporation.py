@@ -21,6 +21,7 @@ import pytest
 from prommis.precipitate.precipitator import Precipitator
 from prommis.produced_water.process import cleanup_and_evaporation as ce
 from prommis.produced_water.process import waters as brines
+from prommis.produced_water.process.liquor_properties import MASSES
 
 # Mars Hill acid strip liquor per raw litre from the default build_upstream square start.
 MARS_HILL = {
@@ -53,7 +54,7 @@ def closed_form(case):
     naoh, soda = free_h + 2 * mg, ca + sr
     before = {"Li": stripped["Li"], "Na": stripped["Na"] + naoh + 2 * soda, "Cl": acid}
     water = case["strip_liquor_water_kg"] + free_h * water_mol
-    liquor = water + sum(n * ce.MASSES[e] for e, n in before.items())
+    liquor = water + sum(n * MASSES[e] for e, n in before.items())
     dry = (
         mg * (atomic["Mg"] + 2 * (atomic["O"] + atomic["H"]))
         + ca * (atomic["Ca"] + atomic["C"] + 3 * atomic["O"])

@@ -219,7 +219,7 @@ def build(model, scenario):
     water += (wet - dry) / 1000
     # An equal volume of fresh wash displaces the interstitial liquor back to the mother stream.
     returned = fs.mother_liquor_return
-    conditioned = q * liquor_kg(returned.conditioned)
+    conditioned = q * liquor_kg(returned.conditioning_load)
     optimize_return = model.case.process_assumptions.get(
         "optimize_mother_liquor_return", False
     )

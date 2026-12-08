@@ -183,6 +183,14 @@ _PORTLESS_STREAMS = {
 }
 
 
+# Finishing bleed-return inlets, closed at zero unless the plant is built with that bleed
+# destination. The bleed diagram draws the carbonation route.
+_BLEED_RETURN_PORTS = {
+    "fs.feed_mixer.bleed_return": None,
+    "fs.carbonation.mixer.bleed_return": "bleed_return",
+}
+
+
 def _port_data(port):
     return {
         id(data)
@@ -260,7 +268,6 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
             registry[name].cls,
             registry[name].library,
         ), name
-
     arcs = {
         a.name: a
         for a in model.fs.component_data_objects(Arc, descend_into=True, active=None)
@@ -293,7 +300,15 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
         if not any(_port_data(port) <= data for data in joined)
     }
     carried = {p: s for s in plotting.PFD_STREAMS.values() for p in s.ports}
-    assert open_ports - _REPORTING_PORTS == set(carried)
+    assert open_ports - _REPORTING_PORTS == set(carried) | set(_BLEED_RETURN_PORTS)
+    # pylint: disable-next=protected-access
+    with_bleed = {p: s.key for s in plotting._streams(True) for p in s.ports}
+    for name, key in _BLEED_RETURN_PORTS.items():
+        port = ports[name]
+        assert all(
+            v.fixed and v.value == 0 for v in port.vars["flow_mol_comp"].values()
+        )
+        assert name not in carried and with_bleed.get(name) == key, name
     for name, stream in carried.items():
         assert owner(ports[name].parent_block()) in (stream.src, stream.dst), name
     assert {

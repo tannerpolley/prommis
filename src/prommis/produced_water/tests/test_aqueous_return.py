@@ -26,6 +26,7 @@ def check_closure(model, bleed_return):
     from prommis.produced_water.process import (
         strip_and_carbonation as mother_liquor_return,
     )
+    from prommis.produced_water.process.liquor_properties import LIQUOR
 
     fs = model.fs
     loop = fs.mother_liquor_return
@@ -33,7 +34,7 @@ def check_closure(model, bleed_return):
     fraction = pe.value(loop.fraction)
     purge = fs.carbonation.splitter.purge_state[0].flow_mol_comp
     inlet = splitter.mixed_state[0].flow_mol_comp
-    for e in mother_liquor_return.LIQUOR:
+    for e in LIQUOR:
         scale = max(1.0, abs(pe.value(purge[e])))
         assert pe.value(inlet[e]) == pytest.approx(pe.value(purge[e]), abs=1e-9 * scale)
         returned = pe.value(splitter.returned_state[0].flow_mol_comp[e])
@@ -45,33 +46,54 @@ def check_closure(model, bleed_return):
         assert pe.value(conditioner.properties_in[0].flow_mol_comp[e]) == (
             pytest.approx(returned, abs=1e-9 * scale)
         )
-    # HCl conditioning: 2 mol acid per mol carbonate, plus any finishing bleed sent to extraction.
-    expected = mother_liquor_return.condition(
-        {e: pe.value(n) for e, n in loop.returned.items()}
+    # The conditioner acidifies only its own inlet, 2 mol HCl per mol carbonate.
+    conditioned = mother_liquor_return.condition(
+        {e: pe.value(n) for e, n in conditioner.properties_in[0].flow_mol_comp.items()}
     )
+    bleed = dict.fromkeys(conditioned, 0.0)
     if bleed_return == "extraction":
         bleed = mother_liquor_return.condition(
             {e: pe.value(n) for e, n in fs.finishing_return.stream.items()}
         )
-        expected = {e: n + bleed[e] for e, n in expected.items()}
     feed = model.case.feeds[0]
     aqueous_inlet = fs.extraction.mscontactor.aqueous_inlet_state[0].flow_mol_comp
     for s in fs.aqueous_properties.component_list:
         e = {"water": "H2O"}.get(s, SPECIES_LABELS[s])
-        conditioned = expected.get(e, 0.0)
-        scale = max(1.0, abs(conditioned), feed.get(s, 0.0))
+        scale = max(1.0, abs(conditioned.get(e, 0.0)), feed.get(s, 0.0))
         out = pe.value(conditioner.properties_out[0].flow_mol_comp[s])
-        assert out == pytest.approx(conditioned, abs=1e-9 * scale)
+        assert out == pytest.approx(conditioned.get(e, 0.0), abs=1e-9 * scale)
         raw = pe.value(mixer.raw_brine_state[0].flow_mol_comp[s])
         assert raw == feed.get(s, 0.0)
         returned = pe.value(mixer.conditioned_return_state[0].flow_mol_comp[s])
         assert returned == pytest.approx(out, abs=1e-9 * scale)
+        recycled = pe.value(mixer.bleed_return_state[0].flow_mol_comp[s])
+        assert recycled == pytest.approx(bleed.get(e, 0.0), abs=1e-9 * scale)
         mixed = pe.value(mixer.mixed_state[0].flow_mol_comp[s])
-        assert mixed == pytest.approx(raw + returned, abs=1e-9 * scale)
+        assert mixed == pytest.approx(raw + returned + recycled, abs=1e-9 * scale)
         assert pe.value(aqueous_inlet[s]) == pytest.approx(mixed, abs=1e-9 * scale)
+    # Conditioning acid covers the mother liquor and any bleed sent to extraction.
     assert pe.value(loop.conditioned["HCl31_kg"]) == pytest.approx(
-        expected["HCl31_kg"], rel=1e-9
+        conditioned["HCl31_kg"], rel=1e-9
     )
+    assert pe.value(loop.conditioning_load["HCl31_kg"]) == pytest.approx(
+        conditioned["HCl31_kg"] + bleed["HCl31_kg"], rel=1e-9
+    )
+    # The soda mixer takes concentrate, soda ash, recycled mother liquor and any bleed.
+    carbon = fs.carbonation.mixer
+    for e in LIQUOR:
+        sent = (
+            pe.value(fs.finishing_return.stream[e])
+            if bleed_return == "carbonation"
+            else 0.0
+        )
+        recycled = pe.value(carbon.bleed_return_state[0].flow_mol_comp[e])
+        assert recycled == pytest.approx(sent, abs=1e-12)
+        total = sum(
+            pe.value(getattr(carbon, f"{name}_state")[0].flow_mol_comp[e])
+            for name in ("concentrate", "soda_ash", "recycle", "bleed_return")
+        )
+        mixed = pe.value(carbon.mixed_state[0].flow_mol_comp[e])
+        assert mixed == pytest.approx(total, rel=1e-9, abs=1e-12)
 
 
 @pytest.mark.component
@@ -105,7 +127,37 @@ def test_mother_liquor_return_units(monkeypatch):
     assert loop.fraction.fixed and (loop.fraction.lb, loop.fraction.ub) == (0, 1)
     raw = fs.feed_mixer.raw_brine_state[0].flow_mol_comp
     assert all(raw[s].fixed for s in fs.aqueous_properties.component_list)
+    # Without a finishing bleed both bleed-return inlets are closed at zero.
+    for state in (
+        fs.feed_mixer.bleed_return_state,
+        fs.carbonation.mixer.bleed_return_state,
+    ):
+        assert all(v.fixed and v.value == 0 for v in state[0].flow_mol_comp.values())
     assert not any(fs.boundary[s].fixed for s in fs.aqueous_properties.component_list)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("fraction", [0.5, 0.0])
+def test_return_fraction_sets_split(fraction, monkeypatch):
+    require_engine(monkeypatch)
+    model = plant.build_upstream()
+    loop = model.fs.mother_liquor_return
+    loop.fraction.fix(fraction)
+    # pylint: disable-next=protected-access
+    pe.assert_optimal_termination(plant._square_solver().solve(model))
+    splitter = loop.splitter
+    assert pe.value(splitter.split_fraction[0, "returned"]) == pytest.approx(
+        fraction, abs=1e-9
+    )
+    for e in ("H2O", "Li", "Na", "Cl"):
+        inlet = pe.value(splitter.mixed_state[0].flow_mol_comp[e])
+        returned = pe.value(splitter.returned_state[0].flow_mol_comp[e])
+        waste = pe.value(splitter.waste_state[0].flow_mol_comp[e])
+        assert inlet > 0
+        # The split equations close to the 1e-9 solver tolerance.
+        assert returned == pytest.approx(fraction * inlet, abs=1e-8 * inlet)
+        assert waste == pytest.approx((1 - fraction) * inlet, abs=1e-8 * inlet)
+    check_closure(model, "none")
 
 
 def solve_square(model):
@@ -148,4 +200,11 @@ def test_live_optimum(bleed_return, optimum, monkeypatch):
         assert round(row["purity_pct"], 3) == 99.975
         assert round(row["Na_ppm"], 1) == 100.0
         assert round(row["overall_pct"], 2) == 89.34
+    else:
+        port = {
+            "extraction": model.fs.feed_mixer,
+            "carbonation": model.fs.carbonation.mixer,
+        }[bleed_return]
+        li = "lithium-cation" if bleed_return == "extraction" else "Li"
+        assert pe.value(port.bleed_return_state[0].flow_mol_comp[li]) > 0
     check_closure(model, bleed_return)

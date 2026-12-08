@@ -959,6 +959,7 @@ def _streams(draw_bleed=False):
                 False,
                 "Bleed return (cooled)",
                 (8.4, 5.0),
+                ports=("fs.carbonation.mixer.bleed_return",),
             )
         )
         # Excess CO₂ leaves the returned bleed as it is cooled.

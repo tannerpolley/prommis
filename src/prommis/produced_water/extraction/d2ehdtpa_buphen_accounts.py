@@ -16,10 +16,6 @@ ANALYSIS = REPO_ROOT / "d2ehdtpa_buphen"
 
 BASIS = json.loads((ANALYSIS / "inputs/stage2_basis.json").read_text())
 
-MASSES = json.loads((ANALYSIS / "inputs/reaction_basis.json").read_text())[
-    "molar_masses_kg_mol"
-]
-
 BUPHEN_ORGANIC_AQUEOUS_PARTITION = 1.4e4
 
 HISTORICAL_OCTANOL_FRACTIONS = {

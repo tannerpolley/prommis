@@ -36,6 +36,7 @@ from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import strip_and_carbonation as downstream
 from prommis.produced_water.process import strip_and_carbonation as mother_liquor_return
 from prommis.produced_water.process import waters as brines
+from prommis.produced_water.process.liquor_properties import MASSES
 from prommis.solvent_extraction.solvent_extraction import SolventExtraction
 
 
@@ -349,7 +350,7 @@ def connect_cleanup(model, initial, assumptions):
         * flowsheet.MASS_KG_PER_MOL["Na2CO3"],
     }
     if model.case.returns_aqueous:
-        live["mother_conditioning_HCl31"] = fs.mother_liquor_return.conditioned[
+        live["mother_conditioning_HCl31"] = fs.mother_liquor_return.conditioning_load[
             "HCl31_kg"
         ]
         initial = initial | {
@@ -371,6 +372,6 @@ def connect_cleanup(model, initial, assumptions):
             k: (m * kg, initial["prices_usd_kg"][k] * costing.usd_per(pyunits.kg))
             for k, m in live.items()
         },
-        2 * fs.carbonation.product_mol * d2_stage.owner.MASSES["Li"] * kg,
+        2 * fs.carbonation.product_mol * MASSES["Li"] * kg,
         active={k: m * kg for k, m in active.items()},
     )

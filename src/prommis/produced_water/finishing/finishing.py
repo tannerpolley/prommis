@@ -210,7 +210,14 @@ def flashes(fs, hot_pco2=None, derivatives="first_order", interaction=K_FIT):
 
 def initialize_liquor(fs):
     """Initialize the liquor train in flow order at the current controls and salts."""
-    from epcsaft.examples.li_bicarbonate.model import C
+    try:
+        from epcsaft.examples.li_bicarbonate.model import C
+    except ModuleNotFoundError as exc:
+        if exc.name != "epcsaft":
+            raise
+        raise ModuleNotFoundError(
+            "Install the lithium tutorial environment (lithium_setup.md)."
+        ) from exc
 
     cold, ix, hx, hot = (
         fs.bicarbonation,

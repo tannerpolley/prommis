@@ -292,17 +292,7 @@ def _connect_finishing_return(m, route, fraction):
     counts["H2O"] = liters * hot.water_equiv_mol_l
     b.stream = pe.Expression(counts, initialize=counts)
     b.degassed_co2 = pe.Expression(expr=liters * hot.excess_co2_mol_l)
-    if route == "extraction":
-        loop = fs.mother_liquor_return
-        conditioned = mother_liquor_return.condition(b.stream)
-        for e, n in conditioned.items():
-            target = loop.conditioned[e]
-            target.set_value(target.expr + n)
-    else:
-        feed = fs.carbonation.concentrate_feed_expanded.flow_mol_comp_equality
-        for (_, e), eq in feed.items():
-            concentrate, inlet = eq.expr.args
-            eq.set_value(inlet == concentrate + b.stream[e])
+    mother_liquor_return.return_bleed(fs, b, b.stream, route)
     # Cool the returned hot bleed to the upstream 25 C utility basis.
     b.cool_MJ_h = pe.Expression(expr=b.volume * 4.18 * (fs.decarbonation.th - 25))
     dry_kg_h = fs.decarbonation.cake.lce_kg_h
@@ -430,7 +420,7 @@ def _finishing_return_diagnostics(m, route, row, diag):
         - purge["H2O"] * mw
     )
     w_mix = pe.value(
-        (fs.boundary["water"] - aq["water"] - loop.conditioned["H2O"]) * mw
+        (fs.boundary["water"] - aq["water"] - loop.conditioning_load["H2O"]) * mw
     )
     w_clean = pe.value(
         water["combined_filtrate_water_kg"]
@@ -443,7 +433,7 @@ def _finishing_return_diagnostics(m, route, row, diag):
     supplied -= return_cooling
     uses -= return_cooling
     prep = fs.strip.preparation
-    conditioning_carrier = loop.conditioned["HCl31_kg"] * (
+    conditioning_carrier = loop.conditioning_load["HCl31_kg"] * (
         1 - mother_liquor_return.flowsheet.hcl_stock_fraction()
     )
     # Physical raw-to-raffinate water uses the retained inlet projection, which

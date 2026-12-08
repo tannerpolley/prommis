@@ -11,7 +11,6 @@ from pyomo.environ import (
     Constraint,
     Expression,
     Reference,
-    Set,
     TransformationFactory,
     Var,
     units,
@@ -31,33 +30,8 @@ from prommis.produced_water.process import carbonation
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import feeds as records
 from prommis.produced_water.process import waters as brines
+from prommis.produced_water.process.liquor_properties import LIQUOR, liquor_properties
 from prommis.solvent_extraction.solvent_extraction import SolventExtraction
-
-LIQUOR = ("H2O", "Li", "Na", "Cl", "C")
-
-
-def liquor_properties(fs):
-    water = brines.WATER_MOLAR_MASS_KG
-    fs.liquor_properties = stage.MolarFlowParameters(
-        phase="aqueous",
-        species=LIQUOR,
-        molar_mass_kg_mol={
-            "H2O": water,
-            **{e: brines.MOLAR_MASS[e] / 1000 for e in LIQUOR[1:]},
-        },
-    )
-    fs.liquor_properties.dissolved_elements = Set(initialize=LIQUOR)
-    fs.liquor_properties.split = Var(
-        LIQUOR, initialize=0.0
-    )  # percent of entering component precipitated
-    for e in ("H2O", "Na", "Cl"):
-        fs.liquor_properties.split[e].fix(0.0)
-    fs.product_properties = stage.MolarFlowParameters(
-        phase="solid", species=("Li2CO3",)
-    )
-    fs.product_properties.react, fs.product_properties.stoich = {"Li2CO3": "Li"}, {
-        "Li2CO3": 2
-    }
 
 
 def connect(fs, assumptions, owner):
@@ -65,13 +39,12 @@ def connect(fs, assumptions, owner):
     # The Precipitator is the physical reactor: concentrate, soda ash and recycled mother liquor enter;
     # 2 mol Li and 1 mol C leave per mol Li2CO3; the purge closes steady-state Li, Na, Cl, C and water.
     water = brines.WATER_MOLAR_MASS_KG
-    if not hasattr(fs, "liquor_properties"):
-        liquor_properties(fs)
+    liquor_properties(fs)
     fs.carbonation = Block()
     carbon = fs.carbonation
     carbon.mixer = Mixer(
         property_package=fs.liquor_properties,
-        inlet_list=["concentrate", "soda_ash", "recycle"],
+        inlet_list=["concentrate", "soda_ash", "recycle", "bleed_return"],
         energy_mixing_type=MixingType.none,
         momentum_mixing_type=MomentumMixingType.none,
     )
@@ -102,6 +75,8 @@ def connect(fs, assumptions, owner):
     soda = carbon.mixer.soda_ash_state[0].flow_mol_comp
     for e in ("H2O", "Li", "Cl"):
         soda[e].fix(0.0)
+    # Closed unless a finishing bleed is returned here (see ``return_bleed``).
+    carbon.mixer.bleed_return_state[0].flow_mol_comp.fix(0.0)
     carbon.soda_ash = Constraint(expr=soda["Na"] == 2 * soda["C"])
     inlet, mother = (
         getattr(carbon.reactor.cv_aqueous, f"properties_{n}")[0].flow_mol_comp
@@ -275,8 +250,7 @@ def mix(model, fraction, initial):
     if not 0 <= fraction <= 1:
         raise ValueError("Mother-liquor return fraction must lie in [0, 1]")
     fs = model.fs
-    if not hasattr(fs, "liquor_properties"):
-        liquor_properties(fs)
+    liquor_properties(fs)
     fs.mother_liquor_return = loop = Block()
     loop.fraction = Var(bounds=(0.0, 1.0), initialize=fraction)
     loop.fraction.fix()
@@ -298,12 +272,13 @@ def mix(model, fraction, initial):
     conditioner_in = loop.conditioner.properties_in[0].flow_mol_comp
     conditioner_out = loop.conditioner.properties_out[0].flow_mol_comp
     pretreated = condition(conditioner_in)
-    # A finishing bleed returned to extraction is added to these expressions after build.
     loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
-    element = {
-        s: {"water": "H2O"}.get(s, records.SPECIES_LABELS[s])
-        for s in fs.aqueous_properties.component_list
-    }
+    # All liquor acidified for the extraction feed, which sizes the conditioning tanks and acid.
+    # A finishing bleed returned to extraction adds its share in ``return_bleed``.
+    loop.conditioning_load = Expression(
+        tuple(pretreated), initialize=lambda _, k: loop.conditioned[k]
+    )
+    element = _liquor_element(fs)
     loop.conditioner.acidified = Constraint(
         fs.aqueous_properties.component_list,
         rule=lambda _, s: conditioner_out[s]
@@ -311,10 +286,12 @@ def mix(model, fraction, initial):
     )
     fs.feed_mixer = Mixer(
         property_package=fs.aqueous_properties,
-        inlet_list=["raw_brine", "conditioned_return"],
+        inlet_list=["raw_brine", "conditioned_return", "bleed_return"],
         energy_mixing_type=MixingType.none,
         momentum_mixing_type=MomentumMixingType.none,
     )
+    # Closed unless a finishing bleed is returned here (see ``return_bleed``).
+    fs.feed_mixer.bleed_return_state[0].flow_mol_comp.fix(0.0)
     add_object_reference(loop, "feed_mixer", fs.feed_mixer)
     loop.returned_liquor = Arc(
         source=loop.splitter.returned, destination=loop.conditioner.inlet
@@ -354,6 +331,42 @@ def mix(model, fraction, initial):
         ):
             state[0].flow_mol_comp[s].set_value(n)
         fs.boundary[s].unfix()
+
+
+def _liquor_element(fs):
+    """Carbonation-liquor element carried by each extraction aqueous species."""
+    return {
+        s: {"water": "H2O"}.get(s, records.SPECIES_LABELS[s])
+        for s in fs.aqueous_properties.component_list
+    }
+
+
+def return_bleed(fs, block, stream, destination):
+    """Feed a finishing bleed ``stream`` (per raw litre) to its upstream bleed-return inlet.
+
+    ``destination`` is ``"extraction"``, where the bleed is acidified like the returned mother
+    liquor and enters ``fs.feed_mixer.bleed_return``, or ``"carbonation"``, where it enters
+    ``fs.carbonation.mixer.bleed_return`` as is. The link constraint is added to ``block``.
+    """
+    if destination == "extraction":
+        loop = fs.mother_liquor_return
+        state = fs.feed_mixer.bleed_return_state[0].flow_mol_comp
+        conditioned = condition(stream)
+        block.conditioned = Expression(tuple(conditioned), initialize=conditioned)
+        element = _liquor_element(fs)
+        block.bleed_link = Constraint(
+            fs.aqueous_properties.component_list,
+            rule=lambda _, s: state[s]
+            == (block.conditioned[element[s]] if element[s] in LIQUOR else 0),
+        )
+        for k, load in loop.conditioning_load.items():
+            load.set_value(load.expr + block.conditioned[k])
+    elif destination == "carbonation":
+        state = fs.carbonation.mixer.bleed_return_state[0].flow_mol_comp
+        block.bleed_link = Constraint(LIQUOR, rule=lambda _, e: state[e] == stream[e])
+    else:
+        raise ValueError(f"Unknown finishing bleed destination: {destination!r}")
+    state.unfix()
 
 
 def split(fs):

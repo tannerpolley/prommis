@@ -13,7 +13,6 @@ translated onto the carbonation liquor basis (``fs.cleanup.translator``) and con
 target lithium molality by mechanical vapor recompression (``fs.concentration``).
 """
 
-import json
 import math
 
 from pyomo.common.collections import ComponentSet
@@ -25,9 +24,7 @@ from pyomo.environ import (
     Expr_if,
     Expression,
     Param,
-    Set,
     TransformationFactory,
-    Var,
     value,
 )
 from pyomo.network import Arc
@@ -40,17 +37,17 @@ from idaes.models.unit_models.separator import EnergySplittingType, SplittingTyp
 
 from prommis.precipitate.precipitator import Precipitator
 from prommis.produced_water.extraction import stage
-from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import waters as brines
+from prommis.produced_water.process.liquor_properties import (
+    CATION_CHARGES,
+    LIQUOR,
+    MASSES,
+    liquor_properties,
+)
 
 HARDNESS = ("Mg", "Ca", "Sr")
-LIQUOR = ("H2O", "Li", "Na", "Cl", "C")
 SPECIES = ("H2O", "Li", "Na", *HARDNESS, "Cl", "C")
-CATION_CHARGES = {"Li": 1, "Na": 1, "Mg": 2, "Ca": 2, "Sr": 2}
 SOLIDS = {"Mg(OH)2": "Mg", "CaCO3": "Ca", "SrCO3": "Sr"}
-MASSES = json.loads(
-    (REPO_ROOT / "d2ehdtpa_buphen/inputs/reaction_basis.json").read_text()
-)["molar_masses_kg_mol"]
 
 
 def properties(fs):
@@ -83,32 +80,9 @@ def properties(fs):
     fs.sludge_properties.stoich = dict.fromkeys(SOLIDS, 1)
 
 
-def _liquor_properties(fs):
-    water = brines.WATER_MOLAR_MASS_KG
-    fs.liquor_properties = stage.MolarFlowParameters(
-        phase="aqueous",
-        species=LIQUOR,
-        molar_mass_kg_mol={
-            "H2O": water,
-            **{e: brines.MOLAR_MASS[e] / 1000 for e in LIQUOR[1:]},
-        },
-    )
-    fs.liquor_properties.dissolved_elements = Set(initialize=LIQUOR)
-    fs.liquor_properties.split = Var(LIQUOR, initialize=0.0)
-    for e in ("H2O", "Na", "Cl"):
-        fs.liquor_properties.split[e].fix(0.0)
-    fs.product_properties = stage.MolarFlowParameters(
-        phase="solid", species=("Li2CO3",)
-    )
-    fs.product_properties.react, fs.product_properties.stoich = {"Li2CO3": "Li"}, {
-        "Li2CO3": 2
-    }
-
-
 def build(fs, assumptions):
     """Build ``fs.cleanup`` and ``fs.concentration``; the caller supplies the strip liquor inlet."""
-    if not hasattr(fs, "liquor_properties"):
-        _liquor_properties(fs)
+    liquor_properties(fs)
     properties(fs)
     water = brines.WATER_MOLAR_MASS_KG
     moisture, washes, target = (

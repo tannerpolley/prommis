@@ -34,6 +34,7 @@ except ModuleNotFoundError as exc:
     ) from exc
 
 from prommis.produced_water.paths import REPO_ROOT
+from prommis.produced_water.process.liquor_properties import MASSES
 
 ANALYSIS = REPO_ROOT / "d2ehdtpa_buphen"
 
@@ -171,7 +172,7 @@ def payload():
             "citation": "Raiguel et al., doi:10.1039/d4gc04760e; Lithium #188 owner-approved priors",
         }
     )
-    masses = basis["molar_masses_kg_mol"]
+    masses = MASSES
     a, b = (
         0.35456 - 0.00100794,
         0.29242,
