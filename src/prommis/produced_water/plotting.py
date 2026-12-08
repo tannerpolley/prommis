@@ -136,18 +136,44 @@ class _UnitSpec:
 
 
 _UNITS = (
-    _UnitSpec("extract", "Extract", "Liquid–liquid", 0, 0, "eos", "mixer_settler"),
-    _UnitSpec("strip", "Strip", "Acid strip", 0, 1, "alg", "mixer_settler"),
-    _UnitSpec("clean", "Clean", "Impurity removal", 0, 2, "alg", "clarifier"),
-    _UnitSpec("evaporate", "Evaporate", "MVR concentration", 0, 3, "alg", "evaporator"),
-    _UnitSpec("carbonate", "Carbonate", "Solid–liquid", 0, 4, "eos", "crystallizer"),
-    _UnitSpec("wash", "Wash", "Cake wash", 1, 0, "alg", "filter"),
-    _UnitSpec("cold_bicarb", "Cold bicarb", "CO₂ dissolution", 1, 1, "eos", "bicarb"),
-    _UnitSpec("ix_resin", "IX resin", "Polishing", 1, 2, "alg", "column"),
     _UnitSpec(
-        "hot_recryst", "Hot recryst", "Decarbonation", 1, 3, "eos", "crystallizer"
+        "extract",
+        "Extractor",
+        "PrOMMiS SolventExtraction",
+        0,
+        0,
+        "eos",
+        "mixer_settler",
     ),
-    _UnitSpec("dry_mill", "Dry & mill", "Product finishing", 1, 4, "alg", "dryer"),
+    _UnitSpec(
+        "strip", "Stripper", "PrOMMiS SolventExtraction", 0, 1, "alg", "mixer_settler"
+    ),
+    _UnitSpec("clean", "Clarifier", "Pyomo Block", 0, 2, "alg", "clarifier"),
+    _UnitSpec("evaporate", "Evaporator", "Pyomo Block", 0, 3, "alg", "evaporator"),
+    _UnitSpec(
+        "carbonate",
+        "Precipitator",
+        "Precipitator · Mixer · Sep.",
+        0,
+        4,
+        "eos",
+        "crystallizer",
+    ),
+    _UnitSpec("wash", "Cake Washer", "IDAES UnitModelBlock", 1, 0, "alg", "filter"),
+    _UnitSpec(
+        "cold_bicarb", "Bicarbonator", "IDAES UnitModelBlock", 1, 1, "eos", "bicarb"
+    ),
+    _UnitSpec("ix_resin", "IX Polisher", "IDAES UnitModelBlock", 1, 2, "alg", "column"),
+    _UnitSpec(
+        "hot_recryst",
+        "Decarbonator",
+        "IDAES UnitModelBlock",
+        1,
+        3,
+        "eos",
+        "crystallizer",
+    ),
+    _UnitSpec("dry_mill", "Dryer & Mill", "IDAES UnitModelBlock", 1, 4, "alg", "dryer"),
 )
 
 _UNIT_MAP = {u.key: u for u in _UNITS}
@@ -566,21 +592,29 @@ def plot_flowsheet(
         "dryer": 0.41,
     }
 
+    x_min, x_max = 0.18, 13.02
+    y_min = -0.05 if model is None else -1.55
+    if model is None:
+        y_max = 6.45 if title else 5.66
+    else:
+        y_max = 6.50 if title else 5.80
+
     with plt.rc_context(_base_rc()):
         if ax is None:
-            default_size = (11.2, 5.5) if model is None else (11.2, 6.75)
-            fig, ax = plt.subplots(figsize=figsize or default_size, dpi=180)
+            fig_w = 11.2
+            fig_h = round(fig_w * (y_max - y_min) / (x_max - x_min) + 0.04, 2)
+            fig, ax = plt.subplots(figsize=figsize or (fig_w, fig_h), dpi=180)
         else:
             fig = ax.figure
 
-        ax.set_xlim(0.0, 13.15)
-        ax.set_ylim(-0.05 if model is None else -1.55, 6.45 if title else 5.80)
+        ax.set_xlim(x_min, x_max)
+        ax.set_ylim(y_min, y_max)
         ax.set_aspect("equal")
         ax.axis("off")
 
         x_cols = [2.35, 4.45, 6.55, 8.65, 10.75]
         y_rows = [4.55, 1.48]
-        pill_w, pill_h = 1.42, 0.38
+        pill_w, pill_h = 1.48, 0.38
         pill_dy = -0.58  # pill center below equipment center
 
         def center(key):
@@ -596,9 +630,11 @@ def plot_flowsheet(
                 f"{row['purity_pct']:.3f} wt% Li₂CO₃  ·  {row['Na_ppm']:.1f} ppm Na"
             )
         if title:
+            title_y = 6.22 if model is None else 6.28
+            sub_y = 5.88 if model is None else 5.94
             ax.text(
                 0.22,
-                6.22,
+                title_y,
                 title,
                 fontsize=12.6,
                 fontweight="bold",
@@ -610,7 +646,7 @@ def plot_flowsheet(
             if subtitle:
                 ax.text(
                     0.22,
-                    5.88,
+                    sub_y,
                     subtitle,
                     fontsize=8.6,
                     color=_PALETTE["muted"],
@@ -620,17 +656,17 @@ def plot_flowsheet(
                 )
 
         # Clean pill-badge legend matching the unit pills directly (zero checkbox look)
-        leg_y = y_rows[0] + 0.88
-        pw_leg, ph_leg = 1.38, 0.28
+        leg_y = y_rows[0] + (0.88 if model is None else 1.02)
+        pw_eos, pw_alg, ph_leg = 2.48, 1.48, 0.28
         if draw_bleed:
-            lx1, lx2, lx3 = 5.45, 7.20, 9.55
+            lx1, lx2, lx3 = 5.10, 7.82, 9.65
         else:
-            lx1, lx2, lx3 = 7.45, 9.30, None
+            lx1, lx2, lx3 = 7.12, 9.86, None
 
         ax.add_patch(
             FancyBboxPatch(
                 (lx1, leg_y - ph_leg / 2),
-                pw_leg,
+                pw_eos,
                 ph_leg,
                 boxstyle="round,pad=0.0,rounding_size=0.08",
                 facecolor=_PALETTE["eos_accent"],
@@ -639,10 +675,10 @@ def plot_flowsheet(
             )
         )
         ax.text(
-            lx1 + pw_leg / 2,
+            lx1 + pw_eos / 2,
             leg_y,
-            "ePC-SAFT",
-            fontsize=7.8,
+            "ePC-SAFT (EpcsaftBlock)",
+            fontsize=7.6,
             fontweight="bold",
             color="#FFFFFF",
             va="center",
@@ -652,7 +688,7 @@ def plot_flowsheet(
         ax.add_patch(
             FancyBboxPatch(
                 (lx2, leg_y - ph_leg / 2),
-                pw_leg + 0.14,
+                pw_alg,
                 ph_leg,
                 boxstyle="round,pad=0.0,rounding_size=0.08",
                 facecolor="#FFFFFF",
@@ -661,10 +697,10 @@ def plot_flowsheet(
             )
         )
         ax.text(
-            lx2 + (pw_leg + 0.14) / 2,
+            lx2 + pw_alg / 2,
             leg_y,
             "Algebraic",
-            fontsize=7.8,
+            fontsize=7.6,
             fontweight="bold",
             color=_PALETTE["ink"],
             va="center",
@@ -693,7 +729,7 @@ def plot_flowsheet(
 
         # Quiet section eyebrow labels
         for row_idx, sec_label in enumerate(["UPSTREAM", "FINISHING"]):
-            eyebrow_y = y_rows[row_idx] + (0.88 if row_idx == 0 else 0.94)
+            eyebrow_y = leg_y if row_idx == 0 else y_rows[row_idx] + 0.94
             ax.text(
                 0.22,
                 eyebrow_y,
@@ -822,7 +858,7 @@ def plot_flowsheet(
                 cx,
                 cy + pill_dy,
                 u.label,
-                fontsize=8.9,
+                fontsize=8.6,
                 fontweight="bold",
                 color=pill_txt,
                 ha="center",
@@ -834,7 +870,7 @@ def plot_flowsheet(
                 cx,
                 cy + pill_dy - pill_h / 2 - 0.15,
                 u.subtitle,
-                fontsize=7.2,
+                fontsize=6.8,
                 color=sub_col,
                 ha="center",
                 va="center",
@@ -1082,7 +1118,7 @@ def plot_flowsheet(
         if model is not None:
             _annotate_streams(ax, model, row, center, hw)
 
-        fig.tight_layout(pad=0.32)
+        fig.subplots_adjust(left=0.004, right=0.996, top=0.994, bottom=0.006)
         if show:
             plt.show()
         return fig, ax
@@ -1144,7 +1180,7 @@ def _annotate_streams(ax, model, row, center, hw):
 
     # Unit outlets missing from the base PFD: the carbonation purge returned to the SX
     # feed and the finishing purge bled from the hot decarbonation liquor.
-    purge_y, purge_x = 5.16, 1.80
+    purge_y, purge_x = 5.26, 1.80
     ax.plot(
         [carb_x, carb_x, purge_x],
         [carb_y + 0.42, purge_y, purge_y],
