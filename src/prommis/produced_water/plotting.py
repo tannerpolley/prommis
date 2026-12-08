@@ -38,6 +38,8 @@ _PALETTE = {
     "pipe_organic": "#B86B2B",
     "pipe_co2": "#2A7B88",
     "pipe_bleed": "#7C56A8",
+    "new_unit": "#D97706",
+    "new_unit_dim": "#EBC08A",
     "capex": "#2A66AD",
     "fom": "#6AA8EC",
     "buphen": "#E8922A",
@@ -131,7 +133,8 @@ class PfdUnit:
     ``kind`` is ``"eos"`` or ``"alg"`` for process units drawn as cards (ePC-SAFT backed or
     algebraic) and ``"mixer"``, ``"separator"`` or ``"translator"`` for junction glyphs. ``y``
     is the height of the flow line through the unit; ``caption`` places a junction label on
-    the north, south, southwest or east side of its glyph.
+    the north, south, southwest or east side of its glyph. ``new_unit`` stars the cards whose
+    unit model was built for this flowsheet in ``prommis.produced_water.unit_models``.
     """
 
     label: str
@@ -143,6 +146,7 @@ class PfdUnit:
     kind: str
     icon: str = ""
     caption: str = "s"
+    new_unit: bool = False
 
 
 @dataclass(frozen=True)
@@ -321,7 +325,15 @@ PFD_UNIT_REGISTRY = {
         caption="e",
     ),
     "fs.hot_wash": PfdUnit(
-        "Cake Washer", "CakeWasher", "PrOMMiS", "wash", 1.6, _Y_FIN, "alg", "filter"
+        "Cake Washer",
+        "CakeWasher",
+        "PrOMMiS",
+        "wash",
+        1.6,
+        _Y_FIN,
+        "alg",
+        "filter",
+        new_unit=True,
     ),
     "fs.bicarbonation": PfdUnit(
         "Bicarbonator",
@@ -332,6 +344,7 @@ PFD_UNIT_REGISTRY = {
         _Y_FIN,
         "eos",
         "bicarb",
+        new_unit=True,
     ),
     "fs.ix_polishing": PfdUnit(
         "IX Polisher",
@@ -342,6 +355,7 @@ PFD_UNIT_REGISTRY = {
         _Y_FIN,
         "alg",
         "column",
+        new_unit=True,
     ),
     "fs.economizer": PfdUnit(
         "Economizer",
@@ -352,6 +366,7 @@ PFD_UNIT_REGISTRY = {
         _Y_FIN,
         "alg",
         "exchanger",
+        new_unit=True,
     ),
     "fs.decarbonation": PfdUnit(
         "Decarbonator",
@@ -362,6 +377,7 @@ PFD_UNIT_REGISTRY = {
         _Y_FIN,
         "eos",
         "crystallizer",
+        new_unit=True,
     ),
     "fs.product_handling": PfdUnit(
         "Dryer & Mill",
@@ -372,6 +388,7 @@ PFD_UNIT_REGISTRY = {
         _Y_FIN,
         "alg",
         "dryer",
+        new_unit=True,
     ),
 }
 
@@ -1552,6 +1569,14 @@ def _draw_card(ax, path, unit, active, spotlight):
             zorder=4.5,
         )
     )
+    if unit.new_unit:
+        # Top-left corner: streams enter and leave the top-right corners of these cards.
+        _draw_star(
+            ax,
+            x - _CARD_HW + 0.15,
+            y + _CARD_TOP - 0.15,
+            _PALETTE["new_unit" if active else "new_unit_dim"],
+        )
     for text, ty, size, weight, col in (
         (unit.label, pill_y, 8.2, "bold", pill_txt),
         (unit.cls, y - 0.655, 6.6, "normal", sub_col),
@@ -1570,8 +1595,23 @@ def _draw_card(ax, path, unit, active, spotlight):
         )
 
 
+def _draw_star(ax, x, y, color):
+    """Mark a unit model built for this flowsheet."""
+    ax.text(
+        x,
+        y,
+        "★",
+        fontsize=9.5,
+        color=color,
+        ha="center",
+        va="center",
+        zorder=5,
+        parse_math=False,
+    )
+
+
 def _draw_legend(ax, x0, y0, draw_bleed):
-    """Unit-kind legend: ePC-SAFT and algebraic cards, then the three junction glyphs."""
+    """Unit-kind legend: card kinds, the three junction glyphs, then the new-unit star."""
     from matplotlib.patches import FancyBboxPatch
 
     for left, width, text, face, edge, ink in (
@@ -1662,6 +1702,18 @@ def _draw_legend(ax, x0, y0, draw_bleed):
             va="center",
             parse_math=False,
         )
+    y2 = y1 - 0.42
+    _draw_star(ax, x0 + _GLYPH_R, y2, _PALETTE["new_unit"])
+    ax.text(
+        x0 + _GLYPH_R + 0.24,
+        y2,
+        "New unit model",
+        fontsize=6.8,
+        color=_PALETTE["ink_secondary"],
+        ha="left",
+        va="center",
+        parse_math=False,
+    )
 
 
 def plot_flowsheet(

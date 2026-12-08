@@ -268,6 +268,16 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
             registry[name].cls,
             registry[name].library,
         ), name
+    # Starred cards are exactly the units whose model was built in this package.
+    assert {p for p, u in registry.items() if u.new_unit} == {
+        name
+        for name in units
+        if any(
+            c.__module__.startswith("prommis.produced_water.unit_models.")
+            for c in type(model.find_component(name)).__mro__
+        )
+    }
+
     arcs = {
         a.name: a
         for a in model.fs.component_data_objects(Arc, descend_into=True, active=None)
