@@ -82,6 +82,7 @@ from prommis.produced_water.plotting import (
     LCE_BENCHMARKS,
     MARS_HILL_ENGINEERING_LEVERS,
     MARS_HILL_SENSITIVITY_DRIVERS,
+    PFD_UNIT_REGISTRY,
     extraction_profile,
     plot_buphen_sensitivity,
     plot_cost_breakdown,
@@ -784,6 +785,40 @@ def input_register(model):
                 "Fixed unit price",
                 "Active QGESS / REECosting price basis on this model",
             )
+    return rows
+
+
+def unit_inventory(model):
+    """Return every process unit model on ``model.fs`` with its class and PFD label.
+
+    Plain ``UnitModelBlock``s on the flowsheet hold equipment cost accounts, and a unit nested
+    inside another unit (the ``MSContactor`` core of each ``SolventExtraction``) is part of
+    its parent, so neither is listed.
+    """
+    from idaes.core import UnitModelBlock, UnitModelBlockData
+
+    def is_unit(block):
+        return isinstance(block, UnitModelBlockData) and not isinstance(
+            block, UnitModelBlock
+        )
+
+    rows = []
+    for block in model.fs.component_data_objects(pe.Block, descend_into=True):
+        if not is_unit(block) or is_unit(block.parent_block()):
+            continue
+        cls = type(block).__name__.removeprefix("_Scalar")
+        module = {c.__name__: c.__module__ for c in type(block).__mro__}[cls]
+        spec = PFD_UNIT_REGISTRY.get(block.name)
+        rows.append(
+            {
+                "Unit model": block.name,
+                "PFD label": spec.label if spec else "—",
+                "Class": cls,
+                "Library": {"prommis": "PrOMMiS", "idaes": "IDAES"}.get(
+                    module.split(".")[0], module
+                ),
+            }
+        )
     return rows
 
 

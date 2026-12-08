@@ -153,6 +153,57 @@ def test_structural_issues(monkeypatch):
 
 
 @pytest.mark.component
+def test_pfd_unit_and_arc_parity(monkeypatch):
+    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    pytest.importorskip("epcsaft_pse")
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    from pyomo.network import Arc
+
+    import matplotlib.pyplot as plt
+
+    from prommis.produced_water import plotting
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    model = plant.build()
+    registry = plotting.PFD_UNIT_REGISTRY
+
+    def owner(block):
+        while block is not None and block.name not in registry:
+            block = block.parent_block()
+        return None if block is None else block.name
+
+    # Each unit's class and library are read from the built model.
+    units = {r["Unit model"]: r for r in plant.unit_inventory(model)}
+    assert set(units) == set(registry)
+    for name, unit in units.items():
+        assert (unit["Class"], unit["Library"]) == (
+            registry[name].cls,
+            registry[name].library,
+        ), name
+
+    arcs = {
+        a.name: a
+        for a in model.fs.component_data_objects(Arc, descend_into=True, active=None)
+    }
+    streams = {k: s for k, s in plotting.PFD_STREAMS.items() if s.arc}
+    assert set(arcs) == set(streams)
+    for name, arc in arcs.items():
+        for port, drawn in (
+            (arc.source, streams[name].src),
+            (arc.destination, streams[name].dst),
+        ):
+            # Flowsheet-level boundary ports (fs.crude_cake) have no owning unit.
+            assert owner(port.parent_block()) in (drawn, None), name
+            assert drawn in registry, name
+
+    fig, ax = plotting.plot_flowsheet(show=False)
+    drawn = {a.get_gid() for a in [*ax.patches, *ax.lines]} - {None}
+    assert set(registry) | set(arcs) <= drawn
+    plt.close(fig)
+
+
+@pytest.mark.component
 @pytest.mark.parametrize(
     ("destination", "fraction", "expected"),
     [("none", 0, 16052.79), ("carbonation", 1, 15873.10)],
