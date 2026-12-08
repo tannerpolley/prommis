@@ -17,7 +17,7 @@ import os
 import re
 import shutil
 import time
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, replace
 from pathlib import Path
 
 from pyomo.common.collections import ComponentMap
@@ -213,6 +213,85 @@ class ExtentReactionBlockData(ProcessBlockData):
         add_object_reference(self, "params", self.config.parameters)
 
 
+@declare_process_block_class("EpcsaftExtractionReactions")
+class EpcsaftExtractionReactionsData(ExtentReactionsData):
+    """Extent reactions whose stage blocks close each stage with the native ePC-SAFT two-liquid equilibrium."""
+
+    def build_reaction_block(self, *args, **kwargs):
+        return EpcsaftExtractionReactionBlock(
+            *args, parameters=self, **kwargs
+        )  # noqa: F821 (declared by IDAES)
+
+
+@declare_process_block_class("EpcsaftExtractionReactionBlock")
+class EpcsaftExtractionReactionBlockData(ExtentReactionBlockData):
+    def build_equilibrium(self, chemistry, controls, outlets, phases, first_order):
+        """Equate each independent outlet ``outlets[s]`` to its Engine amount in phase ``phases[s]``.
+
+        ``controls`` are the stage's entering flows; the Engine record anchors at their current values.
+        """
+        try:
+            from epcsaft import equilibrium
+            from epcsaft.idaes import PropertyExternalFunction, asl_library
+        except ModuleNotFoundError as exc:
+            if exc.name != "epcsaft":
+                raise
+            raise ModuleNotFoundError(
+                "Install the lithium tutorial environment (lithium_setup.md)."
+            ) from exc
+        engine, ids = chemistry.mixture, chemistry.mixture.component_ids
+        anchor = [value(c) for c in controls]
+        amounts = {}
+        # Match the Engine's sequential affine feed-map accumulation at the anchor.
+        for j, offset, row in zip(
+            ids, chemistry.feed_offset, chemistry.feed_matrix, strict=True
+        ):
+            total = float(offset)
+            for a, n in zip(row, anchor, strict=True):
+                total += a * n
+            amounts[j] = total
+        record = equilibrium.asl_record(
+            engine,
+            replace(chemistry.problem, feed=equilibrium.Amounts(amounts)),
+            chemistry.continuation,
+            chemistry.feed_offset,
+            chemistry.feed_matrix,
+            anchor,
+            ids.index(chemistry.identity_component),
+            chemistry.minimum_gap,
+            warm_start=False,
+        )
+        self.derivatives = "first_order" if first_order else "exact"
+        self.phase_component_amount = PropertyExternalFunction(
+            library=str(asl_library()),
+            function="epcsaft_equilibrium_phase_component_amount"
+            + ("_first_order" if first_order else ""),
+        )
+        args = (
+            chemistry.problem.T,
+            chemistry.problem.P,
+            *controls,
+            *engine.active_parameter_values,
+            record,
+        )
+        self.equilibrium_amount = Expression(
+            list(outlets),
+            rule=lambda b, s: b.phase_component_amount(
+                *args, str(phases[s]), str(ids.index(s))
+            ),
+        )
+        self.equilibrium_constraint = Constraint(
+            list(outlets),
+            rule=lambda b, s: outlets[s] == b.equilibrium_amount[s],
+        )
+        self._outlets = outlets
+
+    def seed_equilibrium(self):
+        """Set each bound outlet to the Engine amount at the current entering flows."""
+        for s, outlet in self._outlets.items():
+            outlet.set_value(value(self.equilibrium_amount[s]))
+
+
 def build_stages(
     chemistry,
     aqueous_feed,
@@ -226,14 +305,6 @@ def build_stages(
     first_order=False,
 ):
     """Aqueous flows forward from stage 1, organic backward from stage N; Engine outlets close each stage."""
-    try:
-        from epcsaft_pse import EpcsaftBlock
-    except ModuleNotFoundError as exc:
-        if exc.name not in {"epcsaft", "epcsaft_pse"}:
-            raise
-        raise ModuleNotFoundError(
-            "Install the lithium tutorial environment (lithium_setup.md)."
-        ) from exc
     if type(stages) is not int or stages not in range(1, maximum_stages + 1):
         raise ValueError(
             f"stage count must be an integer from 1 through {maximum_stages}"
@@ -302,7 +373,7 @@ def build_stages(
         for i, s in enumerate(species)
         if extents[i, r]
     }
-    fs.extents = ExtentReactions(
+    fs.extents = EpcsaftExtractionReactions(
         stoichiometry=stoichiometry
     )  # noqa: F821 (declared by IDAES)
     fs.extraction = SolventExtraction(
@@ -388,28 +459,12 @@ def build_stages(
         flow.set_value(inlet[s])
     for k in fs.stages:
         chemistry = chemistries[k - 1]
-        engine_phases = [p.name for p in chemistry.problem.phases]
-        fs.stage[k].equilibrium = EpcsaftBlock(
-            mode="equilibrium",
-            model=chemistry.mixture,
-            problem=chemistry.problem,
-            state={"temperature": chemistry.problem.T, "pressure": chemistry.problem.P},
-            feed_controls=[incoming(k, s) for s in chemistry.control_species],
-            feed_offset=chemistry.feed_offset,
-            feed_matrix=chemistry.feed_matrix,
-            continuation=chemistry.continuation,
-            identity_component=chemistry.identity_component,
-            minimum_gap=chemistry.minimum_gap,
-            derivatives="first_order" if first_order else "exact",
-            # The moiety-reduced feed map closes charge through its chloride row.
-            _allow_uneliminated_charge=True,
-            outputs={
-                (
-                    "phase_comp_amount",
-                    (engine_phases[phases[species[j]]], species[j]),
-                ): fs.stage[k].outlet[species[j]]
-                for j in independent
-            },
+        unit.heterogeneous_reactions[fs.time.first(), k].build_equilibrium(
+            chemistry,
+            [incoming(k, s) for s in chemistry.control_species],
+            {species[j]: fs.stage[k].outlet[species[j]] for j in independent},
+            phases,
+            first_order,
         )
     model.feasibility = Objective(expr=0.0)
     return model
@@ -648,9 +703,13 @@ class SolventExtractionScaler(CustomScalerBase):
     def constraint_scaling_routine(self, model, overwrite=False, submodel_scalers=None):
         fs = model.fs
         outlets = ComponentMap()
-        engine = (
-            [fs.stage[k].equilibrium for k in fs.stages] if hasattr(fs, "stage") else []
-        )
+        if hasattr(fs, "stage"):
+            unit = fs.extraction.mscontactor
+            for k in fs.stages:
+                reactions = unit.heterogeneous_reactions[fs.time.first(), k]
+                for s, row in reactions.equilibrium_constraint.items():
+                    outlets[row] = fs.stage[k].outlet[s]
+        engine = []
         if hasattr(fs, "carbonation") and hasattr(fs.carbonation, "lithium_solubility"):
             carbon = fs.carbonation
             mother = carbon.reactor.cv_aqueous.properties_out[0].flow_mol_comp

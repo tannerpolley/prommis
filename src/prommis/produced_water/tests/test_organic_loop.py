@@ -23,7 +23,7 @@ from prommis.solvent_extraction.solvent_extraction import SolventExtractionData
 @pytest.fixture(autouse=True)
 def _engine(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
+    pytest.importorskip("epcsaft")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
 
 
