@@ -13,6 +13,7 @@ translated onto the carbonation liquor basis (``fs.cleanup.translator``) and con
 target lithium molality by mechanical vapor recompression (``fs.concentration``).
 """
 
+import json
 import math
 
 from pyomo.common.collections import ComponentSet
@@ -24,7 +25,9 @@ from pyomo.environ import (
     Expr_if,
     Expression,
     Param,
+    Set,
     TransformationFactory,
+    Var,
     value,
 )
 from pyomo.network import Arc
@@ -36,19 +39,23 @@ from idaes.models.unit_models.mixer import MixingType, MomentumMixingType
 from idaes.models.unit_models.separator import EnergySplittingType, SplittingType
 
 from prommis.precipitate.precipitator import Precipitator
-from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
 from prommis.produced_water.extraction import stage
-from prommis.produced_water.process import strip_and_carbonation as downstream
+from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import waters as brines
 
 HARDNESS = ("Mg", "Ca", "Sr")
+LIQUOR = ("H2O", "Li", "Na", "Cl", "C")
 SPECIES = ("H2O", "Li", "Na", *HARDNESS, "Cl", "C")
+CATION_CHARGES = {"Li": 1, "Na": 1, "Mg": 2, "Ca": 2, "Sr": 2}
 SOLIDS = {"Mg(OH)2": "Mg", "CaCO3": "Ca", "SrCO3": "Sr"}
+MASSES = json.loads(
+    (REPO_ROOT / "d2ehdtpa_buphen/inputs/reaction_basis.json").read_text()
+)["molar_masses_kg_mol"]
 
 
 def properties(fs):
     """Softening liquor (with hardness) and hardness sludge property packages."""
-    atomic, masses = brines.MOLAR_MASS, d2_stage.owner.MASSES
+    atomic, masses = brines.MOLAR_MASS, MASSES
     fs.cleanup_properties = stage.MolarFlowParameters(
         phase="aqueous",
         species=SPECIES,
@@ -76,10 +83,32 @@ def properties(fs):
     fs.sludge_properties.stoich = dict.fromkeys(SOLIDS, 1)
 
 
+def _liquor_properties(fs):
+    water = brines.WATER_MOLAR_MASS_KG
+    fs.liquor_properties = stage.MolarFlowParameters(
+        phase="aqueous",
+        species=LIQUOR,
+        molar_mass_kg_mol={
+            "H2O": water,
+            **{e: brines.MOLAR_MASS[e] / 1000 for e in LIQUOR[1:]},
+        },
+    )
+    fs.liquor_properties.dissolved_elements = Set(initialize=LIQUOR)
+    fs.liquor_properties.split = Var(LIQUOR, initialize=0.0)
+    for e in ("H2O", "Na", "Cl"):
+        fs.liquor_properties.split[e].fix(0.0)
+    fs.product_properties = stage.MolarFlowParameters(
+        phase="solid", species=("Li2CO3",)
+    )
+    fs.product_properties.react, fs.product_properties.stoich = {"Li2CO3": "Li"}, {
+        "Li2CO3": 2
+    }
+
+
 def build(fs, assumptions):
     """Build ``fs.cleanup`` and ``fs.concentration``; the caller supplies the strip liquor inlet."""
     if not hasattr(fs, "liquor_properties"):
-        downstream.liquor_properties(fs)
+        _liquor_properties(fs)
     properties(fs)
     water = brines.WATER_MOLAR_MASS_KG
     moisture, washes, target = (
@@ -132,7 +161,7 @@ def build(fs, assumptions):
     strip = c.mixer.strip_liquor_state[0].flow_mol_comp
     c.unconsumed_hcl_mol = Expression(
         expr=strip["Cl"]
-        - sum(d2_stage.rc.ION[e][2] * strip[e] for e in ("Li", "Na", *HARDNESS))
+        - sum(CATION_CHARGES[e] * strip[e] for e in ("Li", "Na", *HARDNESS))
     )
     c.naoh_mol = Expression(expr=c.unconsumed_hcl_mol + 2 * strip["Mg"])
     c.na2co3_mol = Expression(expr=strip["Ca"] + strip["Sr"])
@@ -176,12 +205,12 @@ def build(fs, assumptions):
     )
     # Mg, Ca and Sr are fully precipitated, so the filtrate carries none to carbonation.
     c.translation = Constraint(
-        downstream.LIQUOR,
+        LIQUOR,
         rule=lambda b, e: c.translator.properties_out[0].flow_mol_comp[e]
         == c.translator.properties_in[0].flow_mol_comp[e],
     )
 
-    for e in downstream.LIQUOR[1:]:
+    for e in LIQUOR[1:]:
         evaporator.split_fraction[0, "vapor", e].fix(0.0)
     concentrate = evaporator.concentrate_state[0].flow_mol_comp
     # Unbounded split fractions let a negative vapor flow stand for trim water, keeping the balance smooth.

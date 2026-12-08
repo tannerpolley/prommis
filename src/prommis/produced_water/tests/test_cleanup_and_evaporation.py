@@ -19,7 +19,6 @@ from idaes.models.unit_models import Mixer, Separator, Translator
 import pytest
 
 from prommis.precipitate.precipitator import Precipitator
-from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
 from prommis.produced_water.process import cleanup_and_evaporation as ce
 from prommis.produced_water.process import waters as brines
 
@@ -54,7 +53,7 @@ def closed_form(case):
     naoh, soda = free_h + 2 * mg, ca + sr
     before = {"Li": stripped["Li"], "Na": stripped["Na"] + naoh + 2 * soda, "Cl": acid}
     water = case["strip_liquor_water_kg"] + free_h * water_mol
-    liquor = water + sum(n * d2_stage.owner.MASSES[e] for e, n in before.items())
+    liquor = water + sum(n * ce.MASSES[e] for e, n in before.items())
     dry = (
         mg * (atomic["Mg"] + 2 * (atomic["O"] + atomic["H"]))
         + ca * (atomic["Ca"] + atomic["C"] + 3 * atomic["O"])

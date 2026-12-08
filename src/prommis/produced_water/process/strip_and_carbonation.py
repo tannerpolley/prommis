@@ -20,7 +20,8 @@ from pyomo.environ import (
 from pyomo.network import Arc
 
 from idaes.core import FlowDirection, MomentumBalanceType
-from idaes.models.unit_models import Mixer, Separator
+from idaes.core.util.misc import add_object_reference
+from idaes.models.unit_models import Mixer, Separator, Translator
 from idaes.models.unit_models.mixer import MixingType, MomentumMixingType
 from idaes.models.unit_models.separator import EnergySplittingType, SplittingType
 
@@ -265,44 +266,100 @@ def condition(stream):
 
 
 def mix(model, fraction, initial):
-    """Compose the mixed nominal feed before attaching the carbonation splitter."""
+    """Return part of the carbonation purge, acidified with HCl, to the raw brine feed.
+
+    The Separator takes the returned fraction, the Translator carries the HCl conditioning from
+    liquor to extraction species, and ``fs.feed_mixer`` blends it into the extraction feed.
+    The purge-to-Separator Arc is added by ``split`` once carbonation exists.
+    """
     if not 0 <= fraction <= 1:
         raise ValueError("Mother-liquor return fraction must lie in [0, 1]")
     fs = model.fs
+    if not hasattr(fs, "liquor_properties"):
+        liquor_properties(fs)
     fs.mother_liquor_return = loop = Block()
     loop.fraction = Var(bounds=(0.0, 1.0), initialize=fraction)
     loop.fraction.fix()
+    loop.splitter = Separator(
+        property_package=fs.liquor_properties,
+        outlet_list=["returned", "waste"],
+        split_basis=SplittingType.totalFlow,
+        energy_split_basis=EnergySplittingType.none,
+        momentum_balance_type=MomentumBalanceType.none,
+    )
+    loop.return_fraction = Constraint(
+        expr=loop.splitter.split_fraction[0, "returned"] == loop.fraction
+    )
+    loop.returned = Reference(loop.splitter.returned_state[0].flow_mol_comp)
+    loop.conditioner = Translator(
+        inlet_property_package=fs.liquor_properties,
+        outlet_property_package=fs.aqueous_properties,
+    )
+    conditioner_in = loop.conditioner.properties_in[0].flow_mol_comp
+    conditioner_out = loop.conditioner.properties_out[0].flow_mol_comp
+    pretreated = condition(conditioner_in)
+    # A finishing bleed returned to extraction is added to these expressions after build.
+    loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
+    element = {
+        s: {"water": "H2O"}.get(s, records.SPECIES_LABELS[s])
+        for s in fs.aqueous_properties.component_list
+    }
+    loop.conditioner.acidified = Constraint(
+        fs.aqueous_properties.component_list,
+        rule=lambda _, s: conditioner_out[s]
+        == (loop.conditioned[element[s]] if element[s] in LIQUOR else 0),
+    )
+    fs.feed_mixer = Mixer(
+        property_package=fs.aqueous_properties,
+        inlet_list=["raw_brine", "conditioned_return"],
+        energy_mixing_type=MixingType.none,
+        momentum_mixing_type=MomentumMixingType.none,
+    )
+    add_object_reference(loop, "feed_mixer", fs.feed_mixer)
+    loop.returned_liquor = Arc(
+        source=loop.splitter.returned, destination=loop.conditioner.inlet
+    )
+    loop.conditioned_liquor = Arc(
+        source=loop.conditioner.outlet, destination=fs.feed_mixer.conditioned_return
+    )
+    fs.mixed_feed = Arc(
+        source=fs.feed_mixer.outlet, destination=fs.extraction.mscontactor.aqueous_inlet
+    )
+
+    # Initialize from the retained purge so the feed starts at its mixed nominal value.
     purge = initial["mother_purge_mol"] | {
         "Cl": initial["mother_nacl_mol_kg"] * initial["fresh_water_kg"],
         "H2O": initial["fresh_water_kg"] / brines.WATER_MOLAR_MASS_KG,
     }
-    loop.returned = Var(
-        LIQUOR,
-        bounds=(0.0, None),
-        initialize={e: fraction * n for e, n in purge.items()},
-    )
-    pretreated = condition(loop.returned)
-    loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
+    splitter = loop.splitter
+    splitter.split_fraction[0, "returned"].set_value(fraction)
+    splitter.split_fraction[0, "waste"].set_value(1 - fraction)
+    for e, n in purge.items():
+        splitter.mixed_state[0].flow_mol_comp[e].set_value(n)
+        splitter.returned_state[0].flow_mol_comp[e].set_value(fraction * n)
+        splitter.waste_state[0].flow_mol_comp[e].set_value((1 - fraction) * n)
+        conditioner_in[e].set_value(fraction * n)
     feed = model.case.feeds[0]
-    volume = 1.0
-    additions = {
-        s: n + loop.conditioned[e]
-        for s, n in feed.items()
-        if (e := {"water": "H2O"}.get(s, records.SPECIES_LABELS[s]))
-        in ("Li", "Na", "Cl", "H2O")
-    }
-    loop.mixer = Constraint(
-        tuple(additions), rule=lambda _, s: volume * fs.boundary[s] == additions[s]
-    )
-    for s, amount in additions.items():
+    for s in fs.aqueous_properties.component_list:
+        returned = value(loop.conditioned[element[s]]) if element[s] in LIQUOR else 0.0
+        fs.feed_mixer.raw_brine_state[0].flow_mol_comp[s].fix(feed.get(s, 0.0))
+        for state, n in (
+            (fs.feed_mixer.conditioned_return_state, returned),
+            (loop.conditioner.properties_out, returned),
+            (fs.feed_mixer.mixed_state, feed.get(s, 0.0) + returned),
+            (
+                fs.extraction.mscontactor.aqueous_inlet_state,
+                feed.get(s, 0.0) + returned,
+            ),
+        ):
+            state[0].flow_mol_comp[s].set_value(n)
         fs.boundary[s].unfix()
-        fs.boundary[s].set_value(value(amount) / value(volume))
 
 
 def split(fs):
+    """Connect the carbonation purge to the mother-liquor return Separator."""
     loop = fs.mother_liquor_return
-    purge = fs.carbonation.splitter.purge_state[0].flow_mol_comp
-    loop.split = Constraint(
-        LIQUOR,
-        rule=lambda _, e: loop.returned[e] == loop.fraction * purge[e],
+    loop.purge = Arc(
+        source=fs.carbonation.splitter.purge, destination=loop.splitter.inlet
     )
+    TransformationFactory("network.expand_arcs").apply_to(loop)
