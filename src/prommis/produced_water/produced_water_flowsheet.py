@@ -54,8 +54,9 @@ Target product purity                                         >= 99.5    :math:`
 Target product sodium impurity                                < 100      :math:`\text{ppm}`
 ============================================================= ========== ====================
 
-Live solves require the optional ``epcsaft`` (conda) and ``epcsaft-pse`` (PyPI) packages
-documented in ``docs/tutorials/produced_water/lithium_setup.md``.
+Live solves require ``epcsaft >= 0.2.1``. The finishing fallback for released IDAES
+2.13 also requires ``epcsaft-pse``. See
+``docs/tutorials/produced_water/lithium_setup.md``.
 """
 
 import json

@@ -13,25 +13,15 @@ masses kg/h, heat MJ/h and power kW. All equipment sees the hourly nameplate dut
 import math
 from functools import cache
 
-from pyomo.environ import (
-    Block,
-    Constraint,
-    ConstraintList,
-    Param,
-    Var,
-)
+from pyomo.environ import Block, Constraint, ConstraintList, Param, Var
 from pyomo.environ import units as u
 from pyomo.environ import value
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2
-from prommis.produced_water.process import (
-    costing,
-)
+from prommis.produced_water.process import costing
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import waters as brines
-from prommis.produced_water.process.costing import (
-    load_screening_cost_assumptions,
-)
+from prommis.produced_water.process.costing import load_screening_cost_assumptions
 
 SETTLER_LOADING_M3_H_M2 = 1.83
 THICKENER_WORKING_FT3 = 1000.0

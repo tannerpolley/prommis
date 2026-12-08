@@ -144,9 +144,7 @@ STUDY = REPO_ROOT / "mars_hill"
 @functools.cache
 def case_assumptions(case):
     """Read the retained strip, cleanup, carbonation, and entrainment assumptions."""
-    from prommis.produced_water.process.costing import (
-        entrainment_l_per_l,
-    )
+    from prommis.produced_water.process.costing import entrainment_l_per_l
 
     assumptions = json.loads(
         (STUDY / f"results/full_process/MS2_{case}.json").read_text()

@@ -150,5 +150,7 @@ extend-ignore-re = [
     '"id": "[0-9a-f]+",',
     # Retained lithium process design IDs in executed notebook outputs.
     '\b[0-9a-f]{20}\b',
+    # Pandas Styler IDs in executed notebook outputs.
+    'T_[0-9a-f]{5}[_\\"]',
     'IPY_MODEL_[0-9a-f]{32}',
 ]

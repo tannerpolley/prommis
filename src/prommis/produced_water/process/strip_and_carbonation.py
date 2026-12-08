@@ -26,7 +26,6 @@ from idaes.models.unit_models.separator import EnergySplittingType, SplittingTyp
 
 from prommis.precipitate.precipitator import Precipitator
 from prommis.produced_water.extraction import stage
-from prommis.produced_water.process import carbonation
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import feeds as records
 from prommis.produced_water.process import waters as brines
@@ -45,6 +44,8 @@ def connect(fs, assumptions, retained):
     an IDAES ``Flash`` on ``fs.carbonation_properties`` when the installed IDAES routes each
     phase to its own outlet, else a ``Precipitator`` whose split follows a state of that package.
     """
+    from prommis.produced_water.process import carbonation
+
     water = brines.WATER_MOLAR_MASS_KG
     liquor_properties(fs)
     fs.carbonation_properties = params = carbonation.EpcsaftCarbonationParameterBlock(

@@ -19,9 +19,9 @@ from idaes.models.unit_models.heat_exchanger import HeatExchangerData
 
 import pytest
 
-pytest.importorskip("epcsaft")
-
 from prommis.produced_water import produced_water_flowsheet as pw
+
+pytest.importorskip("epcsaft")
 
 NATIVE_FLASH = "phase_outlet_map" in FlashData.CONFIG
 requires_native_flash = pytest.mark.skipif(
@@ -126,10 +126,14 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
     from prommis.precipitate.precipitator import PrecipitatorData
 
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
-    model = pw.build(square_start=True)
+    model = pw.build_upstream(square_start=True)
     assert isinstance(model.fs.carbonation.reactor, PrecipitatorData)
-    assert model.fs.crude_feed.source is model.fs.carbonation.reactor.precipitate_outlet
+    precipitate = model.fs.carbonation.reactor.precipitate_outlet
+    assert (
+        model.fs.carbonation.product_mol.expr is precipitate.flow_mol_comp[0, "Li2CO3"]
+    )
     assert_no_legacy_blocks(model)
+    pw.add_finishing_package(model, square_start=True)
     solve_square(model)
 
 
@@ -141,16 +145,9 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
 )
 def test_native_upstream_benchmarks(route, target, monkeypatch):
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
-    model = pw.build(square_start=True, bleed_return=route)
-    solve_square(model)
-    if route == "none":
-        model.operating_controls["B"].unfix()
-        assert degrees_of_freedom(model) == 1
-        assert pw.solve_system(model)["total_usd_t"] == pytest.approx(
-            18343.90, abs=0.05
-        )
-        pw.set_operating_conditions(model)
-        pw.solve_system(model)
-    row = pw.optimize_model(model, bleed_return_fraction=float(route != "none"))
+    model, row = pw.main(
+        bleed_return=route, bleed_return_fraction=float(route != "none")
+    )
     assert degrees_of_freedom(model) == 10
+    assert_no_legacy_blocks(model)
     assert row["total_usd_t"] == pytest.approx(target, abs=0.05)

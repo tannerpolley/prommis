@@ -17,11 +17,7 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from idaes.core.util.initialization import propagate_state
 from idaes.models.unit_models.flash import FlashData
 
-from prommis.produced_water.finishing.accounts import (
-    HOURS,
-    LATENT,
-    costing,
-)
+from prommis.produced_water.finishing.accounts import HOURS, LATENT, costing
 from prommis.produced_water.finishing.connections import (
     connect,
     finishing_flowsheet,

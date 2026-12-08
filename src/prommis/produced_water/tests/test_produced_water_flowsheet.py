@@ -21,6 +21,7 @@ import pytest
 
 from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.paths import REPO_ROOT
+from prommis.produced_water.process import strip_and_carbonation
 
 HERE = REPO_ROOT / "mars_hill"
 
@@ -62,7 +63,7 @@ def test_display_results_and_costing(capsys):
 
 
 @pytest.mark.unit
-def test_initialize_system_hides_only_record_messages(capfd):
+def test_initialize_system_hides_only_record_messages(capfd, monkeypatch):
     def engine_messages():
         os.write(2, b"epcsaft_equilibrium prepared record 3\nengine error\n")
 
@@ -70,9 +71,11 @@ def test_initialize_system_hides_only_record_messages(capfd):
         with plant.equilibrium_output():
             engine_messages()
 
-    block = SimpleNamespace(initialize=engine_messages)
+    monkeypatch.setattr(
+        strip_and_carbonation, "seed_equilibrium", lambda fs: engine_messages()
+    )
     model = SimpleNamespace(
-        fs=SimpleNamespace(carbonation=SimpleNamespace(equilibrium=block)),
+        fs=SimpleNamespace(),
         initialize_finishing=nested_engine_messages,
     )
     plant.initialize_system(model)
@@ -129,7 +132,6 @@ def test_custom_brine_and_solvent_live_solve(monkeypatch):
 @pytest.mark.component
 def test_build_and_solve_extraction_cascade(monkeypatch):
     pytest.importorskip("epcsaft")
-    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     cascade = plant.build_extraction_cascade(stages=3, O_A=1.8153, B=1.0, S=1.5)
     assert isinstance(cascade.fs, FlowsheetBlock)
@@ -253,8 +255,25 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
 
     from prommis.produced_water import native_flowsheet, plotting
 
+    fallback_units = {}
+    reporting_ports = _REPORTING_PORTS
+    solid_port = "fs.carbonation.reactor.sol_outlet"
     if not native_flowsheet.SUPPORTED:
-        pytest.skip("the diagram draws the IDAES Flash and HeatExchanger flowsheet")
+        pytest.importorskip("epcsaft_pse")
+        fallback_units = {
+            "fs.carbonation.reactor": "Precipitator",
+            "fs.bicarbonation": "ReactiveElectrolyteFlash",
+            "fs.decarbonation": "ReactiveElectrolyteFlash",
+            "fs.economizer": "SensibleEconomizer",
+        }
+        reporting_ports = reporting_ports | {
+            "fs.bicarbonation.solid_outlet",
+            "fs.bicarbonation.vapor_outlet",
+            "fs.decarbonation.liquid_outlet",
+            "fs.decarbonation.solid_outlet",
+            "fs.decarbonation.vapor_outlet",
+        }
+        solid_port = "fs.carbonation.reactor.precipitate_outlet"
 
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model = plant.build()
@@ -269,14 +288,16 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
     units = {r["Unit model"]: r for r in plant.unit_inventory(model)}
     assert set(units) == set(registry)
     for name, unit in units.items():
-        assert (unit["Class"], unit["Library"]) == (
-            registry[name].cls,
-            registry[name].library,
-        ), name
-    # Starred cards are exactly the units whose model was built in this package.
+        expected = (
+            (fallback_units[name], "PrOMMiS")
+            if name in fallback_units
+            else (registry[name].cls, registry[name].library)
+        )
+        assert (unit["Class"], unit["Library"]) == expected, name
+    # Starred cards identify PrOMMiS unit models in the native diagram.
     assert {p for p, u in registry.items() if u.new_unit} == {
         name
-        for name in units
+        for name in units.keys() - fallback_units.keys()
         if any(
             c.__module__.startswith("prommis.produced_water.unit_models.")
             for c in type(model.find_component(name)).__mro__
@@ -303,7 +324,7 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
         registry["fs.carbonation.reactor"].cls,
         registry["fs.carbonation.reactor"].library,
     ) == ("Flash", "IDAES")
-    assert arcs["fs.crude_feed"].source is model.fs.carbonation.reactor.sol_outlet
+    assert arcs["fs.crude_feed"].source is model.fs.crude_cake
 
     # Every unit port that no Arc reaches is drawn as a boundary or linked stream.
     ports = {
@@ -320,7 +341,8 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
         if not any(_port_data(port) <= data for data in joined)
     }
     carried = {p: s for s in plotting.PFD_STREAMS.values() for p in s.ports}
-    assert open_ports - _REPORTING_PORTS == set(carried) | set(_BLEED_RETURN_PORTS)
+    carried[solid_port] = carried.pop("fs.carbonation.reactor.sol_outlet")
+    assert open_ports - reporting_ports == set(carried) | set(_BLEED_RETURN_PORTS)
     # pylint: disable-next=protected-access
     with_bleed = {p: s.key for s in plotting._streams(True) for p in s.ports}
     for name, key in _BLEED_RETURN_PORTS.items():
@@ -405,6 +427,9 @@ def test_screen_operating_controls(monkeypatch):
     assert min(savings.values()) > 0
     assert max(savings, key=savings.get) == "B"
     assert round(savings["B"]) == 8295
+    assert (
+        round(next(r["opt_usd_t"] for r in rows if r["control"] == "B"), 2) == 18343.90
+    )
     # No single control reaches the simultaneous ten-control optimum.
     assert min(r["opt_usd_t"] for r in rows) > 16052.79
 

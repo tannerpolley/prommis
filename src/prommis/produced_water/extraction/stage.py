@@ -709,16 +709,6 @@ class SolventExtractionScaler(CustomScalerBase):
                 reactions = unit.heterogeneous_reactions[fs.time.first(), k]
                 for s, row in reactions.equilibrium_constraint.items():
                     outlets[row] = fs.stage[k].outlet[s]
-        engine = []
-        if hasattr(fs, "carbonation") and hasattr(fs.carbonation, "lithium_solubility"):
-            carbon = fs.carbonation
-            mother = carbon.reactor.cv_aqueous.properties_out[0].flow_mol_comp
-            outlets[carbon.lithium_solubility] = mother["Li"]
-            outlets[carbon.excess_carbonate] = mother["C"]
-            engine.append(carbon.equilibrium)
-        for block in engine:
-            for key, output in block.outputs.items():
-                outlets[block.output_constraints[key]] = output
         for equation in model.component_data_objects(Constraint, active=True):
             if equation in outlets:
                 # Scale by the dissolved or outlet amount without evaluating the Engine at nominal inputs.
