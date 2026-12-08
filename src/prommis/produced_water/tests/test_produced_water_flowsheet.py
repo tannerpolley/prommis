@@ -158,15 +158,18 @@ def test_structural_issues(monkeypatch):
 # reporting, so they carry no stream of their own.
 _REPORTING_PORTS = {
     "fs.bicarbonation.inlet",
-    "fs.bicarbonation.vapor_outlet",
-    "fs.bicarbonation.solid_outlet",
+    "fs.bicarbonation.liq_outlet",
+    "fs.bicarbonation.vap_outlet",
+    "fs.bicarbonation.sol_outlet",
     "fs.bicarbonation.filtrate",
     "fs.bicarbonation.recycle_in",
     "fs.ix_polishing.feed",
+    "fs.ix_polishing.outlet",
     "fs.economizer.hot_feed",
-    "fs.decarbonation.liquid_outlet",
-    "fs.decarbonation.vapor_outlet",
-    "fs.decarbonation.solid_outlet",
+    "fs.decarbonation.inlet",
+    "fs.decarbonation.liq_outlet",
+    "fs.decarbonation.vap_outlet",
+    "fs.decarbonation.sol_outlet",
     "fs.decarbonation.mother",
     "fs.decarbonation.cake",
 }
@@ -251,7 +254,10 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
 
     import matplotlib.pyplot as plt
 
-    from prommis.produced_water import plotting
+    from prommis.produced_water import native_flowsheet, plotting
+
+    if not native_flowsheet.SUPPORTED:
+        pytest.skip("the diagram draws the IDAES Flash and HeatExchanger flowsheet")
 
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model = plant.build()
@@ -536,7 +542,8 @@ def test_flowsheet_cards_follow_built_unit_class():
     spec = plotting.PFD_UNIT_REGISTRY["fs.bicarbonation"]
     # pylint: disable=protected-access
     native = plotting._as_built(spec, built("_ScalarFlash", "idaes.models.flash"))
-    assert (native.cls, native.new_unit) == ("Flash", False)
+    assert native == spec
+    assert (spec.cls, spec.library, spec.new_unit) == ("Flash", "IDAES", False)
     reactive = plotting._as_built(
         spec,
         built(
@@ -544,5 +551,9 @@ def test_flowsheet_cards_follow_built_unit_class():
             "prommis.produced_water.unit_models.reactive_electrolyte_flash",
         ),
     )
-    assert reactive == spec
+    assert (reactive.cls, reactive.library, reactive.new_unit) == (
+        "ReactiveElectrolyteFlash",
+        "PrOMMiS",
+        True,
+    )
     assert plotting._as_built(spec, None) == spec

@@ -130,11 +130,12 @@ _FONT_STACK = ["Inter", "DejaVu Sans", "Liberation Sans", "Arial", "sans-serif"]
 class PfdUnit:
     """How one unit model on ``m.fs`` is drawn on the process flow diagram.
 
-    ``kind`` is ``"eos"`` or ``"alg"`` for process units drawn as cards (ePC-SAFT backed or
-    algebraic) and ``"mixer"``, ``"separator"`` or ``"translator"`` for junction glyphs. ``y``
-    is the height of the flow line through the unit; ``caption`` places a junction label on
-    the north, south, southwest or east side of its glyph. ``new_unit`` stars the cards whose
-    unit model was built for this flowsheet in ``prommis.produced_water.unit_models``.
+    ``kind`` is ``"eos"`` or ``"alg"`` for process units drawn as equipment glyphs (with or
+    without an ePC-SAFT equilibrium) and ``"mixer"``, ``"separator"`` or ``"translator"`` for
+    M, S and T badges; ``icon`` names the glyph. ``y`` is the height of the flow line through
+    the unit; ``caption`` places the label to the north, south, southwest, southeast or
+    northwest. ``new_unit`` stars the generic unit models built for this flowsheet in
+    ``prommis.produced_water.unit_models``.
     """
 
     label: str
@@ -167,91 +168,112 @@ class PfdStream:
     ports: tuple = ()
 
 
-_Y_ORG, _Y_SX, _Y_CARB, _Y_FIN = 10.9, 9.2, 6.6, 2.8
-_CARD_HW, _CARD_TOP, _CARD_BOTTOM = 0.93, 0.35, 0.75
+# Flow-line heights: top return rail, upstream band, organic loop, plant gate, crude
+# Li2CO3 lane, and the finishing train with its CO2, mother-liquor and slip lanes.
+_Y_TOP, _Y_SX, _Y_ORG, _Y_GATE = 10.25, 8.4, 6.75, 5.62
+_Y_CRUDE, _Y_GAS, _Y_FIN, _Y_LIQ, _Y_SLIP = 5.28, 4.55, 3.45, 2.42, 1.72
 _GLYPH_R = 0.15
+_FIN_FRAME = (0.3, 1.28, 17.25, 4.95)  # x0, y0, x1, y1 of the finishing-train frame
+
+# Equipment body of each glyph: half width, height above and depth below the flow line.
+# Streams meet a unit on this box; agitator motors and labels sit outside it.
+_BODY = {
+    "mixer_settler": (0.55, 0.21, 0.21),
+    "softener": (0.27, 0.25, 0.33),
+    "evaporator": (0.25, 0.38, 0.32),
+    "crystallizer": (0.29, 0.26, 0.3),
+    "washer": (0.62, 0.26, 0.3),
+    "bicarb": (0.29, 0.26, 0.3),
+    "ix": (0.33, 0.32, 0.32),
+    "plate_hx": (0.17, 0.27, _Y_FIN - _Y_LIQ + 0.22),
+    "dryer": (0.98, 0.22, 0.24),
+}
 
 # Every process unit model on ``m.fs`` (see ``test_pfd_unit_and_arc_parity``).
 PFD_UNIT_REGISTRY = {
     "fs.feed_mixer": PfdUnit(
-        "Feed Mixer", "Mixer", "IDAES", "extract", 1.85, _Y_SX, "mixer", caption="n"
+        "Feed Mixer", "Mixer", "IDAES", "extract", 1.65, _Y_SX, "mixer", caption="s"
     ),
     "fs.extraction": PfdUnit(
-        "Extraction Cascade",
+        "Extraction",
         "SolventExtraction",
         "PrOMMiS",
         "extract",
-        3.6,
+        3.15,
         _Y_SX,
         "eos",
         "mixer_settler",
+        caption="sw",
     ),
     "fs.strip.unit": PfdUnit(
-        "Acid Stripper",
+        "Acid Strip",
         "SolventExtraction",
         "PrOMMiS",
         "strip",
-        8.6,
+        8.65,
         _Y_SX,
         "alg",
         "mixer_settler",
+        caption="sw",
     ),
     "fs.organic_recycle.splitter": PfdUnit(
         "Entrainment Splitter",
         "Separator",
         "IDAES",
         "strip",
-        7.4,
+        8.0,
         _Y_ORG,
         "separator",
         caption="n",
     ),
     "fs.organic_recycle.makeup_mixer": PfdUnit(
-        "Make-up Mixer", "Mixer", "IDAES", "strip", 6.5, _Y_ORG, "mixer", caption="s"
+        "Make-up Mixer", "Mixer", "IDAES", "strip", 6.7, _Y_ORG, "mixer", caption="n"
     ),
     "fs.organic_recycle.regeneration": PfdUnit(
         "NaOH Regenerator",
         "SolventExtraction",
         "PrOMMiS",
         "strip",
-        5.0,
+        5.2,
         _Y_ORG,
         "alg",
         "mixer_settler",
+        caption="n",
     ),
     "fs.organic_recycle.translator": PfdUnit(
         "Organic Translator",
         "Translator",
         "IDAES",
         "strip",
-        3.0,
+        4.05,
         _Y_ORG,
         "translator",
         caption="n",
     ),
     "fs.cleanup.mixer": PfdUnit(
-        "Reagent Mixer", "Mixer", "IDAES", "clean", 12.85, _Y_CARB, "mixer", caption="n"
+        "Reagent Mixer", "Mixer", "IDAES", "clean", 9.95, _Y_SX, "mixer", caption="n"
     ),
     "fs.cleanup.precipitator": PfdUnit(
         "Softener",
         "Precipitator",
         "PrOMMiS",
         "clean",
-        11.3,
-        _Y_CARB,
+        10.9,
+        _Y_SX,
         "alg",
-        "clarifier",
+        "softener",
+        caption="n",
     ),
     "fs.cleanup.wash": PfdUnit(
-        "Wash Mixer", "Mixer", "IDAES", "clean", 9.7, _Y_CARB, "mixer", caption="s"
+        "Wash Mixer", "Mixer", "IDAES", "clean", 11.9, _Y_SX, "mixer", caption="s"
     ),
     "fs.cleanup.filter": PfdUnit(
         "Cake Filter",
         "Separator",
         "IDAES",
         "clean",
-        8.9,
-        _Y_CARB,
+        12.65,
+        _Y_SX,
         "separator",
         caption="n",
     ),
@@ -260,8 +282,8 @@ PFD_UNIT_REGISTRY = {
         "Translator",
         "IDAES",
         "clean",
-        8.1,
-        _Y_CARB,
+        13.45,
+        _Y_SX,
         "translator",
         caption="s",
     ),
@@ -270,124 +292,130 @@ PFD_UNIT_REGISTRY = {
         "Separator",
         "IDAES",
         "evaporate",
-        6.5,
-        _Y_CARB,
+        14.55,
+        _Y_SX,
         "alg",
         "evaporator",
+        caption="se",
     ),
     "fs.carbonation.mixer": PfdUnit(
         "Soda Mixer",
         "Mixer",
         "IDAES",
         "carbonate",
-        4.88,
-        _Y_CARB,
+        15.75,
+        _Y_SX,
         "mixer",
-        caption="sw",
+        caption="nw",
     ),
     "fs.carbonation.reactor": PfdUnit(
-        "Carbonator",
+        "Carbonation",
         "Precipitator",
         "PrOMMiS",
         "carbonate",
-        3.1,
-        _Y_CARB,
+        16.75,
+        _Y_SX,
         "eos",
         "crystallizer",
+        caption="n",
     ),
     "fs.carbonation.splitter": PfdUnit(
         "Recycle Splitter",
         "Separator",
         "IDAES",
         "carbonate",
-        1.55,
-        _Y_CARB,
+        17.75,
+        _Y_SX,
         "separator",
+        caption="s",
     ),
     "fs.mother_liquor_return.splitter": PfdUnit(
         "Return Splitter",
         "Separator",
         "IDAES",
         "carbonate",
-        0.75,
-        7.65,
+        16.75,
+        _Y_TOP,
         "separator",
-        caption="e",
+        caption="s",
     ),
     "fs.mother_liquor_return.conditioner": PfdUnit(
         "HCl Conditioner",
         "Translator",
         "IDAES",
         "carbonate",
-        0.75,
-        8.35,
+        15.15,
+        _Y_TOP,
         "translator",
-        caption="e",
+        caption="s",
     ),
     "fs.hot_wash": PfdUnit(
-        "Cake Washer",
-        "CakeWasher",
+        "Solid Washer",
+        "SolidWasher",
         "PrOMMiS",
         "wash",
-        1.6,
+        1.45,
         _Y_FIN,
         "alg",
-        "filter",
+        "washer",
+        caption="sw",
         new_unit=True,
     ),
     "fs.bicarbonation": PfdUnit(
-        "Bicarbonator",
-        "ReactiveElectrolyteFlash",
-        "PrOMMiS",
+        "Bicarbonation",
+        "Flash",
+        "IDAES",
         "cold_bicarb",
-        4.0,
+        4.05,
         _Y_FIN,
         "eos",
         "bicarb",
-        new_unit=True,
+        caption="nw",
     ),
     "fs.ix_polishing": PfdUnit(
         "IX Polisher",
         "IonExchangePolisher",
         "PrOMMiS",
         "ix_resin",
-        6.4,
+        6.75,
         _Y_FIN,
         "alg",
-        "column",
+        "ix",
+        caption="n",
         new_unit=True,
     ),
     "fs.economizer": PfdUnit(
         "Economizer",
-        "SensibleEconomizer",
-        "PrOMMiS",
+        "HeatExchanger",
+        "IDAES",
         "economizer",
-        8.8,
+        9.0,
         _Y_FIN,
         "alg",
-        "exchanger",
-        new_unit=True,
+        "plate_hx",
+        caption="n",
     ),
     "fs.decarbonation": PfdUnit(
-        "Decarbonator",
-        "ReactiveElectrolyteFlash",
-        "PrOMMiS",
+        "Decarbonation",
+        "Flash",
+        "IDAES",
         "hot_recryst",
-        11.2,
+        11.6,
         _Y_FIN,
         "eos",
         "crystallizer",
-        new_unit=True,
+        caption="e",
     ),
     "fs.product_handling": PfdUnit(
-        "Dryer & Mill",
-        "CarbonateProductDryer",
+        "Solid Dryer",
+        "SolidDryer",
         "PrOMMiS",
         "dry_mill",
-        13.6,
+        14.35,
         _Y_FIN,
         "alg",
         "dryer",
+        caption="s",
         new_unit=True,
     ),
 }
@@ -402,16 +430,27 @@ _FINISHING_GROUPS = (
 )
 
 
-def _edge(path, side, offset=0.0):
-    """Return the point where a stream meets unit ``path`` on side n, s, e or w."""
+def _box(path):
+    """Return the (x0, y0, x1, y1) equipment box of unit ``path``."""
     u = PFD_UNIT_REGISTRY[path]
-    card = u.kind in ("eos", "alg")
+    if u.icon in _BODY:
+        hw, top, bottom = _BODY[u.icon]
+    else:
+        hw = top = bottom = _GLYPH_R
+    return (u.x - hw, u.y - bottom, u.x + hw, u.y + top)
+
+
+def _edge(path, side, offset=0.0):
+    """Return the point where a stream meets unit ``path`` on side n, s, e or w.
+
+    ``offset`` moves the point along the side: right of center on the north and south
+    sides, up from the flow line on the east and west sides.
+    """
+    u = PFD_UNIT_REGISTRY[path]
+    x0, y0, x1, y1 = _box(path)
     if side in ("e", "w"):
-        half = _CARD_HW if card else _GLYPH_R
-        return (u.x + half if side == "e" else u.x - half, u.y + offset)
-    if side == "n":
-        return (u.x + offset, u.y + (_CARD_TOP if card else _GLYPH_R))
-    return (u.x + offset, u.y - (_CARD_BOTTOM if card else _GLYPH_R))
+        return (x1 if side == "e" else x0, u.y + offset)
+    return (u.x + offset, y1 if side == "n" else y0)
 
 
 def _streams(draw_bleed=False):
@@ -429,15 +468,19 @@ def _streams(draw_bleed=False):
     def back(src, dst):
         return (e(src, "w"), e(dst, "e"))
 
-    sx, carb = _Y_SX, _Y_CARB
+    def x(path):
+        return PFD_UNIT_REGISTRY[path].x
+
+    sx, org, fin = _Y_SX, _Y_ORG, _Y_FIN
+    up_stub, down_stub = sx + 1.05, sx - 0.95
     streams = [
-        # Solvent extraction and the closed organic loop
+        # Solvent extraction and the closed organic loop below it
         S(
             "raw_brine",
             None,
             "fs.feed_mixer",
             "feed",
-            ((0.15, sx), e("fs.feed_mixer", "w")),
+            ((0.12, sx), e("fs.feed_mixer", "w")),
             False,
             ports=("fs.feed_mixer.raw_brine",),
         ),
@@ -453,10 +496,10 @@ def _streams(draw_bleed=False):
             "fs.extraction",
             None,
             "main",
-            (e("fs.extraction", "s"), (3.6, 7.8)),
+            (e("fs.extraction", "n", -0.3), (x("fs.extraction") - 0.3, up_stub)),
             False,
             "Raffinate",
-            (3.72, 7.86),
+            (x("fs.extraction") - 0.3, up_stub + 0.13),
             ports=("fs.extraction.aqueous_outlet",),
         ),
         S(
@@ -467,7 +510,7 @@ def _streams(draw_bleed=False):
             run("fs.extraction", "fs.strip.unit"),
             False,
             "Loaded organic",
-            (6.1, sx + 0.2),
+            (5.9, sx),
             ports=(
                 "fs.extraction.organic_outlet",
                 "fs.strip.unit.organic_inlet",
@@ -479,8 +522,8 @@ def _streams(draw_bleed=False):
             "fs.organic_recycle.splitter",
             "organic",
             (
-                e("fs.strip.unit", "n"),
-                (8.6, _Y_ORG),
+                e("fs.strip.unit", "s", 0.45),
+                (x("fs.strip.unit") + 0.45, org),
                 e("fs.organic_recycle.splitter", "e"),
             ),
         ),
@@ -510,17 +553,24 @@ def _streams(draw_bleed=False):
             "fs.organic_recycle.translator",
             "fs.extraction",
             "organic",
-            (e("fs.organic_recycle.translator", "s"), (3.0, sx + _CARD_TOP)),
+            (
+                e("fs.organic_recycle.translator", "w"),
+                (x("fs.extraction") + 0.45, org),
+                e("fs.extraction", "s", 0.45),
+            ),
         ),
         S(
             "entrained_loss",
             "fs.organic_recycle.splitter",
             None,
             "utility",
-            (e("fs.organic_recycle.splitter", "s"), (7.4, 10.38)),
+            (
+                e("fs.organic_recycle.splitter", "s"),
+                (x("fs.organic_recycle.splitter"), org - 0.62),
+            ),
             False,
             "Entrained loss",
-            (7.5, 10.44),
+            (x("fs.organic_recycle.splitter"), org - 0.74),
             ports=("fs.organic_recycle.splitter.entrained_loss",),
         ),
         S(
@@ -528,10 +578,13 @@ def _streams(draw_bleed=False):
             None,
             "fs.organic_recycle.makeup_mixer",
             "utility",
-            ((6.5, 11.5), e("fs.organic_recycle.makeup_mixer", "n")),
+            (
+                (x("fs.organic_recycle.makeup_mixer"), org - 0.62),
+                e("fs.organic_recycle.makeup_mixer", "s"),
+            ),
             False,
             "Make-up organic",
-            (6.5, 11.6),
+            (x("fs.organic_recycle.makeup_mixer"), org - 0.74),
             ports=("fs.organic_recycle.makeup_mixer.makeup",),
         ),
         S(
@@ -539,41 +592,62 @@ def _streams(draw_bleed=False):
             None,
             "fs.organic_recycle.regeneration",
             "utility",
-            ((5.0, 11.68), e("fs.organic_recycle.regeneration", "n")),
+            (
+                (x("fs.organic_recycle.regeneration") - 0.4, org - 0.62),
+                e("fs.organic_recycle.regeneration", "s", -0.4),
+            ),
             False,
             "NaOH",
-            (5.0, 11.78),
+            (x("fs.organic_recycle.regeneration") - 0.4, org - 0.74),
             ports=("fs.organic_recycle.regeneration.aqueous_inlet",),
+        ),
+        S(
+            "reaction_water",
+            "fs.organic_recycle.regeneration",
+            None,
+            "utility",
+            (
+                e("fs.organic_recycle.regeneration", "s", 0.3),
+                (x("fs.organic_recycle.regeneration") + 0.3, org - 0.62),
+            ),
+            False,
+            "Reaction water",
+            (x("fs.organic_recycle.regeneration") + 0.3, org - 0.74),
+            ports=("fs.organic_recycle.regeneration.aqueous_outlet",),
+        ),
+        S(
+            "strip_acid",
+            None,
+            "fs.strip.unit",
+            "utility",
+            ((x("fs.strip.unit") - 0.3, up_stub), e("fs.strip.unit", "n", -0.3)),
+            False,
+            "HCl strip acid",
+            (x("fs.strip.unit") - 0.3, up_stub + 0.13),
+            ports=("fs.strip.unit.aqueous_inlet",),
         ),
         S(
             "strip_liquor",
             "fs.strip.unit",
             "fs.cleanup.mixer",
             "main",
-            (
-                e("fs.strip.unit", "e"),
-                (13.6, sx),
-                (13.6, carb),
-                e("fs.cleanup.mixer", "e"),
-            ),
+            run("fs.strip.unit", "fs.cleanup.mixer"),
             False,
-            "Strip liquor",
-            (12.35, sx + 0.2),
             ports=(
                 "fs.strip.unit.aqueous_outlet",
                 "fs.cleanup.mixer.strip_liquor",
             ),
         ),
-        # Cleanup, MVR concentration and primary carbonation (drawn right to left)
+        # Strip-liquor cleanup, MVR concentration and primary carbonation
         S(
             "reagents",
             None,
             "fs.cleanup.mixer",
             "utility",
-            ((12.85, 6.0), e("fs.cleanup.mixer", "s")),
+            ((x("fs.cleanup.mixer"), down_stub), e("fs.cleanup.mixer", "s")),
             False,
             "NaOH + Na₂CO₃",
-            (12.85, 5.9),
+            (x("fs.cleanup.mixer"), down_stub - 0.12),
             ports=("fs.cleanup.mixer.reagents",),
         ),
         S(
@@ -581,17 +655,20 @@ def _streams(draw_bleed=False):
             "fs.cleanup.mixer",
             "fs.cleanup.precipitator",
             "main",
-            back("fs.cleanup.mixer", "fs.cleanup.precipitator"),
+            run("fs.cleanup.mixer", "fs.cleanup.precipitator"),
         ),
         S(
             "sludge",
             "fs.cleanup.precipitator",
             None,
             "utility",
-            (e("fs.cleanup.precipitator", "s"), (11.3, 5.42)),
+            (
+                e("fs.cleanup.precipitator", "s"),
+                (x("fs.cleanup.precipitator"), down_stub - 0.3),
+            ),
             False,
             "Sludge",
-            (11.4, 5.47),
+            (x("fs.cleanup.precipitator"), down_stub - 0.42),
             ports=("fs.cleanup.precipitator.precipitate_outlet",),
         ),
         S(
@@ -599,17 +676,17 @@ def _streams(draw_bleed=False):
             "fs.cleanup.precipitator",
             "fs.cleanup.wash",
             "main",
-            back("fs.cleanup.precipitator", "fs.cleanup.wash"),
+            run("fs.cleanup.precipitator", "fs.cleanup.wash"),
         ),
         S(
             "wash_water",
             None,
             "fs.cleanup.wash",
             "utility",
-            ((9.7, 7.3), e("fs.cleanup.wash", "n")),
+            ((x("fs.cleanup.wash"), up_stub), e("fs.cleanup.wash", "n")),
             False,
             "Wash water",
-            (9.7, 7.4),
+            (x("fs.cleanup.wash"), up_stub + 0.13),
             ports=("fs.cleanup.wash.wash_water",),
         ),
         S(
@@ -617,17 +694,17 @@ def _streams(draw_bleed=False):
             "fs.cleanup.wash",
             "fs.cleanup.filter",
             "main",
-            back("fs.cleanup.wash", "fs.cleanup.filter"),
+            run("fs.cleanup.wash", "fs.cleanup.filter"),
         ),
         S(
             "filter_cake",
             "fs.cleanup.filter",
             None,
             "utility",
-            (e("fs.cleanup.filter", "s"), (8.9, 6.05)),
+            (e("fs.cleanup.filter", "s"), (x("fs.cleanup.filter"), down_stub - 0.3)),
             False,
             "Cake",
-            (8.9, 5.95),
+            (x("fs.cleanup.filter"), down_stub - 0.42),
             ports=("fs.cleanup.filter.cake",),
         ),
         S(
@@ -635,24 +712,24 @@ def _streams(draw_bleed=False):
             "fs.cleanup.filter",
             "fs.cleanup.translator",
             "main",
-            back("fs.cleanup.filter", "fs.cleanup.translator"),
+            run("fs.cleanup.filter", "fs.cleanup.translator"),
         ),
         S(
             "fs.cleanup.concentrator_feed",
             "fs.cleanup.translator",
             "fs.concentration",
             "main",
-            back("fs.cleanup.translator", "fs.concentration"),
+            run("fs.cleanup.translator", "fs.concentration"),
         ),
         S(
             "vapor",
             "fs.concentration",
             None,
             "utility",
-            (e("fs.concentration", "n"), (6.5, 7.42)),
+            (e("fs.concentration", "n"), (x("fs.concentration"), up_stub)),
             False,
-            "Vapor",
-            (6.5, 7.52),
+            "Water vapor",
+            (x("fs.concentration"), up_stub + 0.13),
             ports=("fs.concentration.vapor",),
         ),
         S(
@@ -660,21 +737,35 @@ def _streams(draw_bleed=False):
             "fs.concentration",
             "fs.carbonation.mixer",
             "main",
-            back("fs.concentration", "fs.carbonation.mixer"),
+            run("fs.concentration", "fs.carbonation.mixer"),
+        ),
+        S(
+            "soda_ash",
+            None,
+            "fs.carbonation.mixer",
+            "utility",
+            (
+                (x("fs.carbonation.mixer") + 0.07, down_stub),
+                e("fs.carbonation.mixer", "s", 0.07),
+            ),
+            False,
+            "Soda ash",
+            (x("fs.carbonation.mixer") + 0.07, down_stub - 0.12),
+            ports=("fs.carbonation.mixer.soda_ash",),
         ),
         S(
             "fs.carbonation.feed",
             "fs.carbonation.mixer",
             "fs.carbonation.reactor",
             "main",
-            back("fs.carbonation.mixer", "fs.carbonation.reactor"),
+            run("fs.carbonation.mixer", "fs.carbonation.reactor"),
         ),
         S(
             "fs.carbonation.mother_liquor",
             "fs.carbonation.reactor",
             "fs.carbonation.splitter",
             "main",
-            back("fs.carbonation.reactor", "fs.carbonation.splitter"),
+            run("fs.carbonation.reactor", "fs.carbonation.splitter"),
         ),
         S(
             "fs.carbonation.recycle",
@@ -683,13 +774,13 @@ def _streams(draw_bleed=False):
             "main",
             (
                 e("fs.carbonation.splitter", "n"),
-                (1.55, 7.25),
-                (4.88, 7.25),
+                (x("fs.carbonation.splitter"), sx + 1.15),
+                (x("fs.carbonation.mixer"), sx + 1.15),
                 e("fs.carbonation.mixer", "n"),
             ),
             True,
             "Mother-liquor recycle",
-            (3.15, 7.25),
+            (16.75, sx + 1.15),
         ),
         S(
             "fs.mother_liquor_return.purge",
@@ -697,20 +788,27 @@ def _streams(draw_bleed=False):
             "fs.mother_liquor_return.splitter",
             "main",
             (
-                e("fs.carbonation.splitter", "w"),
-                (0.75, carb),
-                e("fs.mother_liquor_return.splitter", "s"),
+                e("fs.carbonation.splitter", "e"),
+                (18.35, sx),
+                (18.35, _Y_TOP),
+                e("fs.mother_liquor_return.splitter", "e"),
             ),
+            True,
+            "Purge",
+            (18.35, 9.35),
         ),
         S(
             "return_waste",
             "fs.mother_liquor_return.splitter",
             None,
             "utility",
-            (e("fs.mother_liquor_return.splitter", "w"), (0.22, 7.65)),
+            (
+                e("fs.mother_liquor_return.splitter", "n"),
+                (x("fs.mother_liquor_return.splitter"), _Y_TOP + 0.55),
+            ),
             False,
             "Waste",
-            (0.36, 7.8),
+            (x("fs.mother_liquor_return.splitter"), _Y_TOP + 0.67),
             ports=("fs.mother_liquor_return.splitter.waste",),
         ),
         S(
@@ -718,10 +816,36 @@ def _streams(draw_bleed=False):
             "fs.mother_liquor_return.splitter",
             "fs.mother_liquor_return.conditioner",
             "main",
-            (
-                e("fs.mother_liquor_return.splitter", "n"),
-                e("fs.mother_liquor_return.conditioner", "s"),
+            back(
+                "fs.mother_liquor_return.splitter",
+                "fs.mother_liquor_return.conditioner",
             ),
+        ),
+        S(
+            "conditioner_acid",
+            None,
+            "fs.mother_liquor_return.conditioner",
+            "utility",
+            (
+                (x("fs.mother_liquor_return.conditioner") - 0.08, _Y_TOP + 0.55),
+                e("fs.mother_liquor_return.conditioner", "n", -0.08),
+            ),
+            False,
+            "HCl",
+            (x("fs.mother_liquor_return.conditioner") - 0.22, _Y_TOP + 0.67),
+        ),
+        S(
+            "conditioner_co2",
+            "fs.mother_liquor_return.conditioner",
+            None,
+            "utility",
+            (
+                e("fs.mother_liquor_return.conditioner", "n", 0.08),
+                (x("fs.mother_liquor_return.conditioner") + 0.08, _Y_TOP + 0.55),
+            ),
+            False,
+            "CO₂",
+            (x("fs.mother_liquor_return.conditioner") + 0.22, _Y_TOP + 0.67),
         ),
         S(
             "fs.mother_liquor_return.conditioned_liquor",
@@ -729,11 +853,13 @@ def _streams(draw_bleed=False):
             "fs.feed_mixer",
             "main",
             (
-                e("fs.mother_liquor_return.conditioner", "n"),
-                (0.75, 8.75),
-                (1.85, 8.75),
-                e("fs.feed_mixer", "s"),
+                e("fs.mother_liquor_return.conditioner", "w"),
+                (x("fs.feed_mixer"), _Y_TOP),
+                e("fs.feed_mixer", "n"),
             ),
+            True,
+            "Conditioned mother-liquor purge, returned to the extraction feed",
+            (8.6, _Y_TOP),
         ),
         S(
             "fs.crude_feed",
@@ -742,49 +868,82 @@ def _streams(draw_bleed=False):
             "main",
             (
                 e("fs.carbonation.reactor", "s"),
-                (3.1, 4.6),
-                (1.6, 4.6),
-                e("fs.hot_wash", "n"),
+                (x("fs.carbonation.reactor"), _Y_CRUDE),
+                (x("fs.hot_wash") - 0.25, _Y_CRUDE),
+                e("fs.hot_wash", "n", -0.25),
             ),
             True,
-            "Crude Li₂CO₃",
-            (3.34, 5.25),
+            "Crude Li₂CO₃ (s)",
+            (8.6, _Y_CRUDE),
             ports=("fs.carbonation.reactor.precipitate_outlet",),
         ),
-        # Modular finishing package
+        # Finishing train
+        S(
+            "cake_wash_water",
+            None,
+            "fs.hot_wash",
+            "utility",
+            ((x("fs.hot_wash") - 0.52, fin + 0.85), e("fs.hot_wash", "n", -0.52)),
+            False,
+            "Hot wash water",
+            (x("fs.hot_wash") - 0.52, fin + 0.97),
+        ),
+        S(
+            "wash_filtrate",
+            "fs.hot_wash",
+            None,
+            "utility",
+            (e("fs.hot_wash", "s", 0.55), (x("fs.hot_wash") + 0.55, _Y_SLIP)),
+            False,
+            "Wash filtrate",
+            (x("fs.hot_wash") + 0.55, _Y_SLIP - 0.12),
+        ),
         S(
             "fs.washed_cake",
             "fs.hot_wash",
             "fs.bicarbonation",
-            "main",
+            "finish",
             run("fs.hot_wash", "fs.bicarbonation"),
+        ),
+        S(
+            "finishing_makeup",
+            None,
+            "fs.bicarbonation",
+            "utility",
+            (
+                (x("fs.bicarbonation") - 0.15, _Y_SLIP),
+                e("fs.bicarbonation", "s", -0.15),
+            ),
+            False,
+            "CO₂ + DI water make-up",
+            (x("fs.bicarbonation") - 0.15, _Y_SLIP - 0.12),
         ),
         S(
             "fs.cold_filtrate",
             "fs.bicarbonation",
             "fs.ix_polishing",
-            "main",
+            "finish",
             run("fs.bicarbonation", "fs.ix_polishing"),
         ),
         S(
             "fs.polished_liquor",
             "fs.ix_polishing",
             "fs.economizer",
-            "main",
+            "finish",
             run("fs.ix_polishing", "fs.economizer"),
         ),
         S(
             "fs.preheated_liquor",
             "fs.economizer",
             "fs.decarbonation",
-            "main",
+            "finish",
             run("fs.economizer", "fs.decarbonation"),
         ),
         S(
             "fs.crystal_cake",
             "fs.decarbonation",
             "fs.product_handling",
-            "main",
+            "finish",
             run("fs.decarbonation", "fs.product_handling"),
         ),
         S(
@@ -793,14 +952,13 @@ def _streams(draw_bleed=False):
             "fs.economizer",
             "liquor",
             (
-                e("fs.decarbonation", "n", -0.35),
-                (10.85, 3.55),
-                (9.05, 3.55),
-                e("fs.economizer", "n", 0.25),
+                e("fs.decarbonation", "s", -0.15),
+                (x("fs.decarbonation") - 0.15, _Y_LIQ),
+                e("fs.economizer", "e", _Y_LIQ - fin),
             ),
             True,
             "Hot mother liquor",
-            (9.95, 3.55),
+            (10.3, _Y_LIQ),
         ),
         S(
             "fs.cooled_mother",
@@ -808,14 +966,13 @@ def _streams(draw_bleed=False):
             "fs.bicarbonation",
             "liquor",
             (
-                e("fs.economizer", "n", -0.25),
-                (8.55, 3.55),
-                (4.25, 3.55),
-                e("fs.bicarbonation", "n", 0.25),
+                e("fs.economizer", "w", _Y_LIQ - fin),
+                (x("fs.bicarbonation") + 0.15, _Y_LIQ),
+                e("fs.bicarbonation", "s", 0.15),
             ),
             True,
-            "Cooled mother liquor",
-            (6.4, 3.55),
+            "Mother-liquor recycle",
+            (7.55, _Y_LIQ),
         ),
         S(
             "fs.co2_recycle",
@@ -823,14 +980,14 @@ def _streams(draw_bleed=False):
             "fs.bicarbonation",
             "co2",
             (
-                e("fs.decarbonation", "n"),
-                (11.2, 3.95),
-                (3.75, 3.95),
-                e("fs.bicarbonation", "n", -0.25),
+                e("fs.decarbonation", "n", -0.15),
+                (x("fs.decarbonation") - 0.15, _Y_GAS),
+                (x("fs.bicarbonation") + 0.18, _Y_GAS),
+                e("fs.bicarbonation", "n", 0.18),
             ),
             True,
             "CO₂ recycle",
-            (7.6, 3.95),
+            (9.9, _Y_GAS),
         ),
         S(
             "fs.hardness_slip",
@@ -839,125 +996,44 @@ def _streams(draw_bleed=False):
             "slip",
             (
                 e("fs.ix_polishing", "s"),
-                (6.4, 1.72),
-                (13.6, 1.72),
-                e("fs.product_handling", "s"),
+                (x("fs.ix_polishing"), _Y_SLIP),
+                (x("fs.product_handling") - 0.78, _Y_SLIP),
+                e("fs.product_handling", "s", -0.78),
             ),
             True,
             "Hardness slip",
-            (10.0, 1.72),
-        ),
-        S(
-            "product",
-            "fs.product_handling",
-            None,
-            "feed",
-            (e("fs.product_handling", "e"), (15.85, _Y_FIN)),
-            False,
-        ),
-        # Acid, alkali and utility streams that cross the plant boundary
-        S(
-            "strip_acid",
-            None,
-            "fs.strip.unit",
-            "utility",
-            ((8.6, 7.95), e("fs.strip.unit", "s")),
-            False,
-            "HCl strip acid",
-            (8.6, 7.83),
-            ports=("fs.strip.unit.aqueous_inlet",),
-        ),
-        S(
-            "reaction_water",
-            "fs.organic_recycle.regeneration",
-            None,
-            "utility",
-            (e("fs.organic_recycle.regeneration", "s"), (5.0, 9.78)),
-            False,
-            "Reaction water",
-            (5.0, 9.66),
-            ports=("fs.organic_recycle.regeneration.aqueous_outlet",),
-        ),
-        S(
-            "soda_ash",
-            None,
-            "fs.carbonation.mixer",
-            "utility",
-            ((4.88, 5.6), e("fs.carbonation.mixer", "s")),
-            False,
-            "Soda ash",
-            (4.88, 5.48),
-            ports=("fs.carbonation.mixer.soda_ash",),
-        ),
-        S(
-            "conditioner_acid",
-            None,
-            "fs.mother_liquor_return.conditioner",
-            "utility",
-            ((0.15, 8.42), e("fs.mother_liquor_return.conditioner", "w", 0.07)),
-            False,
-            "HCl",
-            (0.17, 8.55),
-        ),
-        S(
-            "conditioner_co2",
-            "fs.mother_liquor_return.conditioner",
-            None,
-            "utility",
-            (e("fs.mother_liquor_return.conditioner", "w", -0.07), (0.15, 8.28)),
-            False,
-            "CO₂",
-            (0.17, 8.14),
-        ),
-        S(
-            "cake_wash_water",
-            None,
-            "fs.hot_wash",
-            "utility",
-            ((1.05, 3.55), e("fs.hot_wash", "n", -0.55)),
-            False,
-            "Wash water",
-            (1.05, 3.66),
-        ),
-        S(
-            "wash_filtrate",
-            "fs.hot_wash",
-            None,
-            "utility",
-            (e("fs.hot_wash", "s"), (1.6, 1.72)),
-            False,
-            "Wash filtrate",
-            (1.7, 1.77),
-        ),
-        S(
-            "finishing_makeup",
-            None,
-            "fs.bicarbonation",
-            "utility",
-            ((4.0, 1.75), e("fs.bicarbonation", "s")),
-            False,
-            "CO₂ + DI water make-up",
-            (4.0, 1.63),
+            (10.3, _Y_SLIP),
         ),
         S(
             "co2_vent",
             "fs.decarbonation",
             None,
             "utility",
-            (e("fs.decarbonation", "n", 0.8), (12.0, 3.55)),
+            (
+                e("fs.decarbonation", "n", 0.15),
+                (x("fs.decarbonation") + 0.15, fin + 0.85),
+            ),
             False,
             "CO₂ vent",
-            (12.07, 3.43),
+            (x("fs.decarbonation") + 0.27, fin + 0.85),
         ),
         S(
             "dryer_vapor",
             "fs.product_handling",
             None,
             "utility",
-            (e("fs.product_handling", "n"), (13.6, 3.55)),
+            (e("fs.product_handling", "n"), (x("fs.product_handling"), fin + 0.85)),
             False,
             "Water vapor",
-            (13.6, 3.68),
+            (x("fs.product_handling"), fin + 0.97),
+        ),
+        S(
+            "product",
+            "fs.product_handling",
+            None,
+            "feed",
+            (e("fs.product_handling", "e"), (17.65, fin)),
+            False,
         ),
     ]
     if draw_bleed:
@@ -968,14 +1044,16 @@ def _streams(draw_bleed=False):
                 "fs.carbonation.mixer",
                 "bleed",
                 (
-                    e("fs.decarbonation", "n", 0.4),
-                    (11.6, 5.0),
-                    (5.18, 5.0),
-                    (5.18, carb),
+                    e("fs.decarbonation", "s", 0.15),
+                    (x("fs.decarbonation") + 0.15, _Y_LIQ - 0.3),
+                    (16.4, _Y_LIQ - 0.3),
+                    (16.4, 6.95),
+                    (x("fs.carbonation.mixer") - 0.07, 6.95),
+                    e("fs.carbonation.mixer", "s", -0.07),
                 ),
                 False,
                 "Bleed return (cooled)",
-                (8.4, 5.0),
+                (16.28, 6.5),
                 ports=("fs.carbonation.mixer.bleed_return",),
             )
         )
@@ -986,10 +1064,10 @@ def _streams(draw_bleed=False):
                 "fs.decarbonation",
                 None,
                 "utility",
-                ((10.0, 5.0), (10.0, 5.42)),
+                ((16.4, 6.0), (16.05, 6.0)),
                 False,
                 "CO₂ degas",
-                (10.0, 5.54),
+                (15.95, 6.0),
             )
         )
     else:
@@ -999,10 +1077,14 @@ def _streams(draw_bleed=False):
                 "fs.decarbonation",
                 None,
                 "main",
-                (e("fs.decarbonation", "n", 0.4), (11.6, 4.08)),
+                (
+                    e("fs.decarbonation", "s", 0.15),
+                    (x("fs.decarbonation") + 0.15, _Y_LIQ - 0.3),
+                    (12.75, _Y_LIQ - 0.3),
+                ),
                 False,
                 "Finishing purge",
-                (11.72, 3.99),
+                (12.85, _Y_LIQ - 0.3),
             )
         )
     return streams
@@ -1012,18 +1094,18 @@ PFD_STREAMS = {s.key: s for s in _streams()}
 
 # Numbered streams of ``detailed_stream_table`` stamped on the solved PFD.
 _STREAM_TAGS = {
-    "S1": (0.75, _Y_SX),
-    "S2": (3.6, 8.14),
-    "S3": (6.1, _Y_SX),
-    "S4": (3.0, 10.17),
-    "S5": (11.3, _Y_SX),
-    "S6": (7.69, _Y_CARB),
-    "S7": (5.4, _Y_CARB),
-    "S8": (0.75, 7.08),
-    "S9": (3.1, 5.25),
-    "S10": (5.2, _Y_FIN),
-    "S11": (11.6, 3.6),
-    "S12": (15.25, _Y_FIN),
+    "S1": (0.6, _Y_SX),
+    "S2": (2.55, 9.05),
+    "S3": (4.45, _Y_SX),
+    "S4": (3.2, _Y_ORG),
+    "S5": (9.3, _Y_SX),
+    "S6": (13.05, _Y_SX),
+    "S7": (15.1, _Y_SX),
+    "S8": (18.3, 8.95),
+    "S9": (16.6, 6.2),
+    "S10": (5.4, _Y_FIN),
+    "S11": (12.05, _Y_LIQ - 0.3),
+    "S12": (16.6, _Y_FIN),
 }
 
 
@@ -1050,329 +1132,178 @@ def _usd(val):
     return f"${val:,.0f}"
 
 
-def _draw_equipment_icon(ax, icon, cx, cy, color, fill, lw=1.25, zorder=4):
-    """Draw a minimalist engineering equipment glyph centered at (cx, cy)."""
-    import matplotlib.patches as mpatches
-    import numpy as np
-    from matplotlib.patches import FancyBboxPatch, Polygon, Rectangle
+class _Pen:
+    """Draw equipment outlines in one stroke and fill colour."""
 
-    if icon == "mixer_settler":
-        w, h = 0.68, 0.34
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.03
-        ax.add_patch(
-            FancyBboxPatch(
-                (x0, y0),
-                w,
-                h,
-                boxstyle="round,pad=0.0,rounding_size=0.05",
-                facecolor=fill,
-                edgecolor=color,
-                linewidth=lw,
-                zorder=zorder,
-            )
-        )
-        div_x = x0 + 0.25
-        ax.plot(
-            [div_x, div_x],
-            [y0, y0 + h],
-            color=color,
-            lw=lw * 0.8,
-            zorder=zorder + 0.2,
-        )
-        sx = x0 + 0.125
-        ax.plot(
-            [sx, sx],
-            [y0 + 0.09, y0 + h + 0.10],
-            color=color,
-            lw=lw * 0.85,
-            zorder=zorder + 0.3,
-        )
-        ax.add_patch(
-            Rectangle(
-                (sx - 0.045, y0 + h + 0.08),
-                0.09,
-                0.055,
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw * 0.85,
-                zorder=zorder + 0.4,
-            )
-        )
-        ax.plot(
-            [sx - 0.07, sx + 0.07],
-            [y0 + 0.06, y0 + 0.12],
-            color=color,
-            lw=lw * 0.9,
-            zorder=zorder + 0.3,
-        )
-        ax.plot(
-            [sx - 0.07, sx + 0.07],
-            [y0 + 0.12, y0 + 0.06],
-            color=color,
-            lw=lw * 0.9,
-            zorder=zorder + 0.3,
-        )
-        ax.plot(
-            [div_x + 0.03, x0 + w - 0.03],
-            [y0 + h * 0.42, y0 + h * 0.42],
-            color=color,
-            lw=lw * 0.75,
-            alpha=0.7,
-            zorder=zorder + 0.2,
-        )
-    elif icon == "clarifier":
-        w, h = 0.46, 0.36
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.04
-        verts = [
-            (x0, y0 + h),
-            (x0 + w, y0 + h),
-            (x0 + w, y0 + 0.12),
-            (cx, y0),
-            (x0, y0 + 0.12),
-        ]
-        ax.add_patch(
+    def __init__(self, ax, color, fill, lw, zorder):
+        self.ax, self.color, self.fill, self.lw, self.z = ax, color, fill, lw, zorder
+
+    def poly(self, points, closed=True, fill=True, lw=1.0):
+        from matplotlib.patches import Polygon
+
+        self.ax.add_patch(
             Polygon(
-                verts,
-                closed=True,
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
+                points,
+                closed=closed,
+                facecolor=self.fill if fill else "none",
+                edgecolor=self.color,
+                linewidth=self.lw * lw,
+                joinstyle="round",
+                zorder=self.z,
             )
         )
-        ax.plot(
-            [cx, cx],
-            [y0 + 0.13, y0 + h + 0.10],
-            color=color,
-            lw=lw * 0.85,
-            zorder=zorder + 0.3,
-        )
-        ax.add_patch(
-            Rectangle(
-                (cx - 0.045, y0 + h + 0.08),
-                0.09,
-                0.055,
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw * 0.85,
-                zorder=zorder + 0.4,
+
+    def rect(self, x0, y0, x1, y1, radius=0.0, fill=True, lw=1.0):
+        from matplotlib.patches import FancyBboxPatch
+
+        self.ax.add_patch(
+            FancyBboxPatch(
+                (x0, y0),
+                x1 - x0,
+                y1 - y0,
+                boxstyle=f"round,pad=0.0,rounding_size={radius}",
+                facecolor=self.fill if fill else "none",
+                edgecolor=self.color,
+                linewidth=self.lw * lw,
+                zorder=self.z,
             )
         )
-        ax.plot(
-            [cx - 0.08, cx + 0.08],
-            [y0 + 0.11, y0 + 0.16],
-            color=color,
-            lw=lw * 0.9,
-            zorder=zorder + 0.3,
+
+    def circle(self, cx, cy, r, fill=True, lw=1.0):
+        from matplotlib.patches import Circle
+
+        self.ax.add_patch(
+            Circle(
+                (cx, cy),
+                r,
+                facecolor=self.fill if fill else "none",
+                edgecolor=self.color,
+                linewidth=self.lw * lw,
+                zorder=self.z,
+            )
         )
-        ax.plot(
-            [cx - 0.08, cx + 0.08],
-            [y0 + 0.16, y0 + 0.11],
-            color=color,
-            lw=lw * 0.9,
-            zorder=zorder + 0.3,
+
+    def line(self, xs, ys, lw=0.85, alpha=1.0):
+        self.ax.plot(
+            xs,
+            ys,
+            color=self.color,
+            lw=self.lw * lw,
+            alpha=alpha,
+            solid_capstyle="round",
+            zorder=self.z + 0.2,
         )
+
+    def agitator(self, cx, top, bottom):
+        """Motor, shaft and impeller of a stirred vessel."""
+        self.line([cx, cx], [bottom + 0.07, top + 0.12])
+        self.rect(cx - 0.05, top + 0.1, cx + 0.05, top + 0.17)
+        self.line([cx - 0.08, cx + 0.08], [bottom + 0.04, bottom + 0.1], lw=0.9)
+        self.line([cx - 0.08, cx + 0.08], [bottom + 0.1, bottom + 0.04], lw=0.9)
+
+    def tank(self, cx, x0, x1, y0, y1):
+        """Vertical vessel with a dished bottom and an agitator."""
+        self.rect(x0, y0, x1, y1, radius=0.09)
+        self.agitator(cx, y1, y0)
+
+
+def _draw_equipment_icon(ax, icon, cx, cy, color, fill, lw=1.1, zorder=4):
+    """Draw a textbook equipment glyph on the flow line through (cx, cy)."""
+    import numpy as np
+
+    pen = _Pen(ax, color, fill, lw, zorder)
+    hw, top, bottom = _BODY[icon]
+    x0, x1, y0, y1 = cx - hw, cx + hw, cy - bottom, cy + top
+    if icon == "mixer_settler":
+        pen.rect(x0, y0, x1, y1, radius=0.05)
+        div = x0 + 0.34
+        pen.line([div, div], [y0, y1], lw=0.8)
+        pen.line([div + 0.06, x1 - 0.06], [cy - 0.02, cy - 0.02], lw=0.7, alpha=0.7)
+        pen.line([div + 0.06, x1 - 0.06], [cy + 0.07, cy + 0.07], lw=0.5, alpha=0.4)
+        pen.agitator(x0 + 0.17, y1, y0)
+    elif icon == "softener":
+        pen.poly(
+            [(x0, y1), (x1, y1), (x1, cy - 0.08), (cx, y0), (x0, cy - 0.08)],
+        )
+        pen.agitator(cx, y1, cy - 0.12)
     elif icon == "evaporator":
-        w, h = 0.44, 0.42
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
-        ax.add_patch(
-            FancyBboxPatch(
-                (x0, y0),
-                w,
-                h,
-                boxstyle="round,pad=0.0,rounding_size=0.11",
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
-            )
-        )
-        ax.plot(
-            [x0 + 0.03, x0 + w - 0.03],
-            [y0 + 0.21, y0 + 0.21],
-            color=color,
-            lw=lw * 0.65,
-            alpha=0.55,
-            zorder=zorder + 0.2,
-        )
-        zx = np.linspace(x0 + 0.08, x0 + w - 0.08, 6)
-        zy = y0 + 0.06 + np.array([0.0, 0.10, 0.0, 0.10, 0.0, 0.10])
-        ax.plot(zx, zy, color=color, lw=lw * 0.8, zorder=zorder + 0.3)
+        pen.rect(x0, y0, x1, y1, radius=0.12)
+        pen.line([x0 + 0.03, x1 - 0.03], [cy + 0.1, cy + 0.1], lw=0.6, alpha=0.6)
+        zx = np.linspace(x0 + 0.06, x1 - 0.06, 7)
+        zy = cy - 0.12 + 0.07 * np.array([0, 1, -1, 1, -1, 1, 0])
+        pen.line(zx, zy, lw=0.85)
     elif icon in ("crystallizer", "bicarb"):
-        w, h = (0.48, 0.36) if icon == "crystallizer" else (0.46, 0.38)
-        r_size = 0.08 if icon == "crystallizer" else 0.10
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.03
-        ax.add_patch(
-            FancyBboxPatch(
-                (x0, y0),
-                w,
-                h,
-                boxstyle=f"round,pad=0.0,rounding_size={r_size}",
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
-            )
-        )
-        ax.plot(
-            [cx, cx],
-            [y0 + 0.10, y0 + h + 0.10],
-            color=color,
-            lw=lw * 0.85,
-            zorder=zorder + 0.3,
-        )
-        ax.add_patch(
-            Rectangle(
-                (cx - 0.045, y0 + h + 0.08),
-                0.09,
-                0.055,
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw * 0.85,
-                zorder=zorder + 0.4,
-            )
-        )
-        ax.plot(
-            [cx - 0.08, cx + 0.08],
-            [y0 + 0.08, y0 + 0.13],
-            color=color,
-            lw=lw * 0.9,
-            zorder=zorder + 0.3,
-        )
-        ax.plot(
-            [cx - 0.08, cx + 0.08],
-            [y0 + 0.13, y0 + 0.08],
-            color=color,
-            lw=lw * 0.9,
-            zorder=zorder + 0.3,
-        )
+        pen.tank(cx, x0, x1, y0, y1)
         if icon == "crystallizer":
-            for dx, dy in [(-0.14, 0.08), (0.14, 0.06), (0.09, 0.14)]:
+            for dx, dy in ((-0.17, -0.18), (0.16, -0.2), (0.13, -0.08)):
                 ax.plot(
                     cx + dx,
-                    y0 + dy,
+                    cy + dy,
                     marker="D",
-                    markersize=3.0,
+                    markersize=2.6,
                     markerfacecolor="none",
                     markeredgecolor=color,
-                    markeredgewidth=0.85,
+                    markeredgewidth=0.8,
                     zorder=zorder + 0.4,
                 )
         else:
-            for dx, dy, rad in [
-                (-0.13, 0.22, 0.024),
-                (-0.09, 0.29, 0.018),
-                (0.12, 0.25, 0.022),
-            ]:
-                ax.add_patch(
-                    mpatches.Circle(
-                        (cx + dx, y0 + dy),
-                        rad,
-                        facecolor="none",
-                        edgecolor=color,
-                        lw=0.8,
-                        zorder=zorder + 0.4,
-                    )
-                )
-    elif icon == "filter":
-        w, h = 0.36, 0.42
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
-        ax.add_patch(
-            FancyBboxPatch(
-                (x0, y0),
-                w,
-                h,
-                boxstyle="round,pad=0.0,rounding_size=0.05",
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
-            )
-        )
-        for ox in (-0.08, 0.0, 0.08):
-            ax.plot(
-                [cx + ox - 0.03, cx + ox + 0.03],
-                [y0 + 0.09, y0 + h - 0.09],
-                color=color,
-                lw=lw * 0.78,
-                zorder=zorder + 0.2,
-            )
-        ax.plot(
-            [x0 + 0.04, x0 + w - 0.04],
-            [y0 + 0.09, y0 + 0.09],
-            color=color,
-            lw=lw * 0.65,
-            alpha=0.6,
-            zorder=zorder + 0.2,
-        )
-    elif icon == "column":
-        w, h = 0.26, 0.46
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
-        ax.add_patch(
-            FancyBboxPatch(
-                (x0, y0),
-                w,
-                h,
-                boxstyle="round,pad=0.0,rounding_size=0.11",
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
-            )
-        )
-        y_lo, y_hi = y0 + 0.11, y0 + h - 0.11
-        ax.plot(
-            [x0, x0 + w], [y_lo, y_lo], color=color, lw=lw * 0.7, zorder=zorder + 0.2
-        )
-        ax.plot(
-            [x0, x0 + w], [y_hi, y_hi], color=color, lw=lw * 0.7, zorder=zorder + 0.2
-        )
-        ax.plot(
-            [x0 + 0.02, x0 + w - 0.02],
-            [y_lo, y_hi],
-            color=color,
-            lw=lw * 0.7,
-            zorder=zorder + 0.2,
-        )
-        ax.plot(
-            [x0 + 0.02, x0 + w - 0.02],
-            [y_hi, y_lo],
-            color=color,
-            lw=lw * 0.7,
-            zorder=zorder + 0.2,
-        )
-    elif icon == "exchanger":
-        ax.add_patch(
-            mpatches.Circle(
-                (cx, cy + 0.03),
-                0.21,
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
-            )
-        )
-        zx = np.array([-0.21, -0.09, -0.03, 0.03, 0.09, 0.21])
-        zy = np.array([-0.0, 0.0, 0.08, -0.08, 0.0, 0.0])
-        ax.plot(cx + zx, cy + 0.03 + zy, color=color, lw=lw * 0.85, zorder=zorder + 0.3)
+            for dx, dy, r in (
+                (-0.16, 0.08, 0.025),
+                (-0.12, -0.02, 0.018),
+                (0.15, 0.04, 0.022),
+            ):
+                pen.circle(cx + dx, cy + dy, r, fill=False, lw=0.7)
+    elif icon == "washer":
+        # Stirred repulp tank and a belt filter
+        pen.tank(x0 + 0.21, x0, x0 + 0.42, y0, y1)
+        bx0, bx1, by = x0 + 0.56, x1, cy - 0.02
+        pen.rect(bx0, by - 0.09, bx1, by + 0.09, radius=0.09)
+        pen.circle(bx0 + 0.09, by, 0.05, lw=0.8)
+        pen.circle(bx1 - 0.09, by, 0.05, lw=0.8)
+        for k in range(4):
+            xx = bx0 + 0.2 + 0.07 * k
+            pen.line([xx, xx - 0.03], [by + 0.07, by + 0.16], lw=0.6)
+        pen.line([x0 + 0.42, bx0], [cy, cy], lw=0.9)
+    elif icon == "ix":
+        for c in (cx - 0.18, cx + 0.18):
+            pen.rect(c - 0.12, y0, c + 0.12, y1, radius=0.1)
+            lo, hi = y0 + 0.12, y1 - 0.12
+            pen.line([c - 0.12, c + 0.12], [lo, lo], lw=0.6)
+            pen.line([c - 0.12, c + 0.12], [hi, hi], lw=0.6)
+            pen.line([c - 0.1, c + 0.1], [lo, hi], lw=0.6)
+            pen.line([c - 0.1, c + 0.1], [hi, lo], lw=0.6)
+        pen.line([cx - 0.06, cx + 0.06], [cy, cy], lw=0.9)
+    elif icon == "plate_hx":
+        pen.rect(x0, y0, x1, y1, radius=0.03)
+        for k in range(1, 6):
+            xx = x0 + k * (x1 - x0) / 6
+            pen.line([xx, xx], [y0 + 0.05, y1 - 0.05], lw=0.55)
     elif icon == "dryer":
-        w, h = 0.64, 0.28
-        x0, y0 = cx - w / 2, cy - h / 2 - 0.01
-        ax.add_patch(
-            FancyBboxPatch(
-                (x0, y0),
-                w,
-                h,
-                boxstyle="round,pad=0.0,rounding_size=0.06",
-                facecolor=fill,
-                edgecolor=color,
-                lw=lw,
-                zorder=zorder,
-            )
-        )
-        zx = np.linspace(x0 + 0.08, x0 + w - 0.08, 7)
-        zy = cy - 0.01 + np.array([0.0, 0.07, -0.07, 0.07, -0.07, 0.07, 0.0])
-        ax.plot(zx, zy, color=color, lw=lw * 0.85, zorder=zorder + 0.3)
+        # Centrifuge, indirect dryer with heating coil, and mill
+        c0 = x0 + 0.2
+        pen.poly([(x0, y1), (c0 + 0.2, y1), (c0 + 0.12, y0), (x0 + 0.08, y0)])
+        pen.line([c0, c0], [y0 + 0.05, y1 + 0.1], lw=0.8)
+        pen.rect(cx - 0.36, cy - 0.14, cx + 0.36, cy + 0.14, radius=0.07)
+        zx = np.linspace(cx - 0.28, cx + 0.28, 9)
+        zy = cy + 0.06 * np.array([0, 1, -1, 1, -1, 1, -1, 1, 0])
+        pen.line(zx, zy, lw=0.8)
+        pen.circle(x1 - 0.17, cy, 0.17)
+        pen.line([x1 - 0.27, x1 - 0.07], [cy - 0.1, cy + 0.1], lw=0.7)
+        pen.line([x1 - 0.27, x1 - 0.07], [cy + 0.1, cy - 0.1], lw=0.7)
+        pen.line([c0 + 0.17, cx - 0.36], [cy, cy], lw=0.9)
+        pen.line([cx + 0.36, x1 - 0.34], [cy, cy], lw=0.9)
+
+
+def _draw_compressor(ax, x, y, color, fill):
+    """Recycle compressor on a stream running right to left."""
+    _Pen(ax, color, fill, 1.0, 4).poly(
+        [
+            (x + 0.22, y - 0.17),
+            (x - 0.22, y - 0.09),
+            (x - 0.22, y + 0.09),
+            (x + 0.22, y + 0.17),
+        ]
+    )
 
 
 def _draw_poly_arrow(
@@ -1410,17 +1341,23 @@ def _draw_poly_arrow(
     )
 
 
+_FINISH = "#0F766E"
 _STREAM_STYLE = {
-    # style: (color key, line width, dash pattern)
-    "feed": ("eos_accent", 2.0, "-"),
-    "main": ("pipe_main", 1.5, "-"),
-    "organic": ("pipe_organic", 1.5, (0, (4, 2.2))),
-    "co2": ("pipe_co2", 1.5, (0, (4.5, 2.5))),
-    "liquor": ("pipe_main", 1.3, "-"),
-    "slip": ("muted", 1.2, "-"),
-    "utility": ("muted", 1.0, "-"),
-    "bleed": ("pipe_bleed", 1.8, (0, (5, 2.5))),
+    # style: (colour, line width, dash pattern)
+    "feed": ("ink", 1.9, "-"),
+    "main": ("ink", 1.35, "-"),
+    "organic": ("pipe_organic", 1.3, (0, (4, 2.2))),
+    "finish": ("finish", 1.35, "-"),
+    "co2": ("finish", 1.2, (0, (1.2, 1.8))),
+    "liquor": ("finish", 1.2, "-"),
+    "slip": ("muted", 1.05, "-"),
+    "utility": ("muted", 0.9, "-"),
+    "bleed": ("pipe_bleed", 1.6, (0, (5, 2.5))),
 }
+
+
+def _color(key):
+    return _FINISH if key == "finish" else _PALETTE[key]
 
 
 def _spotlight(highlight):
@@ -1451,7 +1388,7 @@ def _draw_junction(ax, unit, x, y, active, gid):
     edge = _PALETTE["ink"] if active else _PALETTE["dim_ink"]
     face = "#FFFFFF" if active else _PALETTE["dim_fill"]
     r = _GLYPH_R
-    style = dict(facecolor=face, edgecolor=edge, linewidth=1.2, zorder=5, gid=gid)
+    style = dict(facecolor=face, edgecolor=edge, linewidth=1.1, zorder=5, gid=gid)
     if unit.kind == "mixer":
         patch = Circle((x, y), r, **style)
     elif unit.kind == "separator":
@@ -1472,7 +1409,7 @@ def _draw_junction(ax, unit, x, y, active, gid):
         x,
         y - 0.005,
         unit.kind[0].upper(),
-        fontsize=5.6,
+        fontsize=5.4,
         fontweight="bold",
         color=edge,
         ha="center",
@@ -1482,117 +1419,102 @@ def _draw_junction(ax, unit, x, y, active, gid):
     )
 
 
-def _draw_junction_caption(ax, unit, active):
-    """Label a junction glyph with its noun and unit-model class."""
-    noun_col = _PALETTE["ink"] if active else _PALETTE["dim_ink"]
-    cls_col = _PALETTE["muted"] if active else _PALETTE["dim_sub"]
-    x, y = unit.x, unit.y
-    if unit.caption == "e":
-        spots = ((x + 0.22, y + 0.08, "left"), (x + 0.22, y - 0.08, "left"))
-    elif unit.caption == "sw":
-        spots = ((x - 0.08, y - 0.27, "right"), (x - 0.08, y - 0.42, "right"))
-    elif unit.caption == "n":
-        spots = ((x, y + 0.42, "center"), (x, y + 0.27, "center"))
-    else:
-        spots = ((x, y - 0.27, "center"), (x, y - 0.42, "center"))
-    for (tx, ty, ha), text, col, size, weight in zip(
-        spots,
-        (unit.label, unit.cls),
-        (noun_col, cls_col),
-        (6.6, 6.2),
-        ("bold", "normal"),
-    ):
-        ax.text(
-            tx,
-            ty,
-            text,
+def _draw_caption(ax, path, unit, active, eos):
+    """Label a unit with its noun, unit-model class and new-unit star."""
+    x0, y0, x1, y1 = _box(path)
+    card = unit.kind in ("eos", "alg")
+    gap = 0.08
+    # Agitator motors stand above the vessel tops.
+    above = y1 + gap + (0.2 if card else 0.0)
+    tx, ty, ha, va = {
+        "n": (unit.x, above, "center", "bottom"),
+        "nw": (x0 - 0.04, y1 + gap, "right", "bottom"),
+        "s": (unit.x, y0 - gap, "center", "top"),
+        "sw": (unit.x + 0.3, y0 - gap, "right", "top"),
+        "se": (unit.x - 0.05, y0 - gap, "left", "top"),
+        "e": (x1 + 0.1, unit.y - 0.1, "left", "top"),
+    }[unit.caption]
+    noun_color = _PALETTE["ink"] if active else _PALETTE["dim_ink"]
+    accent = _PALETTE["eos_accent"] if eos else _PALETTE["muted"]
+    lines = [
+        (unit.label, 7.2 if card else 6.3, "bold", noun_color),
+        (
+            unit.cls,
+            6.0 if card else 5.6,
+            "normal",
+            accent if active else _PALETTE["dim_sub"],
+        ),
+    ]
+    if va == "bottom":
+        lines.reverse()
+    anchor = None
+    for text, size, weight, color in lines:
+        kw = dict(
             fontsize=size,
             fontweight=weight,
-            color=col,
+            color=color,
             ha=ha,
-            va="center",
+            va=va,
             zorder=6,
-            parse_math=False,
+            annotation_clip=False,
         )
+        if anchor is None:
+            artist = ax.annotate(text, (tx, ty), **kw)
+        else:
+            x = {"center": 0.5, "left": 0.0, "right": 1.0}[ha]
+            artist = ax.annotate(
+                text,
+                (x, 0.0 if va == "top" else 1.0),
+                xycoords=anchor,
+                xytext=(0, -1.2 if va == "top" else 1.2),
+                textcoords="offset points",
+                **kw,
+            )
+        if text == unit.label and unit.new_unit:
+            ax.annotate(
+                "★",
+                (1.0, 0.5),
+                xycoords=artist,
+                xytext=(2.5, 0.5),
+                textcoords="offset points",
+                fontsize=8.6,
+                color=_PALETTE["new_unit" if active else "new_unit_dim"],
+                ha="left",
+                va="center",
+                zorder=6,
+            )
+        anchor = artist
 
 
-def _draw_card(ax, path, unit, active, spotlight):
-    """Draw a process unit card: equipment glyph, noun label pill, and class subtitle."""
-    from matplotlib.patches import FancyBboxPatch
+def _draw_unit(ax, path, unit, active, spotlight):
+    """Draw a process unit glyph with its caption; the body box carries the unit gid."""
+    from matplotlib.patches import Rectangle
 
-    x, y = unit.x, unit.y
     eos = unit.kind == "eos"
     if active:
-        icon_col, icon_fill = _PALETTE["ink"], "#F8FAFC"
-        card_face = "#FFFFFF"
-        card_edge = _PALETTE["rule_strong"]
-        if eos:
-            pill_face = pill_edge = _PALETTE["eos_accent"]
-            pill_txt, sub_col = "#FFFFFF", _PALETTE["eos_accent"]
-        else:
-            pill_face, pill_edge = "#FFFFFF", _PALETTE["alg_accent"]
-            pill_txt, sub_col = _PALETTE["ink"], _PALETTE["muted"]
-        if spotlight:
-            card_face = _PALETTE["eos_fill"] if eos else "#F1F5F9"
-            card_edge = _PALETTE["eos_halo"] if eos else _PALETTE["alg_accent"]
+        color = _PALETTE["eos_accent"] if eos else _PALETTE["ink"]
+        fill = _PALETTE["eos_fill"] if eos else "#F1F4F5"
     else:
-        icon_col, icon_fill = _PALETTE["dim_ink"], _PALETTE["dim_fill"]
-        card_face, card_edge = _PALETTE["bg"], _PALETTE["dim_border"]
-        pill_face, pill_edge = _PALETTE["dim_fill"], _PALETTE["dim_border"]
-        pill_txt, sub_col = _PALETTE["dim_ink"], _PALETTE["dim_sub"]
+        color, fill = _PALETTE["dim_ink"], _PALETTE["dim_fill"]
+    x0, y0, x1, y1 = _box(path)
+    if active and spotlight:
+        ax.add_patch(
+            Rectangle(
+                (x0 - 0.12, y0 - 0.1),
+                x1 - x0 + 0.24,
+                y1 - y0 + 0.2,
+                facecolor=_PALETTE["eos_fill"] if eos else "#EEF2F6",
+                edgecolor="none",
+                zorder=1.5,
+            )
+        )
     ax.add_patch(
-        FancyBboxPatch(
-            (x - _CARD_HW, y - _CARD_BOTTOM),
-            2 * _CARD_HW,
-            _CARD_TOP + _CARD_BOTTOM,
-            boxstyle="round,pad=0.0,rounding_size=0.10",
-            facecolor=card_face,
-            edgecolor=card_edge,
-            linewidth=1.3 if (active and spotlight) else 0.9,
-            zorder=3,
-            gid=path,
+        Rectangle(
+            (x0, y0), x1 - x0, y1 - y0, facecolor="none", edgecolor="none", gid=path
         )
     )
-    _draw_equipment_icon(
-        ax, unit.icon, x, y - 0.02, color=icon_col, fill=icon_fill, lw=1.15, zorder=4
-    )
-    pill_w, pill_h, pill_y = 1.70, 0.28, y - 0.42
-    ax.add_patch(
-        FancyBboxPatch(
-            (x - pill_w / 2, pill_y - pill_h / 2),
-            pill_w,
-            pill_h,
-            boxstyle="round,pad=0.0,rounding_size=0.08",
-            facecolor=pill_face,
-            edgecolor=pill_edge,
-            linewidth=1.2 if active else 0.9,
-            zorder=4.5,
-        )
-    )
-    if unit.new_unit:
-        # Top-left corner: streams enter and leave the top-right corners of these cards.
-        _draw_star(
-            ax,
-            x - _CARD_HW + 0.15,
-            y + _CARD_TOP - 0.15,
-            _PALETTE["new_unit" if active else "new_unit_dim"],
-        )
-    for text, ty, size, weight, col in (
-        (unit.label, pill_y, 8.2, "bold", pill_txt),
-        (unit.cls, y - 0.655, 6.6, "normal", sub_col),
-    ):
-        ax.text(
-            x,
-            ty,
-            text,
-            fontsize=size,
-            fontweight=weight,
-            color=col,
-            ha="center",
-            va="center",
-            zorder=5,
-            parse_math=False,
-        )
+    _draw_equipment_icon(ax, unit.icon, unit.x, unit.y, color, fill, lw=1.1, zorder=4)
+    _draw_caption(ax, path, unit, active, eos)
 
 
 def _draw_star(ax, x, y, color):
@@ -1601,7 +1523,7 @@ def _draw_star(ax, x, y, color):
         x,
         y,
         "★",
-        fontsize=9.5,
+        fontsize=9,
         color=color,
         ha="center",
         va="center",
@@ -1611,109 +1533,60 @@ def _draw_star(ax, x, y, color):
 
 
 def _draw_legend(ax, x0, y0, draw_bleed):
-    """Unit-kind legend: card kinds, the three junction glyphs, then the new-unit star."""
-    from matplotlib.patches import FancyBboxPatch
+    """One-row legend: unit styles, junction badges and stream kinds."""
+    from matplotlib.patches import Rectangle
 
-    for left, width, text, face, edge, ink in (
-        (
-            x0,
-            2.15,
-            "ePC-SAFT (EpcsaftBlock)",
-            _PALETTE["eos_accent"],
-            _PALETTE["eos_accent"],
-            "#FFFFFF",
-        ),
-        (
-            x0 + 2.3,
-            1.2,
-            "Algebraic",
-            "#FFFFFF",
-            _PALETTE["alg_border"],
-            _PALETTE["ink"],
-        ),
-    ):
-        ax.add_patch(
-            FancyBboxPatch(
-                (left, y0 - 0.14),
-                width,
-                0.28,
-                boxstyle="round,pad=0.0,rounding_size=0.08",
-                facecolor=face,
-                edgecolor=edge,
-                lw=1.1,
-            )
-        )
-        ax.text(
-            left + width / 2,
+    def label(x, text, color=None, bold=False):
+        t = ax.text(
+            x,
             y0,
             text,
-            fontsize=7.4,
-            fontweight="bold",
-            color=ink,
-            ha="center",
+            fontsize=6.6,
+            color=color or _PALETTE["ink_secondary"],
+            fontweight="bold" if bold else "normal",
+            ha="left",
             va="center",
             parse_math=False,
         )
-    ax.text(
-        x0 + 3.65,
-        y0,
-        "Cards: PrOMMiS or IDAES unit-model class",
-        fontsize=6.8,
-        color=_PALETTE["muted"],
-        ha="left",
-        va="center",
-        parse_math=False,
-    )
-    y1 = y0 - 0.42
-    x = x0 + _GLYPH_R
+        return t
+
+    x = x0
+    for color, fill, text in (
+        (_PALETTE["eos_accent"], _PALETTE["eos_fill"], "ePC-SAFT equilibrium"),
+        (_PALETTE["ink"], "#F1F4F5", "Stock IDAES / PrOMMiS unit"),
+    ):
+        ax.add_patch(
+            Rectangle((x, y0 - 0.1), 0.3, 0.2, facecolor=fill, edgecolor=color, lw=1.0)
+        )
+        label(x + 0.4, text)
+        x += 0.4 + 0.075 * len(text) + 0.3
+    _draw_star(ax, x + 0.08, y0, _PALETTE["new_unit"])
+    label(x + 0.25, "New generic PrOMMiS unit")
+    x += 0.25 + 0.075 * 25 + 0.3
     for kind, text in (
         ("mixer", "Mixer"),
         ("separator", "Separator"),
         ("translator", "Translator"),
     ):
-        _draw_junction(ax, PfdUnit("", "", "", "", x, y1, kind), x, y1, True, None)
-        ax.text(
-            x + 0.24,
-            y1,
-            f"IDAES {text}",
-            fontsize=6.8,
-            color=_PALETTE["ink_secondary"],
-            ha="left",
-            va="center",
-            parse_math=False,
+        _draw_junction(
+            ax, PfdUnit("", "", "", "", 0, 0, kind), x + 0.15, y0, True, None
         )
-        x += 1.55
+        label(x + 0.38, text)
+        x += 0.38 + 0.075 * len(text) + 0.25
+    streams = [
+        ("main", "Shared backbone"),
+        ("organic", "Organic"),
+        ("finish", "Finishing train"),
+    ]
     if draw_bleed:
-        ax.plot(
-            [x - _GLYPH_R, x + 0.32],
-            [y1, y1],
-            color=_PALETTE["pipe_bleed"],
-            lw=1.8,
-            ls=(0, (4.5, 2.5)),
+        streams.append(("bleed", "Bleed return"))
+    for style, text in streams:
+        key, lw, dash = _STREAM_STYLE[style]
+        ax.plot([x, x + 0.45], [y0, y0], color=_color(key), lw=lw, ls=dash)
+        label(
+            x + 0.55, text, _color(key) if style == "bleed" else None, style == "bleed"
         )
-        ax.text(
-            x + 0.42,
-            y1,
-            "Bleed return",
-            fontsize=6.8,
-            fontweight="bold",
-            color=_PALETTE["pipe_bleed"],
-            ha="left",
-            va="center",
-            parse_math=False,
-        )
-    y2 = y1 - 0.42
-    _draw_star(ax, x0 + _GLYPH_R, y2, _PALETTE["new_unit"])
-    ax.text(
-        x0 + _GLYPH_R + 0.24,
-        y2,
-        "New unit model",
-        fontsize=6.8,
-        color=_PALETTE["ink_secondary"],
-        ha="left",
-        va="center",
-        parse_math=False,
-    )
+        x += 0.55 + 0.075 * len(text) + 0.25
 
 
 def plot_flowsheet(
@@ -1722,8 +1595,8 @@ def plot_flowsheet(
     show_bleed_return=False,
     title=None,
     subtitle=None,
-    feed_label="Produced water",
-    product_label="Battery-grade\nLi₂CO₃",
+    feed_label="Raw produced\nwater",
+    product_label="Battery-grade\nLi₂CO₃ (s)",
     figsize=None,
     ax=None,
     show=True,
@@ -1732,19 +1605,21 @@ def plot_flowsheet(
 ):
     """Render the 24-unit produced-water lithium PFD with optional spotlighting.
 
-    Every unit model on ``m.fs`` is drawn from ``PFD_UNIT_REGISTRY``: process units as cards
-    (filled blue label for ePC-SAFT-backed units, outlined for algebraic units) and IDAES
-    mixers, separators and translators as compact junction glyphs. Every flowsheet ``Arc``
-    and every material stream the flowsheet models across the plant boundary, with or without
-    a port, is drawn from ``PFD_STREAMS``; artists carry the unit path or stream key as their
-    ``gid``. ``highlight`` spotlights unit paths, stream keys, unit groups
-    (``"extract"``, ``"strip"``, ``"clean"``, ``"evaporate"``, ``"carbonate"``, ``"wash"``,
-    ``"cold_bicarb"``, ``"ix_resin"``, ``"economizer"``, ``"hot_recryst"``, ``"dry_mill"``),
-    ``"upstream"`` or ``"finishing"``.
+    The upstream plant runs left to right above the plant gate and the finishing train
+    left to right below it. Every unit model on ``m.fs`` is drawn from
+    ``PFD_UNIT_REGISTRY`` as an equipment glyph (blue for ePC-SAFT equilibrium units) or,
+    for IDAES mixers, separators and translators, as an M, S or T badge. A gold star marks
+    the generic unit models of ``prommis.produced_water.unit_models``. Every flowsheet
+    ``Arc`` and every material stream the flowsheet models across the plant boundary is
+    drawn from ``PFD_STREAMS``; artists carry the unit path or stream key as their ``gid``.
+    ``highlight`` spotlights unit paths, stream keys, unit groups (``"extract"``,
+    ``"strip"``, ``"clean"``, ``"evaporate"``, ``"carbonate"``, ``"wash"``,
+    ``"cold_bicarb"``, ``"ix_resin"``, ``"economizer"``, ``"hot_recryst"``,
+    ``"dry_mill"``), ``"upstream"`` or ``"finishing"``.
 
     Pass a solved ``model`` (and optionally its ``row`` from ``solve_system``) to stamp the
     numbered streams S1-S12 of ``detailed_stream_table`` on the PFD with solved callouts.
-    Each card then shows the class of the unit model built on ``model``, starred when that
+    Each unit then shows the class of the unit model built on ``model``, starred when that
     class comes from ``prommis.produced_water.unit_models``.
     """
     import matplotlib.pyplot as plt
@@ -1762,9 +1637,9 @@ def plot_flowsheet(
             not spotlight or s.key in hl_keys or s.src in hl_units or s.dst in hl_units
         )
 
-    x_min, x_max = 0.05, 15.95
-    y_min = 1.18 if model is None else -0.28
-    y_max = 12.02
+    x_min, x_max = 0.0, 19.35
+    y_min = 0.55 if model is None else -0.75
+    y_max = 11.15
     if model is not None and title and subtitle is None and row:
         subtitle = (
             f"Delivered cost {_usd(row['total_usd_t'])}/t LCE  ·  "
@@ -1775,7 +1650,7 @@ def plot_flowsheet(
 
     with plt.rc_context(_base_rc()):
         if ax is None:
-            fig_w = 13.2
+            fig_w = 14.0
             fig_h = round(fig_w * (y_max - y_min) / (x_max - x_min), 2)
             fig, ax = plt.subplots(figsize=figsize or (fig_w, fig_h), dpi=180)
         else:
@@ -1787,7 +1662,7 @@ def plot_flowsheet(
 
         if title:
             ax.text(
-                0.15,
+                0.1,
                 y_max - 0.3,
                 title,
                 fontsize=12.6,
@@ -1799,7 +1674,7 @@ def plot_flowsheet(
             )
             if subtitle:
                 ax.text(
-                    0.15,
+                    0.1,
                     y_max - 0.65,
                     subtitle,
                     fontsize=8.6,
@@ -1808,36 +1683,56 @@ def plot_flowsheet(
                     va="center",
                     parse_math=False,
                 )
-        _draw_legend(ax, 9.9, 11.82, draw_bleed)
 
-        # Dashed frame around the modular, extraction-agnostic finishing package
+        # Plant gate between the upstream plant and the finishing train
+        ax.plot(
+            [x_min + 0.05, x_max - 0.05],
+            [_Y_GATE, _Y_GATE],
+            color=_PALETTE["ink"],
+            lw=1.0,
+            ls=(0, (7, 3, 1.5, 3)),
+            zorder=1.2,
+        )
+        ax.text(
+            0.12,
+            _Y_GATE + 0.1,
+            "Plant gate",
+            fontsize=7.6,
+            fontweight="bold",
+            color=_PALETTE["ink"],
+            ha="left",
+            va="bottom",
+            parse_math=False,
+        )
+
+        # Tinted frame around the extraction-agnostic finishing train
         fin_units = {
             p for p, u in PFD_UNIT_REGISTRY.items() if u.group in _FINISHING_GROUPS
         }
-        fin_spot = spotlight and bool(fin_units & hl_units)
-        frame_col = _PALETTE["eos_accent"] if fin_spot else _PALETTE["rule_strong"]
+        fin_on = not spotlight or bool(fin_units & hl_units)
+        fx0, fy0, fx1, fy1 = _FIN_FRAME
         ax.add_patch(
             FancyBboxPatch(
-                (0.45, 1.45),
-                14.16,
-                2.85,
-                boxstyle="round,pad=0.0,rounding_size=0.18",
-                facecolor="#F8FAFC" if fin_spot else "none",
-                edgecolor=frame_col,
-                linewidth=1.25 if fin_spot else 1.0,
-                linestyle=(0, (4.5, 3.0)),
+                (fx0, fy0),
+                fx1 - fx0,
+                fy1 - fy0,
+                boxstyle="round,pad=0.0,rounding_size=0.14",
+                facecolor="#F1F7F6",
+                edgecolor=_FINISH if fin_on else _PALETTE["rule_strong"],
+                linewidth=0.9,
+                linestyle=(0, (4, 3)),
                 zorder=1.0,
             )
         )
         ax.text(
-            0.6,
-            1.36,
-            "Modular battery-grade Li₂CO₃ finishing package "
-            "(extraction-agnostic: SX, DLE, or NF)",
-            fontsize=7.6,
-            color=_PALETTE["eos_accent"] if fin_spot else _PALETTE["muted"],
-            ha="left",
-            va="top",
+            fx1 - 0.12,
+            fy0 + 0.12,
+            "Finishing train (extraction-agnostic)",
+            fontsize=7.2,
+            fontweight="bold",
+            color=_FINISH if fin_on else _PALETTE["dim_ink"],
+            ha="right",
+            va="bottom",
             parse_math=False,
         )
 
@@ -1846,64 +1741,80 @@ def plot_flowsheet(
                 unit = _as_built(unit, model.find_component(path))
             active = unit_active(path)
             if unit.kind in ("eos", "alg"):
-                _draw_card(ax, path, unit, active, spotlight)
+                _draw_unit(ax, path, unit, active, spotlight)
             else:
                 _draw_junction(ax, unit, unit.x, unit.y, active, path)
-                _draw_junction_caption(ax, unit, active)
+                _draw_caption(ax, path, unit, active, False)
+
+        gas_on = not spotlight or stream_active(PFD_STREAMS["fs.co2_recycle"])
+        _draw_compressor(
+            ax,
+            7.85,
+            _Y_GAS,
+            _FINISH if gas_on else _PALETTE["dim_ink"],
+            "#F1F4F5" if gas_on else _PALETTE["dim_fill"],
+        )
 
         for s in _streams(draw_bleed):
             active = stream_active(s)
             color_key, lw, dash = _STREAM_STYLE[s.style]
-            color = _PALETTE[color_key] if active else _PALETTE["dim_pipe"]
+            color = _color(color_key) if active else _PALETTE["dim_pipe"]
             _draw_poly_arrow(
                 ax,
                 list(s.path),
                 color=color,
                 lw=lw if active else min(lw, 1.0),
                 ls=dash,
-                mutation_scale=9.0 if s.style == "utility" else 11.0,
+                mutation_scale=8.0 if s.style == "utility" else 10.0,
                 zorder=2.5,
                 gid=s.key,
             )
             if s.label:
                 lx, ly = s.label_at
                 on_line = any(
-                    abs(ly - a[1]) < 1e-9 and abs(ly - b[1]) < 1e-9
+                    (abs(ly - a[1]) < 1e-9 and abs(ly - b[1]) < 1e-9)
+                    or (abs(lx - a[0]) < 1e-9 and abs(lx - b[0]) < 1e-9)
                     for a, b in zip(s.path, s.path[1:])
                 )
+                # Align the label away from the nearest bend or end of its stream.
+                end = min(s.path, key=lambda p: (p[0] - lx) ** 2 + (p[1] - ly) ** 2)
                 utility = s.style == "utility"
                 ax.text(
                     lx,
                     ly,
                     f" {s.label} " if on_line else s.label,
-                    fontsize=6.5 if utility else 7.2,
+                    fontsize=6.3 if utility else 6.8,
                     color=(
                         (_PALETTE["muted"] if utility else color)
                         if active
                         else _PALETTE["dim_ink"]
                     ),
                     fontweight="bold" if s.style == "bleed" and active else "normal",
-                    ha="center" if on_line or lx == s.path[-1][0] else "left",
+                    ha=(
+                        "center"
+                        if on_line or abs(lx - end[0]) < 1e-9
+                        else ("left" if lx > end[0] else "right")
+                    ),
                     va="center",
                     parse_math=False,
                     bbox=(
-                        dict(boxstyle="round,pad=0.1", facecolor=_PALETTE["bg"], lw=0)
+                        dict(boxstyle="square,pad=0.05", facecolor=_PALETTE["bg"], lw=0)
                         if on_line
                         else None
                     ),
                     zorder=2.7,
                 )
 
-        for text, x, y, ha, va, act in (
-            (feed_label, 0.15, _Y_SX + 0.22, "left", "bottom", "raw_brine"),
-            (product_label, 15.25, _Y_FIN + 0.16, "center", "bottom", "product"),
+        for text, x, y, ha, va, key in (
+            (feed_label, 0.12, _Y_SX + 0.12, "left", "bottom", "raw_brine"),
+            (product_label, 17.75, _Y_FIN, "left", "center", "product"),
         ):
-            active = stream_active(PFD_STREAMS[act])
+            active = stream_active(PFD_STREAMS[key])
             ax.text(
                 x,
                 y,
                 text,
-                fontsize=8.2,
+                fontsize=7.6,
                 fontweight="bold" if active else "normal",
                 color=_PALETTE["ink"] if active else _PALETTE["dim_ink"],
                 ha=ha,
@@ -1911,6 +1822,8 @@ def plot_flowsheet(
                 linespacing=1.15,
                 parse_math=False,
             )
+
+        _draw_legend(ax, 0.3, 0.85, draw_bleed)
 
         if model is not None:
             _annotate_streams(ax, model, row)
@@ -1922,12 +1835,14 @@ def plot_flowsheet(
 
 
 def _as_built(unit, block):
-    """Read a card's class and new-unit star from the unit model built on the flowsheet."""
+    """Read a unit's class and new-unit star from the unit model built on the flowsheet."""
     if block is None:
         return unit
+    module = type(block).__module__.split(".")[0]
     return replace(
         unit,
         cls=type(block).__name__.removeprefix("_Scalar"),
+        library={"prommis": "PrOMMiS", "idaes": "IDAES"}.get(module, unit.library),
         new_unit=any(
             c.__module__.startswith("prommis.produced_water.unit_models.")
             for c in type(block).__mro__
@@ -2029,9 +1944,9 @@ def _annotate_streams(ax, model, row):
         ),
         ("S12", "Battery-grade", product),
     )
-    x0, x1, gap = 0.15, 15.85, 0.12
+    x0, x1, gap = 0.3, 18.3, 0.14
     width = (x1 - x0 - gap * (len(cards) - 1)) / len(cards)
-    top, height = 1.02, 1.18
+    top, height = 0.42, 1.12
     for i, (label, name, lines) in enumerate(cards):
         left = x0 + i * (width + gap)
         ax.add_patch(
