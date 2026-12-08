@@ -98,7 +98,6 @@ def test_brine_feed_and_solvent_system_api():
 @pytest.mark.component
 def test_custom_brine_and_solvent_live_solve(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     from dataclasses import replace
 
@@ -143,7 +142,6 @@ def test_build_and_solve_extraction_cascade(monkeypatch):
 @pytest.mark.component
 def test_structural_issues(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model = pe.ConcreteModel()
     plant.build_upstream(model)
@@ -247,7 +245,6 @@ def _check_drawn_geometry(ax, streams):
 @pytest.mark.component
 def test_pfd_unit_and_arc_parity(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     from pyomo.network import Arc, Port
@@ -302,6 +299,11 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
             assert drawn in registry, name
     # fs.crude_cake restates the Carbonator precipitate.
     assert streams["fs.crude_feed"].src == "fs.carbonation.reactor"
+    assert (
+        registry["fs.carbonation.reactor"].cls,
+        registry["fs.carbonation.reactor"].library,
+    ) == ("Flash", "IDAES")
+    assert arcs["fs.crude_feed"].source is model.fs.carbonation.reactor.sol_outlet
 
     # Every unit port that no Arc reaches is drawn as a boundary or linked stream.
     ports = {
@@ -352,7 +354,6 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
 )
 def test_live_full_chain(destination, fraction, expected, monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model, row = plant.main(bleed_return=destination, bleed_return_fraction=fraction)
     assert row["dof"] == 10
@@ -385,7 +386,6 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
 @pytest.mark.component
 def test_screen_operating_controls(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     model = plant.build(square_start=True)
     plant.set_operating_conditions(model)

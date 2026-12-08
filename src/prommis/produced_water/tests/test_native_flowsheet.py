@@ -25,7 +25,7 @@ from prommis.produced_water.finishing.finishing import K_FIT
 from prommis.produced_water.native_properties import EpcsaftElectrolyteParameterBlock
 
 pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-pytest.importorskip("epcsaft_pse")
+pytest.importorskip("epcsaft")
 pytestmark = pytest.mark.skipif(
     "phase_outlet_map" not in FlashData.CONFIG,
     reason="requires configurable IDAES Flash outlets",
