@@ -310,8 +310,8 @@ PFD_UNIT_REGISTRY = {
     ),
     "fs.carbonation.reactor": PfdUnit(
         "Carbonation",
-        "Precipitator",
-        "PrOMMiS",
+        "Flash",
+        "IDAES",
         "carbonate",
         16.75,
         _Y_SX,
@@ -875,7 +875,7 @@ def _streams(draw_bleed=False):
             True,
             "Crude Li₂CO₃ (s)",
             (8.6, _Y_CRUDE),
-            ports=("fs.carbonation.reactor.precipitate_outlet",),
+            ports=("fs.carbonation.reactor.sol_outlet",),
         ),
         # Finishing train
         S(

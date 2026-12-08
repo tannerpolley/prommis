@@ -8,13 +8,13 @@ The staged API and visualization helpers live in `prommis.produced_water.produce
 
 Public `epcsaft` 0.2.1 packages ship for `linux-64` and `win-64`. On macOS, use an x86-64 Linux VM, Linux container (`linux/amd64`), or a remote Linux host, and follow the Linux steps there.
 
-Use Python 3.13 for `epcsaft-pse` 0.2.0. From a Miniforge prompt in the root of the PrOMMiS Git checkout, run:
+Use Python 3.13. The native flowsheet needs only `epcsaft >= 0.2.1`, IDAES and PrOMMiS; `epcsaft-pse` is required only with released `idaes-pse` (see below). From a Miniforge prompt in the root of the PrOMMiS Git checkout, run:
 
 ```sh
 conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.1
 conda env config vars set -n prommis-lithium PYTHONUTF8=1
 conda activate prommis-lithium
-pip install -e . "epcsaft-pse==0.2.0" "watertap>=1.8,<1.9" jupyterlab
+pip install -e . "watertap>=1.8,<1.9" jupyterlab
 idaes get-extensions
 ```
 
@@ -35,9 +35,19 @@ Open `lithium_produced_water_solvent_extraction-solution.ipynb` and choose **Run
 jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction-solution.ipynb
 ```
 
-## IDAES Flash and HeatExchanger finishing train
+## Native IDAES unit models
 
-The tutorial builds the two finishing flashes as stock IDAES `Flash` units and the economizer as a stock IDAES `HeatExchanger`, all on the ePC-SAFT electrolyte property package `EpcsaftElectrolyteParameterBlock`. The flashes route their liquid, vapor and solid phases to separate outlets with the `Flash` option `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. To use it, put a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH` and start Jupyter from the same shell:
+On the native path, the 24-unit flowsheet holds every ePC-SAFT equilibrium in a native IDAES property or reaction package, with no `EpcsaftBlock`:
+
+| Unit | Unit model | ePC-SAFT package |
+| :--- | :--- | :--- |
+| Extraction | PrOMMiS `SolventExtraction` | heterogeneous reaction package `EpcsaftExtractionReactions` |
+| Carbonation (solid-liquid) | IDAES `Flash` | `EpcsaftCarbonationParameterBlock` |
+| Bicarbonation (three-phase) | IDAES `Flash` | `EpcsaftElectrolyteParameterBlock` |
+| Decarbonation (three-phase) | IDAES `Flash` | `EpcsaftElectrolyteParameterBlock` |
+| Economizer | IDAES `HeatExchanger` | `EpcsaftElectrolyteParameterBlock` (liquid only) |
+
+The three flashes route their phases to separate outlets with the `Flash` option `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. To use it, put a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH` and start Jupyter from the same shell:
 
 ```sh
 export PYTHONPATH=/path/to/idaes-pse   # PowerShell: $env:PYTHONPATH="C:\path\to\idaes-pse"
@@ -47,4 +57,12 @@ cd docs/tutorials/produced_water
 jupyter lab
 ```
 
-The check prints `True` when the branch is active. With released `idaes-pse`, the flowsheet builds the same finishing train from the PrOMMiS `ReactiveElectrolyteFlash` and `SensibleEconomizer` units instead, and reaches the same costs, product grade and recovery.
+The check prints `True` when the branch is active, and `epcsaft >= 0.2.1` alone then runs the entire flowsheet.
+
+### Released idaes-pse
+
+Without the branch, the flowsheet builds carbonation from the PrOMMiS `Precipitator`, and the finishing train from the PrOMMiS `ReactiveElectrolyteFlash` and `SensibleEconomizer` units, and reaches the same costs, product grade and recovery. `ReactiveElectrolyteFlash` also needs `epcsaft-pse`:
+
+```sh
+pip install "epcsaft-pse==0.2.0"
+```
