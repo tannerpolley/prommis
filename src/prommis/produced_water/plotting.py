@@ -131,7 +131,7 @@ class PfdUnit:
     ``kind`` is ``"eos"`` or ``"alg"`` for process units drawn as cards (ePC-SAFT backed or
     algebraic) and ``"mixer"``, ``"separator"`` or ``"translator"`` for junction glyphs. ``y``
     is the height of the flow line through the unit; ``caption`` places a junction label on
-    the north, south or east side of its glyph.
+    the north, south, southwest or east side of its glyph.
     """
 
     label: str
@@ -149,7 +149,8 @@ class PfdUnit:
 class PfdStream:
     """One stream drawn on the PFD: a Pyomo ``Arc`` when ``arc`` is true, else a boundary
     stream or an equality-linked connection. ``src``/``dst`` are unit paths (``None`` at the
-    plant boundary) and ``path`` is the orthogonal polyline, ending at the arrowhead."""
+    plant boundary) and ``path`` is the orthogonal polyline, ending at the arrowhead.
+    ``ports`` names the unit-model ports that carry the stream without an ``Arc``."""
 
     key: str
     src: str | None
@@ -159,6 +160,7 @@ class PfdStream:
     arc: bool = True
     label: str = ""
     label_at: tuple | None = None
+    ports: tuple = ()
 
 
 _Y_ORG, _Y_SX, _Y_CARB, _Y_FIN = 10.9, 9.2, 6.6, 2.8
@@ -270,7 +272,14 @@ PFD_UNIT_REGISTRY = {
         "evaporator",
     ),
     "fs.carbonation.mixer": PfdUnit(
-        "Soda Mixer", "Mixer", "IDAES", "carbonate", 4.75, _Y_CARB, "mixer"
+        "Soda Mixer",
+        "Mixer",
+        "IDAES",
+        "carbonate",
+        4.88,
+        _Y_CARB,
+        "mixer",
+        caption="sw",
     ),
     "fs.carbonation.reactor": PfdUnit(
         "Carbonator",
@@ -389,7 +398,11 @@ def _edge(path, side, offset=0.0):
 
 
 def _streams(draw_bleed=False):
-    """Return every PFD stream: all 28 flowsheet Arcs plus boundary and linked streams."""
+    """Return every PFD stream: all 28 flowsheet Arcs plus boundary and linked streams.
+
+    Make-up, wash, vent and conditioning streams that the model carries as expressions
+    rather than ports are drawn as boundary streams too.
+    """
     e = _edge
     S = PfdStream
 
@@ -409,6 +422,7 @@ def _streams(draw_bleed=False):
             "feed",
             ((0.15, sx), e("fs.feed_mixer", "w")),
             False,
+            ports=("fs.feed_mixer.raw_brine",),
         ),
         S(
             "fs.mixed_feed",
@@ -426,6 +440,7 @@ def _streams(draw_bleed=False):
             False,
             "Raffinate",
             (3.72, 7.86),
+            ports=("fs.extraction.aqueous_outlet",),
         ),
         S(
             "loaded_organic",
@@ -436,6 +451,10 @@ def _streams(draw_bleed=False):
             False,
             "Loaded organic",
             (6.1, sx + 0.2),
+            ports=(
+                "fs.extraction.organic_outlet",
+                "fs.strip.unit.organic_inlet",
+            ),
         ),
         S(
             "fs.organic_recycle.loaded_organic",
@@ -485,6 +504,7 @@ def _streams(draw_bleed=False):
             False,
             "Entrained loss",
             (7.5, 10.44),
+            ports=("fs.organic_recycle.splitter.entrained_loss",),
         ),
         S(
             "makeup_organic",
@@ -495,6 +515,7 @@ def _streams(draw_bleed=False):
             False,
             "Make-up organic",
             (6.5, 11.6),
+            ports=("fs.organic_recycle.makeup_mixer.makeup",),
         ),
         S(
             "naoh",
@@ -505,6 +526,7 @@ def _streams(draw_bleed=False):
             False,
             "NaOH",
             (5.0, 11.78),
+            ports=("fs.organic_recycle.regeneration.aqueous_inlet",),
         ),
         S(
             "strip_liquor",
@@ -520,6 +542,10 @@ def _streams(draw_bleed=False):
             False,
             "Strip liquor",
             (12.35, sx + 0.2),
+            ports=(
+                "fs.strip.unit.aqueous_outlet",
+                "fs.cleanup.mixer.strip_liquor",
+            ),
         ),
         # Cleanup, MVR concentration and primary carbonation (drawn right to left)
         S(
@@ -531,6 +557,7 @@ def _streams(draw_bleed=False):
             False,
             "NaOH + Na₂CO₃",
             (12.85, 5.9),
+            ports=("fs.cleanup.mixer.reagents",),
         ),
         S(
             "fs.cleanup.feed",
@@ -548,6 +575,7 @@ def _streams(draw_bleed=False):
             False,
             "Sludge",
             (11.4, 5.47),
+            ports=("fs.cleanup.precipitator.precipitate_outlet",),
         ),
         S(
             "fs.cleanup.slurry_liquor",
@@ -565,6 +593,7 @@ def _streams(draw_bleed=False):
             False,
             "Wash water",
             (9.7, 7.4),
+            ports=("fs.cleanup.wash.wash_water",),
         ),
         S(
             "fs.cleanup.washed_slurry",
@@ -582,6 +611,7 @@ def _streams(draw_bleed=False):
             False,
             "Cake",
             (8.9, 5.95),
+            ports=("fs.cleanup.filter.cake",),
         ),
         S(
             "fs.cleanup.filtrate",
@@ -606,6 +636,7 @@ def _streams(draw_bleed=False):
             False,
             "Vapor",
             (6.5, 7.52),
+            ports=("fs.concentration.vapor",),
         ),
         S(
             "fs.carbonation.concentrate_feed",
@@ -636,7 +667,7 @@ def _streams(draw_bleed=False):
             (
                 e("fs.carbonation.splitter", "n"),
                 (1.55, 7.25),
-                (4.75, 7.25),
+                (4.88, 7.25),
                 e("fs.carbonation.mixer", "n"),
             ),
             True,
@@ -663,6 +694,7 @@ def _streams(draw_bleed=False):
             False,
             "Waste",
             (0.36, 7.8),
+            ports=("fs.mother_liquor_return.splitter.waste",),
         ),
         S(
             "fs.mother_liquor_return.returned_liquor",
@@ -700,6 +732,7 @@ def _streams(draw_bleed=False):
             True,
             "Crude Li₂CO₃",
             (3.34, 5.25),
+            ports=("fs.carbonation.reactor.precipitate_outlet",),
         ),
         # Modular finishing package
         S(
@@ -805,6 +838,110 @@ def _streams(draw_bleed=False):
             (e("fs.product_handling", "e"), (15.85, _Y_FIN)),
             False,
         ),
+        # Acid, alkali and utility streams that cross the plant boundary
+        S(
+            "strip_acid",
+            None,
+            "fs.strip.unit",
+            "utility",
+            ((8.6, 7.95), e("fs.strip.unit", "s")),
+            False,
+            "HCl strip acid",
+            (8.6, 7.83),
+            ports=("fs.strip.unit.aqueous_inlet",),
+        ),
+        S(
+            "reaction_water",
+            "fs.organic_recycle.regeneration",
+            None,
+            "utility",
+            (e("fs.organic_recycle.regeneration", "s"), (5.0, 9.78)),
+            False,
+            "Reaction water",
+            (5.0, 9.66),
+            ports=("fs.organic_recycle.regeneration.aqueous_outlet",),
+        ),
+        S(
+            "soda_ash",
+            None,
+            "fs.carbonation.mixer",
+            "utility",
+            ((4.88, 5.6), e("fs.carbonation.mixer", "s")),
+            False,
+            "Soda ash",
+            (4.88, 5.48),
+            ports=("fs.carbonation.mixer.soda_ash",),
+        ),
+        S(
+            "conditioner_acid",
+            None,
+            "fs.mother_liquor_return.conditioner",
+            "utility",
+            ((0.15, 8.42), e("fs.mother_liquor_return.conditioner", "w", 0.07)),
+            False,
+            "HCl",
+            (0.17, 8.55),
+        ),
+        S(
+            "conditioner_co2",
+            "fs.mother_liquor_return.conditioner",
+            None,
+            "utility",
+            (e("fs.mother_liquor_return.conditioner", "w", -0.07), (0.15, 8.28)),
+            False,
+            "CO₂",
+            (0.17, 8.14),
+        ),
+        S(
+            "cake_wash_water",
+            None,
+            "fs.hot_wash",
+            "utility",
+            ((1.05, 3.55), e("fs.hot_wash", "n", -0.55)),
+            False,
+            "Wash water",
+            (1.05, 3.66),
+        ),
+        S(
+            "wash_filtrate",
+            "fs.hot_wash",
+            None,
+            "utility",
+            (e("fs.hot_wash", "s"), (1.6, 1.72)),
+            False,
+            "Wash filtrate",
+            (1.7, 1.77),
+        ),
+        S(
+            "finishing_makeup",
+            None,
+            "fs.bicarbonation",
+            "utility",
+            ((4.0, 1.75), e("fs.bicarbonation", "s")),
+            False,
+            "CO₂ + DI water make-up",
+            (4.0, 1.63),
+        ),
+        S(
+            "co2_vent",
+            "fs.decarbonation",
+            None,
+            "utility",
+            (e("fs.decarbonation", "n", 0.8), (12.0, 3.55)),
+            False,
+            "CO₂ vent",
+            (12.07, 3.43),
+        ),
+        S(
+            "dryer_vapor",
+            "fs.product_handling",
+            None,
+            "utility",
+            (e("fs.product_handling", "n"), (13.6, 3.55)),
+            False,
+            "Water vapor",
+            (13.6, 3.68),
+        ),
     ]
     if draw_bleed:
         streams.append(
@@ -813,10 +950,28 @@ def _streams(draw_bleed=False):
                 "fs.decarbonation",
                 "fs.carbonation.mixer",
                 "bleed",
-                (e("fs.decarbonation", "n", 0.4), (11.6, 5.0), (5.3, 5.0), (5.3, carb)),
+                (
+                    e("fs.decarbonation", "n", 0.4),
+                    (11.6, 5.0),
+                    (5.18, 5.0),
+                    (5.18, carb),
+                ),
                 False,
                 "Bleed return (cooled)",
                 (8.4, 5.0),
+            )
+        )
+        # Excess CO₂ leaves the returned bleed as it is cooled.
+        streams.append(
+            S(
+                "bleed_co2",
+                "fs.decarbonation",
+                None,
+                "utility",
+                ((10.0, 5.0), (10.0, 5.42)),
+                False,
+                "CO₂ degas",
+                (10.0, 5.54),
             )
         )
     else:
@@ -845,7 +1000,7 @@ _STREAM_TAGS = {
     "S4": (3.0, 10.17),
     "S5": (11.3, _Y_SX),
     "S6": (7.69, _Y_CARB),
-    "S7": (5.13, _Y_CARB),
+    "S7": (5.4, _Y_CARB),
     "S8": (0.75, 7.08),
     "S9": (3.1, 5.25),
     "S10": (5.2, _Y_FIN),
@@ -1316,6 +1471,8 @@ def _draw_junction_caption(ax, unit, active):
     x, y = unit.x, unit.y
     if unit.caption == "e":
         spots = ((x + 0.22, y + 0.08, "left"), (x + 0.22, y - 0.08, "left"))
+    elif unit.caption == "sw":
+        spots = ((x - 0.08, y - 0.27, "right"), (x - 0.08, y - 0.42, "right"))
     elif unit.caption == "n":
         spots = ((x, y + 0.42, "center"), (x, y + 0.27, "center"))
     else:
@@ -1525,8 +1682,9 @@ def plot_flowsheet(
     Every unit model on ``m.fs`` is drawn from ``PFD_UNIT_REGISTRY``: process units as cards
     (filled blue label for ePC-SAFT-backed units, outlined for algebraic units) and IDAES
     mixers, separators and translators as compact junction glyphs. Every flowsheet ``Arc``
-    and boundary stream is drawn from ``PFD_STREAMS``; artists carry the unit path or stream
-    key as their ``gid``. ``highlight`` spotlights unit paths, stream keys, unit groups
+    and every material stream the flowsheet models across the plant boundary, with or without
+    a port, is drawn from ``PFD_STREAMS``; artists carry the unit path or stream key as their
+    ``gid``. ``highlight`` spotlights unit paths, stream keys, unit groups
     (``"extract"``, ``"strip"``, ``"clean"``, ``"evaporate"``, ``"carbonate"``, ``"wash"``,
     ``"cold_bicarb"``, ``"ix_resin"``, ``"economizer"``, ``"hot_recryst"``, ``"dry_mill"``),
     ``"upstream"`` or ``"finishing"``.

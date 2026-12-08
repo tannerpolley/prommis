@@ -152,13 +152,92 @@ def test_structural_issues(monkeypatch):
     dt.assert_no_structural_warnings(ignore_evaluation_errors=True)
 
 
+# Ports that expose a flash's equilibrium batch basis or restate a stream for
+# reporting, so they carry no stream of their own.
+_REPORTING_PORTS = {
+    "fs.bicarbonation.inlet",
+    "fs.bicarbonation.vapor_outlet",
+    "fs.bicarbonation.solid_outlet",
+    "fs.bicarbonation.filtrate",
+    "fs.bicarbonation.recycle_in",
+    "fs.ix_polishing.feed",
+    "fs.economizer.hot_feed",
+    "fs.decarbonation.liquid_outlet",
+    "fs.decarbonation.vapor_outlet",
+    "fs.decarbonation.solid_outlet",
+    "fs.decarbonation.mother",
+    "fs.decarbonation.cake",
+}
+
+# Boundary streams that the model carries without a unit port: (source, destination).
+_PORTLESS_STREAMS = {
+    "conditioner_acid": (None, "fs.mother_liquor_return.conditioner"),
+    "conditioner_co2": ("fs.mother_liquor_return.conditioner", None),
+    "cake_wash_water": (None, "fs.hot_wash"),
+    "wash_filtrate": ("fs.hot_wash", None),
+    "finishing_makeup": (None, "fs.bicarbonation"),
+    "co2_vent": ("fs.decarbonation", None),
+    "finishing_purge": ("fs.decarbonation", None),
+    "dryer_vapor": ("fs.product_handling", None),
+    "product": ("fs.product_handling", None),
+}
+
+
+def _port_data(port):
+    return {
+        id(data)
+        for var in port.vars.values()
+        for data in (var.values() if var.is_indexed() else [var])
+    }
+
+
+def _check_drawn_geometry(ax, streams):
+    """Check that every drawn stream starts and ends on the units it connects."""
+    tol = 0.04
+    artists = [*ax.patches, *ax.lines]
+    drawn = {}
+    for key in streams:
+        arrow = next(a for a in ax.patches if a.get_gid() == key)
+        # pylint: disable-next=protected-access
+        points = [tuple(p) for p in arrow._posA_posB]
+        for line in (a for a in ax.lines if a.get_gid() == key):
+            points = [tuple(p) for p in line.get_xydata()] + points[1:]
+        drawn[key] = points
+
+    def on_unit(point, path):
+        patch = next(a for a in artists if a.get_gid() == path)
+        box = patch.get_path().transformed(patch.get_patch_transform()).get_extents()
+        x, y = point
+        inside = box.x0 - tol <= x <= box.x1 + tol and box.y0 - tol <= y <= box.y1 + tol
+        deep = box.x0 + tol < x < box.x1 - tol and box.y0 + tol < y < box.y1 - tol
+        return inside and not deep
+
+    def on_tee(point, key, end):
+        # A branch may join, or leave, another stream of the same destination or source.
+        x, y = point
+        return any(
+            min(a[0], b[0]) - tol <= x <= max(a[0], b[0]) + tol
+            and min(a[1], b[1]) - tol <= y <= max(a[1], b[1]) + tol
+            for other, points in drawn.items()
+            if other != key
+            and getattr(streams[other], end) == getattr(streams[key], end)
+            for a, b in zip(points, points[1:])
+        )
+
+    for key, stream in streams.items():
+        for end, point in (("src", drawn[key][0]), ("dst", drawn[key][-1])):
+            path = getattr(stream, end)
+            if path is not None:
+                assert on_unit(point, path) or on_tee(point, key, end), (key, end)
+
+
 @pytest.mark.component
 def test_pfd_unit_and_arc_parity(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
     pytest.importorskip("epcsaft_pse")
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
-    from pyomo.network import Arc
+    from pyomo.network import Arc, Port
 
     import matplotlib.pyplot as plt
 
@@ -196,11 +275,41 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
             # Flowsheet-level boundary ports (fs.crude_cake) have no owning unit.
             assert owner(port.parent_block()) in (drawn, None), name
             assert drawn in registry, name
+    # fs.crude_cake restates the Carbonator precipitate.
+    assert streams["fs.crude_feed"].src == "fs.carbonation.reactor"
 
-    fig, ax = plotting.plot_flowsheet(show=False)
-    drawn = {a.get_gid() for a in [*ax.patches, *ax.lines]} - {None}
-    assert set(registry) | set(arcs) <= drawn
-    plt.close(fig)
+    # Every unit port that no Arc reaches is drawn as a boundary or linked stream.
+    ports = {
+        p.name: p
+        for name in units
+        for p in model.find_component(name).component_data_objects(
+            Port, descend_into=False
+        )
+    }
+    joined = [_port_data(p) for a in arcs.values() for p in (a.source, a.destination)]
+    open_ports = {
+        name
+        for name, port in ports.items()
+        if not any(_port_data(port) <= data for data in joined)
+    }
+    carried = {p: s for s in plotting.PFD_STREAMS.values() for p in s.ports}
+    assert open_ports - _REPORTING_PORTS == set(carried)
+    for name, stream in carried.items():
+        assert owner(ports[name].parent_block()) in (stream.src, stream.dst), name
+    assert {
+        k: (s.src, s.dst)
+        for k, s in plotting.PFD_STREAMS.items()
+        if not s.arc and not s.ports
+    } == _PORTLESS_STREAMS
+
+    for bleed in (False, True):
+        fig, ax = plotting.plot_flowsheet(show_bleed_return=bleed, show=False)
+        # pylint: disable-next=protected-access
+        expected = {s.key: s for s in plotting._streams(bleed)}
+        drawn = {a.get_gid() for a in [*ax.patches, *ax.lines]} - {None}
+        assert drawn == set(registry) | set(expected)
+        _check_drawn_geometry(ax, expected)
+        plt.close(fig)
 
 
 @pytest.mark.component
