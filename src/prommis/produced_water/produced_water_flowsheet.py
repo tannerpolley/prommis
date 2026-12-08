@@ -114,96 +114,42 @@ class SolventSystem:
 D2EHDTPA_BUPHEN = SolventSystem()
 
 
-def _resolve_brine(brine):
-    if brine is None:
-        return None
-    if isinstance(brine, BrineFeed):
-        return brine.to_raw_feed()
-    if isinstance(brine, dict):
-        if "mol" in brine:
-            return brine
-        return BrineFeed(name="custom", ions_mg_l=brine).to_raw_feed()
-    raise TypeError(f"Unsupported brine specification: {type(brine).__name__}")
+def screen_routes(brine, routes=None):
+    """Return applicability for each recovery route on a site or mg/L assay."""
+    from prommis.produced_water.process.feeds import D2Route, resolve_brine
+
+    assay = resolve_brine(brine)
+    return tuple(
+        route.screen(assay) for route in ((D2Route(),) if routes is None else routes)
+    )
+
+
+def _screen_integrated(brine, solvent, physical_water, design_point):
+    from prommis.produced_water.process.feeds import D2Route
+
+    route = D2Route(
+        solvent=solvent.name,
+        stages=solvent.stages,
+        design_range=solvent.design_range,
+        design_point=design_point,
+        physical_water=physical_water,
+        packet_id=solvent.packet_id,
+    )
+    return route.screen_feed(brine, integrated=True)
 
 
 def operating_window(brine, *, solvent=None, physical_water=False, design_point=None):
     """Screen a fresh-feed assay against the estimated D2EHDTPA/BuPhen window.
 
     Accepts a site name/ID, :class:`BrineFeed`, or ion concentrations in mg/L.
-    An outside-domain assay returns its diagnostic and no square recipe. The
-    envelope uses a retained lithium recycle estimate. A ``design_point`` can
-    override the selected recipe within that envelope. Thermodynamic transfer
-    to another brine chemistry requires separate validation.
+    A rejected assay returns its diagnostic and no square recipe. The envelope
+    uses a retained lithium recycle estimate. A ``design_point`` can override the
+    selected recipe within that envelope.
     """
-    from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
-    from prommis.produced_water.process import design, feeds, waters
-
-    raw = waters.raw_feed(brine) if isinstance(brine, str) else _resolve_brine(brine)
-    water_basis, water_mol_l = feeds.extraction_water_basis(
-        raw, physical_water=physical_water
+    result, _ = _screen_integrated(
+        brine, solvent or D2EHDTPA_BUPHEN, physical_water, design_point
     )
-    solvent = solvent or D2EHDTPA_BUPHEN
-    _, record = design.selected_plants()["MarsHill", "all_data"]
-    baseline = record["candidate"]["design_range"]
-    limits = accounts.merge_design_range(baseline, solvent.design_range)
-    extrapolated = any(
-        lo < old_lo or hi > old_hi
-        for (lo, hi), (old_lo, old_hi) in (
-            (limits["sites_mol_l"], baseline["sites_mol_l"]),
-            (
-                limits["strip_aqueous_to_organic_bounds"],
-                baseline["strip_aqueous_to_organic_bounds"],
-            ),
-            *((limits["bounds"][k], old) for k, old in baseline["bounds"].items()),
-        )
-    ) or bool(set(limits["stages"]) - set(baseline["stages"]))
-    li = raw["mol"]["Li"]
-    mass = 1000 * waters.MOLAR_MASS["Li"]
-    window = accounts.operating_limits(limits)
-    for band in window.values():
-        band["inlet_mg_l"] = tuple(n * mass for n in band["inlet_mol_l"])
-        band["fresh_mg_l"] = tuple(n * mass for n in band["fresh_mol_l"])
-    recipe, diagnostic, estimated_sites = None, None, None
-    try:
-        recipe = accounts.square_recipe(
-            li, limits, solvent.stages, design_point=design_point
-        )
-    except accounts.OutsideDomain as exc:
-        diagnostic = str(exc)
-    else:
-        estimated_sites = (
-            li / (1 - accounts.RECYCLED_LI_FRACTION) * recipe["S"] / recipe["O_A"]
-        )
-    exp_low, exp_high = accounts.EXPERIMENTAL_SITES_MOL_L
-    return {
-        **window,
-        "name": raw.get("name"),
-        "fresh_li_mg_l": li * mass,
-        "estimated_inlet_li_mg_l": li * mass / (1 - accounts.RECYCLED_LI_FRACTION),
-        "tds_mg_l": raw.get("tds_mg_l"),
-        "water_mass_basis": water_basis,
-        "water_mol_l": water_mol_l,
-        "ca_mg_li_mass_ratio": (
-            sum(raw["mol"].get(e, 0) * waters.MOLAR_MASS[e] for e in ("Ca", "Mg"))
-            / (li * waters.MOLAR_MASS["Li"])
-            if li > 0
-            else None
-        ),
-        "unrepresented_ions_mol_per_mol_li": (
-            feeds.unrepresented_ions(raw) if li > 0 else {}
-        ),
-        "square_recipe": recipe,
-        "estimated_sites_mol_l": estimated_sites,
-        "experimental_sites_mol_l": accounts.EXPERIMENTAL_SITES_MOL_L,
-        "inside_experimental_sites": (
-            estimated_sites is not None and exp_low <= estimated_sites <= exp_high
-        ),
-        "internal_organic_recycle_assumed": accounts.internal_organic_recycle_assumed(
-            recipe["O_A"] if recipe is not None else None
-        ),
-        "design_range_extrapolated": extrapolated,
-        "diagnostic": diagnostic,
-    }
+    return result.details
 
 
 def build_extraction_cascade(
@@ -225,10 +171,7 @@ def build_extraction_cascade(
     For that feed, omitted controls are selected from the fresh-lithium basis.
     """
     from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
-    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
-    from prommis.produced_water.extraction import stage
     from prommis.produced_water.process import feeds as records
-    from prommis.produced_water.process import waters as brines
 
     system = (
         solvent
@@ -236,22 +179,19 @@ def build_extraction_cascade(
         else SolventSystem(solvent, stages=3)
     )
     stages = system.stages if stages is None else stages
-    chemistry = records.extraction_chemistry(
-        system.name, ln_k=system.ln_K_Li_Mg_Ca, packet_id=system.packet_id
-    )
+    accounts.validate_stage_count(stages)
     teaching_feed = brine is None and site is None
     if synthetic_softened is None:
         synthetic_softened = teaching_feed
-    raw = _resolve_brine(brine) or brines.raw_feed(site or "MS2")
-    feed = records.extraction_feed(
-        raw,
-        system.name,
-        synthetic_softened=synthetic_softened,
-        physical_water=physical_water,
-    )
+    assay = records.resolve_brine(brine if brine is not None else site or "MS2")
+    if gaps := records.required_analyte_gaps(assay):
+        raise accounts.OutsideDomain(records.missing_analyte_diagnostic(gaps))
+    raw = assay.to_raw_feed() if isinstance(assay, BrineFeed) else assay
     limits = accounts.merge_design_range(accounts.CALIBRATED_RANGE, system.design_range)
     controls = {k: v for k, v in dict(B=B, S=S, O_A=O_A).items() if v is not None}
-    lithium = feed["model_feed"]["Li"]
+    lithium = raw["mol"]["Li"]
+    if lithium == 0:
+        accounts.extractor_inlet_lithium(lithium, limits, recycled_li_fraction=0.0)
     if teaching_feed:
         controls = dict(B=1.0, S=1.5, O_A=1.8153) | controls
     elif len(controls) < 3:
@@ -259,12 +199,33 @@ def build_extraction_cascade(
             lithium, limits, stages, design_point=controls, recycled_li_fraction=0.0
         )
         controls.pop("strip_aqueous_to_organic")
+    accounts.site_supply(
+        controls["B"],
+        controls["S"],
+        controls["O_A"],
+        stages,
+        site_basis_li_mol_l=lithium,
+        design_range=limits,
+    )
+    chemistry = records.extraction_chemistry(
+        system.name, ln_k=system.ln_K_Li_Mg_Ca, packet_id=system.packet_id
+    )
+    feed = records.extraction_feed(
+        raw,
+        system.name,
+        synthetic_softened=synthetic_softened,
+        physical_water=physical_water,
+        packet_id=chemistry["packet"],
+    )
     design = controls | {
         "Sr_decade": 0.0,
         "site_basis_li_mol_l": lithium,
         "ln_K_Li_Mg_Ca": chemistry["ln_k"],
     }
     recycle_assumed = accounts.internal_organic_recycle_assumed(controls["O_A"])
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
+    from prommis.produced_water.extraction import stage
+
     with equilibrium_output():
         model = d2_stage.build_flowsheet(
             feed,
@@ -331,33 +292,31 @@ def build_upstream(
     or omit ``model`` to create one automatically.
     """
     from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import OutsideDomain
-    from prommis.produced_water.finishing.unified_flowsheet import (
-        build_upstream as _build_upstream,
-    )
 
-    raw = _resolve_brine(brine)
     system = solvent or D2EHDTPA_BUPHEN
     if stages is not None:
         system = replace(system, stages=stages)
-    window = operating_window(
-        site if raw is None else raw,
-        solvent=system,
-        physical_water=physical_water,
-        design_point=design_point,
+    applicability, feed = _screen_integrated(
+        site if brine is None else brine, system, physical_water, design_point
     )
+    window = applicability.details
     if window["diagnostic"]:
         raise OutsideDomain(window["diagnostic"])
     if window["design_range_extrapolated"]:
         warnings.warn(
-            "SolventSystem.design_range extends beyond the calibrated D2EHDTPA/BuPhen "
-            "range. The resulting plant estimates are exploratory.",
+            "The selected stage count or design range extends beyond the calibrated "
+            "D2EHDTPA/BuPhen range. The resulting plant estimates are exploratory.",
             UserWarning,
             stacklevel=2,
         )
+    from prommis.produced_water.finishing.unified_flowsheet import (
+        build_upstream as _build_upstream,
+    )
+
     with costing_output(), equilibrium_output():
         model, controls = _build_upstream(
             model,
-            brine=raw,
+            brine=None if brine is None else feed["raw_brine"],
             site=site,
             solvent=None if solvent == D2EHDTPA_BUPHEN else solvent,
             stages=stages,
@@ -366,7 +325,9 @@ def build_upstream(
             objective_inputs={"capacity_m3_h": capacity_m3_h},
             design_point=design_point,
             physical_water=physical_water,
+            feed_record=feed,
         )
+    model.route_applicability = applicability
     model.brine_window = window
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}

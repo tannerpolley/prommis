@@ -13,24 +13,16 @@ from copy import deepcopy
 from functools import lru_cache
 
 from prommis.produced_water.thermodynamics import d2ehdtpa_buphen_reactions as rc
-from prommis.produced_water.thermodynamics.aqueous_chloride_packet import (
+
+# Preserve the projection helper at its original import location.
+# pylint: disable-next=unused-import
+from prommis.produced_water.thermodynamics.d2ehdtpa_buphen_species import (
+    FIGIEL_PACKET,
+    PACKETS,
     SHARED_AQUEOUS_PACKET,
-    shared_packet_directory,
+    lumped_feed,
+    packet_directory,
 )
-
-PACKETS = {
-    "figiel-2025-chloride-activity-refit/2": (
-        "9c70c7ae16775c6ebcba69f740a31ee4008ce1e9",
-        "f8a914fb66df0893041e8a3a57c8d5e998ae06492c7246ad91310d3660a97e69",
-        "conditional_figiel_packet",
-        "d2ehdtpa-buphen-conditional-figiel-chloride-refit-2",
-        "provisional packet (relaxed fit target; independent review pending); binary MgCl2/CaCl2 "
-        "only, 298.15 K, 1 bar, 0.001-4.5 mol/kg; not qualified for mixed brines; 73/168 rows above 0.02 decade; "
-        "Mg/Ca-water and Mg/Ca-chloride k_ij at bounds (not identified); no Sr2+ parameters (Sr lumped into Ca)",
-    ),
-}
-
-FIGIEL_PACKET = next(iter(PACKETS))
 
 D2_AQUEOUS = ("water", *(rc.ION[e][0] for e in ("Li", "Na", "K", "Mg", "Ca", "Cl")))
 
@@ -131,19 +123,6 @@ def assemble_packet(path, expected_fingerprint, document_id):
         ]
     document["document_id"] = document_id
     return document
-
-
-def packet_directory(packet_id):
-    if packet_id == SHARED_AQUEOUS_PACKET:
-        return shared_packet_directory()
-    return (rc.ANALYSIS / "results") / PACKETS[packet_id][2] / "packet"
-
-
-def lumped_feed(feed):
-    """MS-2 Sr2+ counted as Ca2+ (equal moles and charge); the packet has no Sr2+ parameters."""
-    feed = feed.copy()
-    feed["Ca"] += feed.pop("Sr")
-    return feed
 
 
 def packet_label(packet_id):

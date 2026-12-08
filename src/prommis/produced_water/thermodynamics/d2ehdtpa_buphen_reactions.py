@@ -36,22 +36,18 @@ except ModuleNotFoundError as exc:
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process.liquor_properties import MASSES
 from prommis.produced_water.process.waters import NOMINAL_WATER_MOL_L
+from prommis.produced_water.thermodynamics.d2ehdtpa_buphen_species import (
+    ION,
+    P,
+    T,
+    aqueous_feed,
+)
 
 ANALYSIS = REPO_ROOT / "d2ehdtpa_buphen"
 
 INPUTS = ANALYSIS / "inputs"
 
-ION = {
-    "Li": ("lithium-cation", "Li+", 1),
-    "Na": ("sodium-cation", "Na+", 1),
-    "K": ("potassium-cation", "K+", 1),
-    "Mg": ("magnesium-cation", "Mg+2", 2),
-    "Ca": ("calcium-cation", "Ca+2", 2),
-    "Sr": ("strontium-cation", "Sr+2", 2),
-    "Cl": ("chloride-anion", "Cl-", -1),
-}
-
-T, P, WATER_MW = 298.15, 101325.0, 0.01801528
+WATER_MW = 0.01801528
 
 SEEDS = (0.05, 0.3, 1.0e-3, 0.9)
 PRESSURE_RELATIVE_LIMIT = 1.0e-6
@@ -285,16 +281,6 @@ def reference_offsets(mixture):
         / 1000
     )
     return offsets, diluent
-
-
-def aqueous_feed(feed, *, water_mol_l=NOMINAL_WATER_MOL_L):
-    """The existing stage aqueous inventory, independent of its equilibrium solve."""
-    if not math.isfinite(water_mol_l) or water_mol_l <= 0:
-        raise ValueError("Extraction water inventory must be finite and positive")
-    aq = {"water": water_mol_l, **{ION[e][0]: n for e, n in feed.items() if n > 0}}
-    aq[ION["Na"][0]] = feed.get("Na", 0)
-    aq[ION["Cl"][0]] = math.fsum(ION[e][2] * n for e, n in feed.items())
-    return aq
 
 
 def build_problem(
