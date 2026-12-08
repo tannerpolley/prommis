@@ -8,6 +8,9 @@
 
 import csv
 import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal
 
 from prommis.produced_water.paths import REPO_ROOT
 
@@ -73,6 +76,130 @@ ANALYTES = (
 REQUIRED = ("Li", "Na", "Ca", "Mg", "Cl")
 
 
+AnalyteState = Literal["measured", "below_detection", "not_reported"]
+ANALYTE_STATES = MEASURED, BELOW_DETECTION, NOT_REPORTED = (
+    "measured",
+    "below_detection",
+    "not_reported",
+)
+
+# Temperature definitions follow the metadata of the two retained USGS releases.
+TABLES = (
+    (SOUTH_AR, "SITEID", "IDDB", "degC", "field_brine", "Field brine temperature."),
+    (
+        PWGD,
+        "IDUSGS",
+        "REFERENCE",
+        "degF",
+        "database_reported_with_fallback",
+        "Combined temperature in order of precedence: TEMP, PHT, CONDT, RESIST. "
+        "PHT, CONDT and RESIST are temperatures recorded during pH, conductivity "
+        "and resistivity measurements. The retained row does not identify "
+        "which input supplied TEMP.",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class SampleSource:
+    """Location, units and verbatim row of a reported assay."""
+
+    table: str
+    key_field: str
+    sample_id: str
+    reference: str | None
+    units: Mapping[str, str]
+    row: Mapping[str, str]
+    temperature_basis: str | None = None
+    temperature_definition: str | None = None
+
+    @property
+    def locator(self) -> str:
+        key = f"{self.table}: {self.key_field}={self.sample_id}"
+        if self.reference is None:
+            return key
+        reference = (
+            f"IDDB={self.reference}" if self.key_field == "SITEID" else self.reference
+        )
+        return f"{key}; {reference}"
+
+
+@dataclass(frozen=True)
+class BrineFeed:
+    """Reported produced-water chemistry in mg/L and sample conditions."""
+
+    name: str
+    ions_mg_l: dict[str, float]
+    close_with: str = "Cl"
+    water_kg_per_l: float | None = None
+    tds_mg_l: float | None = None
+    below_detection: dict[str, float] = field(default_factory=dict)
+    dic_mg_c_l: float | None = None
+    ph: float | None = None
+    temperature_c: float | None = None
+    specific_gravity: float | None = None
+    water_basis: str | None = None
+    source: SampleSource | None = None
+
+    def __post_init__(self):
+        overlap = self.ions_mg_l.keys() & self.below_detection.keys()
+        if self.dic_mg_c_l is not None and "DIC" in self.below_detection:
+            overlap.add("DIC")
+        if overlap:
+            raise ValueError(f"Analytes reported in two states: {sorted(overlap)}")
+        reported = self.ions_mg_l | self.below_detection
+        if self.dic_mg_c_l is not None:
+            reported["DIC"] = self.dic_mg_c_l
+        for quantity, value in reported.items():
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{quantity} must be finite and nonnegative")
+        if self.water_kg_per_l is not None and self.water_basis is None:
+            object.__setattr__(self, "water_basis", "supplied")
+
+    def state(self, analyte: str) -> AnalyteState:
+        """Return the reporting state of an analyte, including DIC."""
+        if analyte in self.ions_mg_l or (
+            analyte == "DIC" and self.dic_mg_c_l is not None
+        ):
+            return MEASURED
+        if analyte in self.below_detection:
+            return BELOW_DETECTION
+        return NOT_REPORTED
+
+    @classmethod
+    def from_site(cls, site: str = "MarsHill"):
+        """Load a retained USGS produced-water assay by site name or ID."""
+        return site_assay(site)
+
+    def to_raw_feed(self):
+        """Convert the assay to the legacy feed record and attach its ledger."""
+        missing = [e for e in REQUIRED[:-1] if self.state(e) != MEASURED]
+        if missing:
+            raise ValueError(f"BrineFeed missing required ions (mg/L): {missing}")
+        return _raw_record(self, charge_closure(self)) | {"site": self.name}
+
+
+@dataclass(frozen=True)
+class ChargeClosure:
+    """Reported and electroneutral inventories in mol/L of raw brine."""
+
+    balancing_ion: str
+    balancing_ion_reported: bool
+    reported_mol_l: Mapping[str, float]
+    closed_mol_l: Mapping[str, float]
+    cation_eq_l: float
+    anion_eq_l: float
+    adjustment_mol_l: float
+    adjustment_percent_anion_eq: float | None
+    excluded: Mapping[str, AnalyteState]
+
+    @property
+    def large(self) -> bool:
+        """Whether the adjustment exceeds five percent of reported anion charge."""
+        percent = self.adjustment_percent_anion_eq
+        return percent is None or abs(percent) > 5
+
+
 def feed(mg_l, close_with="Cl", co2_mol=0.0):
     """The reported-ion conversion and charge closure, unchanged."""
     mol = {k: v / 1000.0 / MOLAR_MASS[k] for k, v in mg_l.items()}
@@ -83,91 +210,176 @@ def feed(mg_l, close_with="Cl", co2_mol=0.0):
     return mol
 
 
-def _number(value):
+def _cell(value):
+    """Parse one reported number or a less-than reporting limit."""
+    text = (value or "").strip()
+    below = text.startswith("<")
     try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return None
-    return value if math.isfinite(value) and value >= 0 else None
+        number = float(text[1:] if below else text)
+    except ValueError:
+        return None, None
+    if not math.isfinite(number) or number < 0:
+        return None, None
+    return (None, number) if below else (number, None)
 
 
-def raw_feed(name, scale=1.0, *, lithium_scale=1.0, reference_cations=None):
-    """Curated feed or an ID in the retained USGS tables; missing optional analytes are labelled."""
-    if not math.isfinite(scale) or scale < 0:
-        raise ValueError("Ca/Mg scale must be finite and nonnegative")
-    if not math.isfinite(lithium_scale) or lithium_scale < 0:
-        raise ValueError("Lithium scale must be finite and nonnegative")
+def site_assay(name):
+    """Load one physical assay from the retained source tables."""
     identity = CURATED.get(name, str(name))
     matches = []
-    for path, key in ((SOUTH_AR, "SITEID"), (PWGD, "IDUSGS")):
+    for table in TABLES:
+        path, key, *_ = table
         with (REPO_ROOT / path).open() as stream:
             matches.extend(
-                (path, row) for row in csv.DictReader(stream) if row[key] == identity
+                (table, row) for row in csv.DictReader(stream) if row[key] == identity
             )
     if len(matches) != 1:
         raise ValueError(
             f"USGS ID {identity}: expected one retained source row, found {len(matches)}"
         )
-    path, row = matches[0]
-    missing = [e for e in REQUIRED if _number(row.get(e)) is None]
-    if missing:
-        raise ValueError(
-            f'USGS ID {identity}: missing required analytes: {", ".join(missing)}'
-        )
-    curated = name in CURATED
-    elements = ANALYTES[:11] if path == SOUTH_AR else ANALYTES[:10]
-    if not curated:
-        elements = tuple(e for e in ANALYTES if e != "DIC")
-    ions = {e: _number(row.get(e)) for e in elements}
-    omitted = [e for e in elements if ions[e] is None]
-    ions = {e: v for e, v in ions.items() if v is not None or not curated}
-    ions = {e: v if v is not None else 0.0 for e, v in ions.items()}
-    dic = _number(row.get("DIC"))
-    ph = _number(row.get("PH"))
-    if path != SOUTH_AR and curated:
-        omitted += ["B", "DIC", "pH"]
-    elif not curated:
-        omitted += [e for e, value in (("DIC", dic), ("pH", ph)) if value is None]
-    sg, tds = _number(row.get("SG")), _number(row.get("TDS"))
+    (path, key, ref, unit, basis, definition), row = matches[0]
+    values = {e: _cell(row.get(e)) for e in (*ANALYTES, "PH", "TEMP", "SG", "TDS")}
+    sg, tds = values["SG"][0], values["TDS"][0]
     water = None if sg is None or tds is None else sg - tds / 1e6
     if water is not None and water <= 0:
         raise ValueError(
             f"USGS ID {identity}: SG minus TDS gives nonpositive water mass"
         )
-    mol = feed(ions, co2_mol=(dic or 0.0) / 1000 / MOLAR_MASS["C"])
-    if reference_cations is not None:
-        for e, n in reference_cations.items():
-            if e not in mol or CHARGE[e] <= 0 or not math.isfinite(n) or n < 0:
-                raise ValueError(
-                    "reference conversions require reported finite nonnegative cations"
-                )
-            mol["Cl"] += CHARGE[e] * (n - mol[e])
-            mol[e] = n
-    delta_cl = mol["Cl"] - ions["Cl"] / 1000 / MOLAR_MASS["Cl"]
-    anions = sum(
-        -CHARGE[e] * n / 1000 / MOLAR_MASS[e] for e, n in ions.items() if CHARGE[e] < 0
+    temp = values["TEMP"][0]
+    if temp is not None and unit == "degF":
+        temp = (temp - 32) * 5 / 9
+    source = SampleSource(
+        path,
+        key,
+        identity,
+        row.get(ref),
+        {
+            "ions": "mg/L",
+            "DIC": "mg C/L",
+            "TEMP": unit,
+            "PH": "pH",
+            "SG": "1",
+            "TDS": "mg/L",
+        },
+        row,
+        basis,
+        definition,
     )
-    percent = 100 * delta_cl / anions if anions else None
-    if mol["Cl"] < 0:
-        raise ValueError(
-            f"USGS ID {identity}: charge closure requires negative chloride"
-        )
+    return BrineFeed(
+        name=name,
+        ions_mg_l={e: values[e][0] for e in ANALYTES[:-1] if values[e][0] is not None},
+        water_kg_per_l=water,
+        tds_mg_l=tds,
+        below_detection={e: values[e][1] for e in ANALYTES if values[e][1] is not None},
+        dic_mg_c_l=values["DIC"][0],
+        ph=values["PH"][0],
+        temperature_c=temp,
+        specific_gravity=sg,
+        water_basis="SG - TDS/1e6" if water is not None else None,
+        source=source,
+    )
+
+
+def charge_closure(assay, balancing_ion=None):
+    """Close measured ions in source order and retain the signed adjustment."""
+    ion = assay.close_with if balancing_ion is None else balancing_ion
+    if not CHARGE.get(ion, 0) or ion not in MOLAR_MASS:
+        raise ValueError(f"Charge closure requires a charged ion, got {ion!r}")
+    ordered = dict.fromkeys((*ANALYTES, *assay.ions_mg_l))
+    mg_l = {e: assay.ions_mg_l[e] for e in ordered if e in assay.ions_mg_l}
+    reported = {e: n / 1000.0 / MOLAR_MASS[e] for e, n in mg_l.items()}
+    dic = assay.dic_mg_c_l
+    co2 = (dic or 0.0) / 1000 / MOLAR_MASS["C"]
+    mg_l.setdefault(ion, 0.0)
+    closed = feed(mg_l, close_with=ion, co2_mol=co2)
+    if dic is not None:
+        reported["CO2"] = closed["CO2"] = co2
+    if closed[ion] < 0:
+        raise ValueError(f"{assay.name}: charge closure requires negative {ion}")
+    adjustment = closed[ion] - reported.get(ion, 0.0)
+    anions = sum(-CHARGE[e] * n for e, n in reported.items() if CHARGE[e] < 0)
+    return ChargeClosure(
+        balancing_ion=ion,
+        balancing_ion_reported=ion in reported,
+        reported_mol_l=reported,
+        closed_mol_l=closed,
+        cation_eq_l=sum(CHARGE[e] * n for e, n in closed.items() if CHARGE[e] > 0),
+        anion_eq_l=sum(-CHARGE[e] * n for e, n in closed.items() if CHARGE[e] < 0),
+        adjustment_mol_l=adjustment,
+        adjustment_percent_anion_eq=100 * adjustment / anions if anions else None,
+        excluded={e: assay.state(e) for e in ANALYTES if assay.state(e) != MEASURED},
+    )
+
+
+def _raw_record(assay, closure):
+    omitted = list(closure.excluded)
     labels = [
         (
-            "pH: not reported"
-            if e == "pH"
-            else (
-                f"{e}: curated omission"
-                if curated
-                else f"{e}: not reported; assumed zero"
-            )
+            f"{e}: below detection (<{assay.below_detection[e]:g})"
+            if state == BELOW_DETECTION
+            else f"{e}: not reported"
         )
-        for e in omitted
+        for e, state in closure.excluded.items()
     ]
-    if percent is None or abs(percent) > 5:
+    if assay.ph is None:
+        omitted.append("pH")
+        labels.append("pH: not reported")
+    if closure.large:
         labels.append("large charge-closure adjustment")
-    if water is None:
+    if assay.water_kg_per_l is None:
         labels.append("water mass unavailable: SG or TDS not reported")
+    result = {
+        "name": assay.name,
+        "source_locator": assay.source.locator if assay.source else None,
+        "source_row": assay.source.row if assay.source else None,
+        "printed_mg_l": dict(assay.ions_mg_l),
+        "dic_mg_c_l": assay.dic_mg_c_l,
+        "measured_pH": assay.ph,
+        "water_kg": assay.water_kg_per_l,
+        "tds_mg_l": assay.tds_mg_l,
+        "mol": dict(closure.closed_mol_l),
+        "omitted": omitted,
+        "labels": labels,
+        "pH": PROCESS_PH,
+        "pH_basis": "process assumption, not measured feed pH",
+        "divalent_scale": 1.0,
+        "charge_closure_mol_l": closure.adjustment_mol_l,
+        "charge_closure_percent_anion_eq": closure.adjustment_percent_anion_eq,
+        "ca_mg_li_mass_ratio": (
+            (assay.ions_mg_l["Ca"] + assay.ions_mg_l["Mg"]) / assay.ions_mg_l["Li"]
+            if assay.ions_mg_l["Li"]
+            else None
+        ),
+        "assay": assay,
+        "charge_closure": closure,
+    }
+    if assay.temperature_c is not None:
+        result["T_C"] = assay.temperature_c
+    return result
+
+
+def raw_feed(name, scale=1.0, *, lithium_scale=1.0, reference_cations=None):
+    """Convert a retained site assay and apply any requested model-basis changes."""
+    if not math.isfinite(scale) or scale < 0:
+        raise ValueError("Ca/Mg scale must be finite and nonnegative")
+    if not math.isfinite(lithium_scale) or lithium_scale < 0:
+        raise ValueError("Lithium scale must be finite and nonnegative")
+    assay = site_assay(name)
+    identity = assay.source.sample_id
+    missing = [e for e in REQUIRED if assay.state(e) != MEASURED]
+    if missing:
+        raise ValueError(
+            f'USGS ID {identity}: missing required analytes: {", ".join(missing)}'
+        )
+    raw = _raw_record(assay, charge_closure(assay))
+    mol = raw["mol"]
+    for e, n in (reference_cations or {}).items():
+        if e not in mol or CHARGE[e] <= 0 or not math.isfinite(n) or n < 0:
+            raise ValueError(
+                "reference conversions require reported finite nonnegative cations"
+            )
+        mol["Cl"] += CHARGE[e] * (n - mol[e])
+        mol[e] = n
     for e in ("Ca", "Mg"):
         original = mol[e]
         mol[e] *= scale
@@ -176,44 +388,19 @@ def raw_feed(name, scale=1.0, *, lithium_scale=1.0, reference_cations=None):
         raise ValueError(
             f"USGS ID {identity}: Ca/Mg scaling requires negative chloride"
         )
+    if raw["ca_mg_li_mass_ratio"] is not None:
+        raw["ca_mg_li_mass_ratio"] *= scale
+    raw["divalent_scale"] = scale
     original_li = mol["Li"]
     mol["Li"] *= lithium_scale
     mol["Cl"] += mol["Li"] - original_li
-    locator = f"{path}: " + (
-        f'SITEID={identity}; IDDB={row["IDDB"]}'
-        if path == SOUTH_AR
-        else f'IDUSGS={identity}; {row["REFERENCE"]}'
-    )
-    result = {
-        "name": name,
-        "source_locator": locator,
-        "source_row": row,
-        "printed_mg_l": ions,
-        "dic_mg_c_l": dic,
-        "measured_pH": ph,
-        "water_kg": water,
-        "tds_mg_l": tds,
-        "mol": mol,
-        "omitted": omitted,
-        "labels": labels,
-        "pH": PROCESS_PH,
-        "pH_basis": "process assumption, not measured feed pH",
-        "divalent_scale": scale,
-        "charge_closure_mol_l": delta_cl,
-        "charge_closure_percent_anion_eq": percent,
-        "ca_mg_li_mass_ratio": (
-            scale * (ions["Ca"] + ions["Mg"]) / ions["Li"] if ions["Li"] else None
-        ),
-    }
     if lithium_scale != 1.0:
-        result["lithium_scale"] = lithium_scale
-        result["li_mg_per_raw_l"] = mol["Li"] * MOLAR_MASS["Li"] * 1000
-        result["ca_mg_li_mass_ratio"] = (
+        raw["lithium_scale"] = lithium_scale
+        raw["li_mg_per_raw_l"] = mol["Li"] * MOLAR_MASS["Li"] * 1000
+        raw["ca_mg_li_mass_ratio"] = (
             sum(mol[e] * MOLAR_MASS[e] for e in ("Ca", "Mg"))
             / (mol["Li"] * MOLAR_MASS["Li"])
             if mol["Li"]
             else None
         )
-    if name == "MS2":
-        result["T_C"] = float(row["TEMP"])
-    return result
+    return raw

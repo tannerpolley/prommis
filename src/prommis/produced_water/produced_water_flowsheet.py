@@ -95,59 +95,7 @@ from prommis.produced_water.plotting import (
     plot_flowsheet,
     plot_purge_tradeoff,
 )
-
-
-@dataclass(frozen=True)
-class BrineFeed:
-    """Produced-water site chemistry (ion concentrations in mg/L).
-
-    Provide measured concentrations for at least ``Li``, ``Na``, ``Ca``, ``Mg``,
-    and ``Cl`` (or omit ``Cl`` to compute it by charge balance).
-    Supply ``water_kg_per_l`` to use this assay with ``physical_water=True``.
-    """
-
-    name: str
-    ions_mg_l: dict[str, float]
-    close_with: str = "Cl"
-    water_kg_per_l: float | None = None
-    tds_mg_l: float | None = None
-
-    @classmethod
-    def from_site(cls, site: str = "MarsHill"):
-        """Load a retained USGS produced-water assay by site name or ID."""
-        from prommis.produced_water.process import waters as brines
-
-        raw = brines.raw_feed(site)
-        ions_mg_l = {
-            ion: mol * brines.MOLAR_MASS[ion] * 1000.0
-            for ion, mol in raw["mol"].items()
-            if ion in brines.MOLAR_MASS
-        }
-        return cls(
-            name=site,
-            ions_mg_l=ions_mg_l,
-            water_kg_per_l=raw["water_kg"],
-            tds_mg_l=raw["tds_mg_l"],
-        )
-
-    def to_raw_feed(self):
-        """Convert mg/L assay into the charge-balanced mol/L feed dictionary."""
-        from prommis.produced_water.process import waters as brines
-
-        assay = dict(self.ions_mg_l)
-        assay.setdefault(self.close_with, 0.0)
-        missing = [k for k in ("Li", "Na", "Ca", "Mg") if k not in assay]
-        if missing:
-            raise ValueError(f"BrineFeed missing required ions (mg/L): {missing}")
-        mol = brines.feed(assay, close_with=self.close_with)
-        return {
-            "name": self.name,
-            "site": self.name,
-            "water_kg": self.water_kg_per_l,
-            "tds_mg_l": self.tds_mg_l,
-            "mol": mol,
-            "labels": [],
-        }
+from prommis.produced_water.process.waters import BrineFeed as BrineFeed
 
 
 @dataclass(frozen=True)
