@@ -7,8 +7,6 @@
 import importlib.util
 from typing import List
 
-from idaes.models.unit_models.flash import FlashData
-
 import pytest
 
 NOTEBOOK_MARKERS = {
@@ -29,7 +27,6 @@ def pytest_collection_modifyitems(items: List[pytest.Item]):
         importlib.util.find_spec("epcsaft") is not None
         and importlib.util.find_spec("epcsaft_pse") is not None
     )
-    has_flash_routing = "phase_outlet_map" in FlashData.CONFIG
     for item in items:
         if "tutorials" in item.path.parts:
             item.add_marker("tutorial")
@@ -41,10 +38,3 @@ def pytest_collection_modifyitems(items: List[pytest.Item]):
                         reason="Requires optional epcsaft and epcsaft-pse packages (see lithium_setup.md)"
                     )
                 )
-            if item.path.stem.startswith("lithium_produced_water_native_props"):
-                if not has_flash_routing:
-                    item.add_marker(
-                        pytest.mark.skip(
-                            reason="Requires IDAES Flash phase_outlet_map (see lithium_setup.md)"
-                        )
-                    )

@@ -1,6 +1,6 @@
 # Lithium solvent-extraction tutorial: setup
 
-`lithium_produced_water_solvent_extraction-solution.ipynb` walks unit-by-unit through a 10-unit produced-water lithium plant—explicitly marking which units embed live ePC-SAFT equilibria and which use algebraic balances—then solves, costs, and optimizes the flowsheet for a given brine and solvent. Explore sodium grade limits, bleed return, BuPhen pricing, cost uncertainty, and plug-in `BrineFeed` / `SolventSystem` overrides.
+`lithium_produced_water_solvent_extraction-solution.ipynb` walks unit-by-unit through a 24-unit produced-water lithium plant—explicitly marking which units embed live ePC-SAFT equilibria and which use algebraic balances—then solves, costs, and optimizes the flowsheet for a given brine and solvent. Explore sodium grade limits, bleed return, BuPhen pricing, cost uncertainty, and plug-in `BrineFeed` / `SolventSystem` overrides.
 
 The staged API and visualization helpers live in `prommis.produced_water.produced_water_flowsheet`, with supporting models, source data, and fitted parameters under `prommis.produced_water`. Figures under `assets/` provide the reusable flowsheet locators (`plot_flowsheet`), 33-input sensitivity, and engineering cost targets.
 
@@ -35,13 +35,16 @@ Open `lithium_produced_water_solvent_extraction-solution.ipynb` and choose **Run
 jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solvent_extraction-solution.ipynb
 ```
 
-## Native-properties tutorial
+## IDAES Flash and HeatExchanger finishing train
 
-`lithium_produced_water_native_props-solution.ipynb` solves the same plant with the two finishing flashes built as IDAES `Flash` units. It needs a `Flash` that accepts `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. Use the environment above with a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH`:
+The tutorial builds the two finishing flashes as stock IDAES `Flash` units and the economizer as a stock IDAES `HeatExchanger`, all on the ePC-SAFT electrolyte property package `EpcsaftElectrolyteParameterBlock`. The flashes route their liquid, vapor and solid phases to separate outlets with the `Flash` option `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. To use it, put a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH` and start Jupyter from the same shell:
 
 ```sh
 export PYTHONPATH=/path/to/idaes-pse   # PowerShell: $env:PYTHONPATH="C:\path\to\idaes-pse"
 export OMP_NUM_THREADS=1               # PowerShell: $env:OMP_NUM_THREADS="1"
+python -c "from idaes.models.unit_models.flash import FlashData; print('phase_outlet_map' in FlashData.CONFIG)"
 cd docs/tutorials/produced_water
-jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_native_props-solution.ipynb
+jupyter lab
 ```
+
+The check prints `True` when the branch is active. With released `idaes-pse`, the flowsheet builds the same finishing train from the PrOMMiS `ReactiveElectrolyteFlash` and `SensibleEconomizer` units instead, and reaches the same costs, product grade and recovery.
