@@ -248,7 +248,7 @@ PFD_UNIT_REGISTRY = {
         4.05,
         _Y_ORG,
         "translator",
-        caption="n",
+        caption="s",
     ),
     "fs.cleanup.mixer": PfdUnit(
         "Reagent Mixer", "Mixer", "IDAES", "clean", 9.95, _Y_SX, "mixer", caption="n"
@@ -296,7 +296,7 @@ PFD_UNIT_REGISTRY = {
         _Y_SX,
         "alg",
         "evaporator",
-        caption="se",
+        caption="s",
     ),
     "fs.carbonation.mixer": PfdUnit(
         "Soda Mixer",
@@ -745,12 +745,12 @@ def _streams(draw_bleed=False):
             "fs.carbonation.mixer",
             "utility",
             (
-                (x("fs.carbonation.mixer") + 0.07, down_stub),
-                e("fs.carbonation.mixer", "s", 0.07),
+                (x("fs.carbonation.mixer") - 0.07, down_stub),
+                e("fs.carbonation.mixer", "s", -0.07),
             ),
             False,
             "Soda ash",
-            (x("fs.carbonation.mixer") + 0.07, down_stub - 0.12),
+            (x("fs.carbonation.mixer") - 0.07, down_stub - 0.14),
             ports=("fs.carbonation.mixer.soda_ash",),
         ),
         S(
@@ -883,10 +883,10 @@ def _streams(draw_bleed=False):
             None,
             "fs.hot_wash",
             "utility",
-            ((x("fs.hot_wash") - 0.52, fin + 0.85), e("fs.hot_wash", "n", -0.52)),
+            ((x("fs.hot_wash") + 0.35, fin + 0.85), e("fs.hot_wash", "n", 0.35)),
             False,
             "Hot wash water",
-            (x("fs.hot_wash") - 0.52, fin + 0.97),
+            (x("fs.hot_wash") + 0.35, fin + 0.97),
         ),
         S(
             "wash_filtrate",
@@ -1047,9 +1047,9 @@ def _streams(draw_bleed=False):
                     e("fs.decarbonation", "s", 0.15),
                     (x("fs.decarbonation") + 0.15, _Y_LIQ - 0.3),
                     (16.4, _Y_LIQ - 0.3),
-                    (16.4, 6.95),
-                    (x("fs.carbonation.mixer") - 0.07, 6.95),
-                    e("fs.carbonation.mixer", "s", -0.07),
+                    (16.4, 7.65),
+                    (x("fs.carbonation.mixer") + 0.07, 7.65),
+                    e("fs.carbonation.mixer", "s", 0.07),
                 ),
                 False,
                 "Bleed return (cooled)",
@@ -1080,11 +1080,11 @@ def _streams(draw_bleed=False):
                 (
                     e("fs.decarbonation", "s", 0.15),
                     (x("fs.decarbonation") + 0.15, _Y_LIQ - 0.3),
-                    (12.75, _Y_LIQ - 0.3),
+                    (12.15, _Y_LIQ - 0.3),
                 ),
                 False,
                 "Finishing purge",
-                (12.85, _Y_LIQ - 0.3),
+                (12.23, _Y_LIQ - 0.3),
             )
         )
     return streams
@@ -1772,8 +1772,16 @@ def plot_flowsheet(
             if s.label:
                 lx, ly = s.label_at
                 on_line = any(
-                    (abs(ly - a[1]) < 1e-9 and abs(ly - b[1]) < 1e-9)
-                    or (abs(lx - a[0]) < 1e-9 and abs(lx - b[0]) < 1e-9)
+                    (
+                        abs(ly - a[1]) < 1e-9
+                        and abs(ly - b[1]) < 1e-9
+                        and min(a[0], b[0]) - 1e-9 <= lx <= max(a[0], b[0]) + 1e-9
+                    )
+                    or (
+                        abs(lx - a[0]) < 1e-9
+                        and abs(lx - b[0]) < 1e-9
+                        and min(a[1], b[1]) - 1e-9 <= ly <= max(a[1], b[1]) + 1e-9
+                    )
                     for a, b in zip(s.path, s.path[1:])
                 )
                 # Align the label away from the nearest bend or end of its stream.
