@@ -158,3 +158,28 @@ def test_censoring_sentinel_and_measured_zero():
     assert not raw["charge_closure"].balancing_ion_reported
     with pytest.raises(ValueError, match="two states"):
         replace(measured, below_detection={"K": 1.0})
+
+
+@pytest.mark.unit
+def test_multivalent_charge_closure_uses_equivalents():
+    # 0.118 eq/L Na+ vs 0.100 eq/L Cl- + 0.010 eq/L SO4^2- (0.110 eq/L anions).
+    # Adding 0.004 mol/L SO4^2- supplies 0.008 eq/L, or 7.2727% of reported anions.
+    assay = BrineFeed(
+        "Multivalent closure",
+        {
+            "Li": 0.0,
+            "Na": 0.118 * 1000.0 * waters.MOLAR_MASS["Na"],
+            "Ca": 0.0,
+            "Mg": 0.0,
+            "Cl": 0.100 * 1000.0 * waters.MOLAR_MASS["Cl"],
+            "SO4": 0.005 * 1000.0 * waters.MOLAR_MASS["SO4"],
+        },
+        close_with="SO4",
+    )
+    ledger = waters.charge_closure(assay)
+    assert ledger.adjustment_mol_l == pytest.approx(0.004, rel=1e-12)
+    assert ledger.adjustment_percent_anion_eq == pytest.approx(
+        100.0 * 0.008 / 0.110, rel=1e-12
+    )
+    assert ledger.large
+    assert "large charge-closure adjustment" in assay.to_raw_feed()["labels"]

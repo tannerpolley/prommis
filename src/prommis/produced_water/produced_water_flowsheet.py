@@ -189,7 +189,16 @@ def build_extraction_cascade(
     raw = assay.to_raw_feed() if isinstance(assay, BrineFeed) else assay
     limits = accounts.merge_design_range(accounts.CALIBRATED_RANGE, system.design_range)
     controls = {k: v for k, v in dict(B=B, S=S, O_A=O_A).items() if v is not None}
-    lithium = raw["mol"]["Li"]
+    closure = raw.get("charge_closure")
+    reported_li = closure.reported_mol_l.get("Li") if closure is not None else None
+    lithium = (
+        0.0
+        if (
+            (isinstance(assay, BrineFeed) and assay.ions_mg_l.get("Li") == 0)
+            or reported_li == 0
+        )
+        else raw["mol"]["Li"]
+    )
     if lithium == 0:
         accounts.extractor_inlet_lithium(lithium, limits, recycled_li_fraction=0.0)
     if teaching_feed:

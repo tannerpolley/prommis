@@ -298,6 +298,7 @@ def charge_closure(assay, balancing_ion=None):
         raise ValueError(f"{assay.name}: charge closure requires negative {ion}")
     adjustment = closed[ion] - reported.get(ion, 0.0)
     anions = sum(-CHARGE[e] * n for e, n in reported.items() if CHARGE[e] < 0)
+    adjustment_eq = abs(CHARGE[ion]) * adjustment
     return ChargeClosure(
         balancing_ion=ion,
         balancing_ion_reported=ion in reported,
@@ -306,7 +307,7 @@ def charge_closure(assay, balancing_ion=None):
         cation_eq_l=sum(CHARGE[e] * n for e, n in closed.items() if CHARGE[e] > 0),
         anion_eq_l=sum(-CHARGE[e] * n for e, n in closed.items() if CHARGE[e] < 0),
         adjustment_mol_l=adjustment,
-        adjustment_percent_anion_eq=100 * adjustment / anions if anions else None,
+        adjustment_percent_anion_eq=100 * adjustment_eq / anions if anions else None,
         excluded={e: assay.state(e) for e in ANALYTES if assay.state(e) != MEASURED},
     )
 

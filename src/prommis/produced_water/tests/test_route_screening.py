@@ -257,6 +257,15 @@ ions = dict(Li=10, Na=16200, Ca=2980, Mg=212)
 cases = (
     (plant.BrineFeed("dilute", ions), "outside_domain", ("12.0", "13.9", "11.6")),
     (plant.BrineFeed("zero", ions | {"Li": 0}), "outside_domain", ("0.0", "13.9", "11.6")),
+    (
+        plant.BrineFeed(
+            "zero-li-balanced",
+            {"Li": 0.0, "Na": 2300.0, "Cl": 4000.0, "Ca": 0.0, "Mg": 0.0},
+            close_with="Li",
+        ),
+        "outside_domain",
+        ("0.0", "13.9", "11.6"),
+    ),
     (plant.BrineFeed("missing Li", {k: v for k, v in ions.items() if k != "Li"}), "data_limited", ("Li (not reported)",)),
     (plant.BrineFeed("missing Mg", {k: v for k, v in ions.items() if k != "Mg"}), "data_limited", ("Mg (not reported)",)),
     (plant.BrineFeed("censored Mg", {k: v for k, v in ions.items() if k != "Mg"},
@@ -280,11 +289,17 @@ with warnings.catch_warnings(record=True) as caught:
         if feed.name == "missing Li":
             assert result.details["fresh_li_mg_l"] is None
             assert result.details["estimated_inlet_li_mg_l"] is None
-        if feed.name == "zero":
-            assert result.projection is None and result.closure.closed_mol_l["Li"] == 0
+        if feed.name in ("zero", "zero-li-balanced"):
+            assert result.projection is None
+            assert result.closure.reported_mol_l["Li"] == 0
+            if feed.name == "zero":
+                assert result.closure.closed_mol_l["Li"] == 0
+            else:
+                assert result.closure.closed_mol_l["Li"] > 0
             assert result.details["fresh_li_mg_l"] == result.details["estimated_inlet_li_mg_l"] == 0
             assert result.details["ca_mg_li_mass_ratio"] is None
             assert result.details["unrepresented_ions_mol_per_mol_li"] == {}
+            assert not result.details["internal_organic_recycle_assumed"]
             rejects(lambda: route.project(feed), "0.0")
             rejects(lambda: plant.build_extraction_cascade(brine=feed, B=1, S=1.2, O_A=0.5), "0.0")
         for builder in (plant.build, plant.build_upstream):
@@ -334,3 +349,38 @@ def test_integrated_six_stage_and_explicit_packet_handoff(monkeypatch):
     assert feed["raw_brine"]["charge_closure"] == waters.charge_closure(assay)
     assert feed["route_projection"] is model.route_applicability.projection
     assert feed["route_projection"].calibration["packet_id"] == FIGIEL
+
+
+@pytest.mark.component
+def test_preprojected_stage_reconciles_packet_identity():
+    pytest.importorskip("epcsaft")
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
+
+    raw = plant.BrineFeed.from_site("Westmoreland").to_raw_feed()
+    feed = feeds.extraction_feed(raw, "D2EHDTPA-Figiel", packet_id=INTEGRATED)
+    chemistry = feeds.extraction_chemistry("D2EHDTPA-Figiel", packet_id=INTEGRATED)
+    scenario = {
+        "B": 1.0,
+        "S": 1.2,
+        "O_A": 0.5,
+        "Sr_decade": 0.0,
+        "site_basis_li_mol_l": raw["mol"]["Li"],
+        "ln_K_Li_Mg_Ca": chemistry["ln_k"],
+    }
+    inherited = d2_stage.build_flowsheet(
+        feed, solvent="D2EHDTPA-Figiel", stages=3, scenario=scenario
+    )
+    assert inherited.case.packet_id == INTEGRATED
+    assert (
+        inherited.case.physical_feed["route_projection"].calibration["packet_id"]
+        == INTEGRATED
+    )
+
+    overridden = d2_stage.build_flowsheet(
+        feed, solvent="D2EHDTPA-Figiel", stages=3, scenario=scenario, packet_id=FIGIEL
+    )
+    assert overridden.case.packet_id == FIGIEL
+    assert (
+        overridden.case.physical_feed["route_projection"].calibration["packet_id"]
+        == FIGIEL
+    )

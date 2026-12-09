@@ -240,7 +240,9 @@ def extraction_feed(
         raise accounts.OutsideDomain(
             missing_analyte_diagnostic({"Li": brines.NOT_REPORTED})
         )
-    if mol["Li"] == 0:
+    closure = brine.get("charge_closure")
+    reported_li = closure.reported_mol_l.get("Li") if closure is not None else None
+    if mol["Li"] == 0 or reported_li == 0:
         accounts.extractor_inlet_lithium(
             0, accounts.CALIBRATED_RANGE, recycled_li_fraction=0.0
         )
@@ -461,7 +463,13 @@ class D2Route:
         else:
             raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
             closure = raw.get("charge_closure")
-            li = raw["mol"]["Li"]
+            reported_li = (
+                closure.reported_mol_l.get("Li") if closure is not None else None
+            )
+            if li != 0 and reported_li != 0:
+                li = raw["mol"]["Li"]
+            else:
+                li = 0.0
             diagnostic = stage_diagnostic
             if diagnostic is None:
                 try:

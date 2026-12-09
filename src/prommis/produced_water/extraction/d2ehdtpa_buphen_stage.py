@@ -85,16 +85,40 @@ def build_flowsheet(
         )
     ):
         raise ValueError("fixed design quantities must be finite")
-    packet_id = feed_species.resolve_packet(
-        solvent, records.SOLVENTS[solvent]["ion_basis"], packet_id=packet_id
-    )
-    feed = (
-        brine
-        if "physical_feed" in brine
-        else records.extraction_feed(
+    if "physical_feed" in brine:
+        projection = brine.get("route_projection")
+        feed_packet = (
+            projection.calibration.get("packet_id") if projection is not None else None
+        )
+        packet_id = feed_species.resolve_packet(
+            solvent,
+            records.SOLVENTS[solvent]["ion_basis"],
+            packet_id=feed_packet if packet_id is None else packet_id,
+        )
+        if feed_packet is not None and feed_packet != packet_id:
+            if "raw_brine" not in brine:
+                raise ValueError(
+                    f"Pre-projected feed uses packet {feed_packet!r}, "
+                    f"which conflicts with requested packet {packet_id!r}."
+                )
+            feed = records.extraction_feed(
+                brine["raw_brine"],
+                solvent,
+                scope,
+                synthetic_softened=brine.get("synthetic_softened", False),
+                physical_water=brine.get("water_mass_basis") == "physical assay",
+                process_pH=brine.get("process_pH", 5.77),
+                packet_id=packet_id,
+            )
+        else:
+            feed = brine
+    else:
+        packet_id = feed_species.resolve_packet(
+            solvent, records.SOLVENTS[solvent]["ion_basis"], packet_id=packet_id
+        )
+        feed = records.extraction_feed(
             brine, solvent, scope, physical_water=physical_water, packet_id=packet_id
         )
-    )
     if "unavailable" in feed:
         raise ValueError(feed["unavailable"])
     cations = {e: feed["model_feed"].get(e, 0) for e in rc.ION if e != "Cl"}
