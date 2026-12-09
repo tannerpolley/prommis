@@ -17,11 +17,11 @@ from pyomo.environ import Block, Constraint, ConstraintList, Param, Var
 from pyomo.environ import units as u
 from pyomo.environ import value
 
-from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2
 from prommis.produced_water.process import cleanup_and_evaporation, costing
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import load_screening_cost_assumptions
+from prommis.produced_water.process.routes import Purchase
 
 SETTLER_LOADING_M3_H_M2 = 1.83
 THICKENER_WORKING_FT3 = 1000.0
@@ -68,6 +68,13 @@ def liquor_kg(stream):
     return sum(stream[e] * masses[e] for e in masses if e in stream)
 
 
+UTILITY_UNITS = {"power": u.kW, "heat": u.MJ / u.hr, "fresh_water": u.m**3 / u.hr}
+
+
+def value_unit(duty, unit):
+    return u.convert_value(1.0, from_units=duty.units, to_units=unit) * duty.quantity
+
+
 def build(model, scenario):
     fs, q = model.fs, scenario["capacity_m3_h"]
     carbon = fs.carbonation
@@ -78,31 +85,28 @@ def build(model, scenario):
     thickeners, thickener_ratings = {}, {}
     fs.plant_sizing = b = Block()
     b.capacities = ConstraintList()
-    b.solvent_prices = Param(
-        tuple(scenario["prices"]), initialize=scenario["prices"], mutable=True
-    )
-    b.purchase_prices = Param(
-        tuple(scenario["purchase_prices"]),
-        initialize=scenario["purchase_prices"],
-        mutable=True,
-    )
-    power = 0
-    water = 0
+    recovery = model.recovery
+    duties = {
+        name: value_unit(duty, unit)
+        for name, unit in UTILITY_UNITS.items()
+        if (duty := recovery.duties.get(name)) is not None
+    }
+    power = duties.get("power", 0)
+    water = duties.get("fresh_water", 0)
     basis = load_screening_cost_assumptions()
 
-    def duty(name, expression, *, lower=None):
+    def duty(name, expression):
         # An explicit material or hydraulic rate keeps common physical flows
         # from being expanded throughout the nonlinear equipment equations.
         initial = value(expression) / q
-        variable = Var(
-            bounds=(lower, None),
-            initialize=initial if lower is None else max(initial, lower),
-        )
+        variable = Var(initialize=initial)
         b.add_component(name, variable)
         b.add_component(name + "_balance", Constraint(expr=variable == expression / q))
         return q * variable
 
     def account(name, code, size, unit, count=1):
+        if name in eq:
+            raise ValueError(f"Duplicate equipment account {name}")
         eq[name] = (code, size * unit, count)
 
     def mix(name, flow, residence, codes):
@@ -152,59 +156,42 @@ def build(model, scenario):
             count=n, lower=lower, solids_limited=solids_limited, power_floor=power_floor
         )
 
-    aq, org = q * fs.aqueous_volume, q * fs.design.organic_volume
-    strip = q * fs.strip.preparation["feed_volume_l"]
-    regen = q * fs.organic_recycle.regeneration_water_kg
-    water += q * (
-        fs.strip.preparation["fresh_dilution_water_kg"]
-        + fs.cleanup.water["fresh_wash_water_kg"]
-        + fs.cleanup.water["concentrator_trim_water_kg"]
-    )
-    strip_org = q * fs.organic_recycle.loaded_volume_l
-    regen_org = strip_org - q * fs.organic_recycle.strip_entrained_volume_l
-    contacts = {}
+    strip = recovery.liquor.volume_m3_h
     liquor = strip + q * fs.cleanup.naoh_mol * flowsheet.MASS_KG_PER_MOL["NaOH"]
     mix("cleanup_hydroxide", liquor, 0.5, ("8.1", "8.2", "8.3"))
     liquor += q * fs.cleanup.na2co3_mol * flowsheet.MASS_KG_PER_MOL["Na2CO3"]
     mix("cleanup_carbonate", liquor, 0.5, ("8.1", "8.2", "8.3"))
-    if any(e in fs.strip.metals for e in cleanup_and_evaporation.HARDNESS):
+    if any(
+        e in recovery.liquor.species_mol_h for e in cleanup_and_evaporation.HARDNESS
+    ):
         sludge = duty("cleanup_wet_kg_h", q * 1000 * fs.cleanup.wet_sludge_kg)
-        dry = sludge * (1 - model.case.process_assumptions["moisture"])
+        dry = sludge * (1 - scenario["moisture"])
         separate("cleanup", liquor, dry, sludge, ("8.6", "8.4", "8.5"))
-    # The conveyor cost raises this duty to a fractional power. Bound
-    # its own variable so a trial can violate the material balance
-    # without evaluating the equipment cost derivative at zero or below.
-    regeneration = duty(
-        "regeneration_caustic_kg_h",
-        1000
-        * q
-        * fs.organic_recycle.regeneration_naoh
-        * flowsheet.MASS_KG_PER_MOL["NaOH"],
-        lower=1e-6,
+    water += q * (
+        fs.cleanup.water["fresh_wash_water_kg"]
+        + fs.cleanup.water["concentrator_trim_water_kg"]
     )
-    account("regeneration_caustic", "8.5", regeneration, u.kg / u.hr)
     mvr_feed = q * (
         fs.cleanup.water["combined_filtrate_water_kg"] + liquor_kg(fs.cleanup.liquor)
     )
-    contacts.update(
-        extraction=(len(fs.stages), aq, org),
-        strip=(1, strip, strip_org),
-        regeneration=(1, regen, regen_org),
+    for name, equipment in recovery.costing.equipment.items():
+        if name in eq:
+            raise ValueError(f"Duplicate equipment account {name}")
+        eq[name] = (equipment.account, equipment.size, equipment.count)
+    fill = recovery.costing.working_volumes_m3
+    fill_mass = {
+        name: item.mass_kg for name, item in recovery.costing.first_fill.items()
+    }
+    if unpriced := [
+        name
+        for name, item in recovery.costing.first_fill.items()
+        if item.price_usd_kg is None
+    ]:
+        raise ValueError(f"Missing first-fill prices for {unpriced}")
+    first_fill = sum(
+        item.mass_kg * item.price_usd_kg
+        for item in recovery.costing.first_fill.values()
     )
-    for name, (count, aq_flow, org_flow) in contacts.items():
-        h = costing.hydraulics(aq_flow, org_flow)
-        code = {
-            "extraction": "5",
-            "strip": "6",
-            "regeneration": "7",
-        }[name]
-        account(name + "_stage", code + ".4", h["active_volume_m3"], u.m**3, count)
-        account(name + "_pump", code + ".3", h["throughput_m3_h"], u.m**3 / u.hr, count)
-        power += count * (h["pump_power_kw"] + h["mixer_power_kw"])
-    fill = organic_volume(contacts, org, scenario["geometry"])
-    account("surge", "5.1", fill["surge"], u.m**3)
-    fill_mass = {k: n * sum(fill.values()) for k, n in formulation(model).items()}
-    first_fill = sum(b.solvent_prices[k] * n for k, n in fill_mass.items())
 
     dry = duty("product_kg_h", 1000 * q * carbon.product_mol * costing.CARBONATE_KG_MOL)
     wet, discharged = dry / 0.895, dry / 0.995
@@ -220,16 +207,17 @@ def build(model, scenario):
     account("carbonation_heater", "4.8", sensible, u.MJ / u.hr)
     water += (wet - dry) / 1000
     # An equal volume of fresh wash displaces the interstitial liquor back to the mother stream.
-    returned = fs.mother_liquor_return
-    conditioned = q * liquor_kg(returned.conditioning_load)
-    optimize_return = model.case.process_assumptions.get(
-        "optimize_mother_liquor_return", False
-    )
-    condition_return = (
-        optimize_return or not returned.fraction.fixed or value(returned.fraction) > 0
+    returned = fs.component("mother_liquor_return")
+    condition_return = returned is not None and (
+        not returned.fraction.fixed or value(returned.fraction) > 0
     )
     if condition_return:
-        mix("mother_conditioning", conditioned, 0.1, ("6.1", "6.2", "6.3"))
+        mix(
+            "mother_conditioning",
+            q * liquor_kg(returned.conditioning_load),
+            0.1,
+            ("6.1", "6.2", "6.3"),
+        )
 
     mvr_feed = duty("mvr_liquid_m3_h", mvr_feed)
     vapor_kg_h = 1000 * q * fs.cleanup.water["concentrator_vapor_kg"]
@@ -276,17 +264,37 @@ def build(model, scenario):
     power += trains * (fan + drive)
     heat = sensible + vapor * (317.5 / 136.1) * costing.WATER_LATENT_HEAT_MJ_KG
 
-    for name in fs.costing.used_flows:
-        if name == "mother_conditioning_HCl31" and not condition_return:
-            continue
-        mass = q * getattr(fs.costing, "aggregate_flow_" + name)
-        buys[name] = (mass, b.purchase_prices[name] * costing.usd_per(u.kg))
-        (waste if name == "sludge" else chemicals).append(name)
-    for name, loss in fs.costing.active_loss.items():
-        if name in buys:
-            raise ValueError(f"Duplicate active purchase {name}")
-        buys[name] = (q * loss, b.solvent_prices[name] * costing.usd_per(u.kg))
-        chemicals.append(name)
+    common_rates = {
+        "cleanup_NaOH": fs.cleanup.naoh_mol * flowsheet.MASS_KG_PER_MOL["NaOH"],
+        "cleanup_Na2CO3": fs.cleanup.na2co3_mol * flowsheet.MASS_KG_PER_MOL["Na2CO3"],
+        "sludge": fs.cleanup.wet_sludge_kg,
+        "carbonation_Na2CO3": carbon.carbonate_mol
+        * flowsheet.MASS_KG_PER_MOL["Na2CO3"],
+    }
+    if condition_return:
+        common_rates["mother_conditioning_HCl31"] = returned.conditioning_load[
+            "HCl31_kg"
+        ]
+    common = {
+        name: Purchase(
+            1000 * q * rate * u.kg / u.hr,
+            costing.purchase_price(name, scenario["prices"]) * costing.usd_per(u.kg),
+            "waste" if name == "sludge" else "chemical",
+        )
+        for name, rate in common_rates.items()
+    }
+    route_purchases = recovery.costing.purchases
+    duplicates = (
+        common.keys() | {"purchased_power", "purchased_water", "purchased_heat"}
+    ) & route_purchases.keys()
+    if duplicates:
+        raise ValueError(f"Duplicate purchase accounts {sorted(duplicates)}")
+    for name, purchase in (dict(route_purchases) | common).items():
+        if purchase.price is None:
+            raise ValueError(f"Missing purchase price for {name}")
+        buys[name] = (purchase.rate, purchase.price)
+        (waste if purchase.classification == "waste" else chemicals).append(name)
+    heat += duties.get("heat", 0)
     energy = scenario.get("energy_factor", 1.0)
     buys["purchased_power"] = (
         power * u.kW,
@@ -335,8 +343,6 @@ def build(model, scenario):
 # --- Plant inventory and packaged equipment ---
 
 
-# Taylor & Jansen organic bed range and Laitala conventional storage-tank residence (p. 242).
-GEOMETRY = {"low": (0.15, 0.50), "central": (0.225, 0.75), "high": (0.30, 1.0)}
 # Swenson, Perry table 12-18: evaporation and discharge kg/h, fan and drive kW, 1994 FOB USD.
 DRYERS = (
     (136.1, 408, 3.7, 2.2, 158000),
@@ -377,40 +383,3 @@ def mvr_quote(trains, segment):
         return trains * MVR_PACKAGES[0][1], 1.0, 0.0
     (lo, a), (hi, b) = MVR_PACKAGES[segment - 1 : segment + 1]
     return trains * a, trains * lo, math.log(b / a) / math.log(hi / lo)
-
-
-def organic_volume(contacts, organic_m3_h, geometry):
-    """Working cubic metres by contact and surge; contacts map name to (count, aq, org) m³/h."""
-    depth, residence = GEOMETRY[geometry]
-    volumes = {}
-    for name, (count, aq, org) in contacts.items():
-        sizes = costing.hydraulics(aq, org)
-        volumes[name] = count * (
-            org * costing.mixing_time_h() + depth * sizes["settler_area_m2"]
-        )
-    volumes["surge"] = organic_m3_h * residence
-    return volumes
-
-
-def formulation(model):
-    """kg purchased per nominal cubic metre of charged organic, including startup base."""
-    fs, d = model.fs, model.case.decisions
-    volume = fs.design.organic_volume
-    sites = fs.parameters["sites_total_mol"] / volume
-    modifiers = model.case.process_assumptions.get(
-        "modifier_volume_fractions", d2.HISTORICAL_OCTANOL_FRACTIONS
-    )
-    masses = {
-        "BuPhen": d["B"] * d2.MOLAR_MASS_KG_MOL["BuPhen"],
-        "D2EHDTPA": sites * d2.MOLAR_MASS_KG_MOL["D2EHDTPA"],
-        "NaOH": sites * flowsheet.MASS_KG_PER_MOL["NaOH"],
-        "n_dodecane": (1 - sum(modifiers.values()))
-        * fs.boundary["diluent"]
-        / volume
-        * d2.MOLAR_MASS_KG_MOL["dodecane"],
-    }
-    for species, fraction in modifiers.items():
-        masses[{"octanol_1": "1_octanol", "octanol_2": "2_octanol"}[species]] = (
-            fraction * d2.BASIS[species]["density_kg_L"]
-        )
-    return {name: 1000 * m for name, m in masses.items()}

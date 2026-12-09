@@ -17,6 +17,7 @@ import pytest
 
 from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.process import waters
+from prommis.produced_water.tests.test_recovery_interface import check_solvent_purchases
 from prommis.solvent_extraction.solvent_extraction import SolventExtractionData
 
 
@@ -103,8 +104,18 @@ def test_optimum_organic_loop():
     assert round(row["Na_ppm"], 1) == 100.0
     assert round(row["overall_pct"], 2) == 89.34
     naoh, entrained = check_closure(fs)
-    assert naoh == pytest.approx(0.1025609393, rel=1e-8)
-    assert entrained == pytest.approx(1.053463e-4, rel=1e-6)
+    from idaes.models.unit_models.flash import FlashData
+
+    # Both flash formulations give the same cost and recovery at reporting precision.
+    # The optimized O/A and B shift slightly with the released flash formulation.
+    expected = (
+        (0.1025609393, 1.053463e-4)
+        if "phase_outlet_map" in FlashData.CONFIG
+        else (0.10256040014, 1.0534546729e-4)
+    )
+    assert naoh == pytest.approx(expected[0], rel=1e-8)
+    assert entrained == pytest.approx(expected[1], rel=1e-6)
+    check_solvent_purchases(model)
 
 
 @pytest.mark.component
@@ -121,3 +132,4 @@ def test_square_baseline_organic_loop():
     assert round(row["Na_ppm"], 1) == 26.3
     assert round(row["overall_pct"], 2) == 92.01
     check_closure(model.fs)
+    check_solvent_purchases(model)

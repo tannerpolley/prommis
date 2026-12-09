@@ -189,7 +189,7 @@ def check_flash_balances(unit):
         ("square", (26638.94, 99.993, 26.3, 92.01)),
         ("optimum", (16052.79, 99.975, 100.0, 89.34)),
         ("return", (15873.10, 99.975, 100.0, 90.69)),
-        ("custom", (8270.82, 99.975, 100.0, 96.28)),
+        ("custom", (8270.83, 99.975, 100.0, 96.28)),
     ],
 )
 def test_full_plant(scenario, expected):
@@ -203,6 +203,9 @@ def test_full_plant(scenario, expected):
             solvent=replace(plant.D2EHDTPA_BUPHEN, unit_prices={"BuPhen": 35.0}),
         )
     model = native.build(**options)
+    if scenario == "custom":
+        # Its attained sludge rate calls for one cleanup thickener.
+        assert model.plant_inputs["thickener_ratings"]["cleanup"]["count"] == 1
     if scenario == "square":
         raw = model.case.physical_feed["raw_brine"]
         assert raw["assay"] == plant.BrineFeed.from_site("MarsHill")

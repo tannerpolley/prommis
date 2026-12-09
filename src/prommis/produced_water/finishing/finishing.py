@@ -135,6 +135,7 @@ def flashes(
     *,
     potassium=True,
     chloride=True,
+    flash_start=None,
 ):
     """Build the cold flash, IX polishing, economizer and hot flash liquor train.
 
@@ -186,10 +187,13 @@ def flashes(
         fs.economizer = hx = SensibleEconomizer(liquor_species=ids)
     hot = flash_builder(fs, "decarbonation", model, hp, derivatives)
 
-    cold.tc = pe.Var(bounds=(15, 30), initialize=20)
-    cold.pc = pe.Var(bounds=(1, 8.1), initialize=5)
-    hot.th = pe.Var(bounds=(80, 95), initialize=90)
-    hot.excess = pe.Var(bounds=(0.008, 0.85), initialize=excess)
+    start = flash_start or {}
+    cold.tc = pe.Var(bounds=(15, 30), initialize=start.get("cold_C", 20))
+    cold.pc = pe.Var(bounds=(1, 8.1), initialize=start.get("cold_total_bar", 5))
+    hot.th = pe.Var(bounds=(80, 95), initialize=start.get("hot_C", 90))
+    hot.excess = pe.Var(
+        bounds=(0.008, 0.85), initialize=start.get("hot_excess_bar", excess)
+    )
     ph = water_saturation_bar(hot.th) + hot.excess
     for flash_unit, t, p in ((cold, cold.tc, cold.pc), (hot, hot.th, ph)):
         flash_unit.temperature_eq = pe.Constraint(
@@ -379,6 +383,7 @@ def build_model(
     flash_builder=None,
     hardness_kg_kg=None,
     unit_prices=None,
+    flash_start=None,
 ):
     try:
         from epcsaft.examples.li_bicarbonate.model import (
@@ -415,6 +420,7 @@ def build_model(
         flash_builder,
         potassium=V(mother["K"]) > 0,
         chloride=V(mother["Cl"]) > 0,
+        flash_start=flash_start,
     )
     cold, ix, hx, hot = (
         fs.bicarbonation,

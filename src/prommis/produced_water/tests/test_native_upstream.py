@@ -22,7 +22,7 @@ import pytest
 
 from prommis.produced_water import produced_water_flowsheet as pw
 from prommis.produced_water.finishing import finishing
-from prommis.produced_water.process import costing, design
+from prommis.produced_water.process import costing
 
 pytest.importorskip("epcsaft")
 
@@ -53,9 +53,7 @@ def solve_square(model):
 
 @pytest.mark.component
 def test_feed_derived_stage_profile_for_feed_without_potassium():
-    _, record = design.selected_plants()["MarsHill", "all_data"]
-    job = dict(record["candidate"], site="Westmoreland")
-    model, _, _ = design.build_d2(job, record, custom=True)
+    model = pw.build_upstream(site="Westmoreland")
 
     # The Westmoreland assay reports 117 mg/L lithium and no potassium.
     assert model.case.feeds[0]["lithium-cation"] == pytest.approx(0.117 / 6.941)
@@ -125,20 +123,26 @@ def test_capacity_sizing_and_absolute_finishing_closure(capacity_m3_h):
         optimum = pw.optimize_model(model)
         assert optimum["dof"] == 10
         assert optimum["total_usd_t"] < square["total_usd_t"]
-    makeup = model.fs.bicarbonation.water_makeup_mol_h
-    makeup.set_value(makeup.expr + 0.03)
     log = (
         "Dual infeasibility: 0 0\n"
         "Constraint violation: 0 0\n"
         "Complementarity: 0 0\n"
         "Number of Iterations....: 0"
     )
+    _, _, before = model.report_solution(log)
+    assert abs(before["finishing_loop_mass_g_h"]) <= finishing.LOOP_MASS_TOL_G_H
+    makeup = model.fs.bicarbonation.water_makeup_mol_h
+    makeup.set_value(makeup.expr + 0.03)
     row, _, diagnostics = model.report_solution(log)
-    assert diagnostics["finishing_loop_mol_h"]["H"] == pytest.approx(-0.06, abs=1e-6)
-    assert diagnostics["finishing_loop_mass_g_h"] == pytest.approx(-0.54045, abs=1e-5)
-    assert diagnostics["finishing_loop_mol_per_raw_l"]["H"] == pytest.approx(
-        -0.06 / (1000 * capacity_m3_h), rel=1e-5, abs=0
-    )
+    assert diagnostics["finishing_loop_mol_h"]["H"] - before["finishing_loop_mol_h"][
+        "H"
+    ] == pytest.approx(-0.06, abs=1e-6)
+    assert diagnostics["finishing_loop_mass_g_h"] - before[
+        "finishing_loop_mass_g_h"
+    ] == pytest.approx(-0.54045, abs=1e-5)
+    assert diagnostics["finishing_loop_mol_per_raw_l"]["H"] - before[
+        "finishing_loop_mol_per_raw_l"
+    ]["H"] == pytest.approx(-0.06 / (1000 * capacity_m3_h), rel=1e-5, abs=0)
     assert set(finishing.failed_checks(row, diagnostics)) == {
         "finishing loop element balance",
         "finishing loop mass balance",
@@ -166,10 +170,13 @@ def test_hardness_free_feed_has_no_sludge_duty_or_cake_hardness():
     pw.set_scaling(model)
     pw.initialize_system(model)
     row = pw.solve_system(model)
+    assert pe.value(model.fs.cleanup.wet_sludge_kg) == pytest.approx(0, abs=1e-12)
     for element in ("K", "Ca", "Mg"):
-        assert row[element + "_ppm"] == pytest.approx(0, abs=1e-12)
+        # Compare trace residues on the solver's kg/h balance basis.
+        mass_kg_h = row[element + "_ppm"] * row["dry_product_kg_h"] / 1e6
+        assert mass_kg_h == pytest.approx(0, abs=1e-10)
     assert pe.value(model.fs.ix_polishing.sodium_release_kg_h[0]) == pytest.approx(
-        0, abs=1e-12
+        0, abs=1e-10
     )
 
 

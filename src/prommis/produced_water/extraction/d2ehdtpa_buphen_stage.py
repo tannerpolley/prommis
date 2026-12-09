@@ -49,6 +49,7 @@ def build_flowsheet(
     physical_water=False,
 ):
     """One basis per process; chemistry assembly and direct certificates remain source-owned."""
+    d2_accounts.validate_entrainment(raffinate_entrainment_l)
     if solvent not in records.SOLVENTS or scope not in records.SCOPES:
         raise ValueError("Unknown D2EHDTPA solvent or process scope")
     if not scenario or set(scenario) != {
