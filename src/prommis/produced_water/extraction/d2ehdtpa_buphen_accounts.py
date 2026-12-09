@@ -44,6 +44,12 @@ class OutsideDomain(ValueError):
     """A design or feed outside the fixed design domain."""
 
 
+def validate_stage_count(stages):
+    """Require a positive integer stage count before testing range membership."""
+    if not isinstance(stages, int) or isinstance(stages, bool) or stages < 1:
+        raise OutsideDomain(f"Extraction stages must be a positive integer: {stages!r}")
+
+
 def internal_organic_recycle_assumed(ratio):
     """Flag an external flow ratio that requires recycle within the contactor."""
     if ratio is None or ratio >= ONCE_THROUGH_O_A_MIN:
@@ -72,6 +78,7 @@ def site_supply(
     buphen, S, v, stage_count, *, site_basis_li_mol_l=None, design_range=None
 ):
     """The fixed design domain and site supply, also used by the generic simulation."""
+    validate_stage_count(stage_count)
     basis = (
         BASIS["site_basis_li_mol_L"]
         if site_basis_li_mol_l is None
@@ -133,15 +140,8 @@ def operating_limits(design_range):
     }
 
 
-def square_recipe(
-    fresh_li,
-    design_range,
-    stages,
-    *,
-    design_point=None,
-    recycled_li_fraction=RECYCLED_LI_FRACTION,
-):
-    """Select a fixed recipe using the estimated fraction of recycled inlet lithium."""
+def extractor_inlet_lithium(fresh_li, design_range, *, recycled_li_fraction):
+    """Convert the fresh Li concentration and check the site-supply window."""
     inlet = fresh_li / (1 - recycled_li_fraction)
     low, high = operating_limits(design_range)["adjustable"]["inlet_mol_l"]
     if not _within_bounds(inlet, (low, high)):
@@ -156,6 +156,22 @@ def square_recipe(
             "For dilute brine, pre-concentrate the feed, use an alternative DLE "
             "technology, or explicitly set SolventSystem.design_range for exploration."
         )
+    return inlet
+
+
+def square_recipe(
+    fresh_li,
+    design_range,
+    stages,
+    *,
+    design_point=None,
+    recycled_li_fraction=RECYCLED_LI_FRACTION,
+):
+    """Select a fixed recipe using the estimated fraction of recycled inlet lithium."""
+    validate_stage_count(stages)
+    inlet = extractor_inlet_lithium(
+        fresh_li, design_range, recycled_li_fraction=recycled_li_fraction
+    )
     recipe = PUBLISHED_RECIPE.copy()
 
     def validate():

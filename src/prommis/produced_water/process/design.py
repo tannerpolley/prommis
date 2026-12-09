@@ -178,7 +178,14 @@ def _interpolated(rows, n):
 
 
 def build_d2(
-    job, retained, *, brine=None, custom=False, model=None, physical_water=False
+    job,
+    retained,
+    *,
+    brine=None,
+    custom=False,
+    model=None,
+    physical_water=False,
+    feed_record=None,
 ):
     """Build the D2EHDTPA/BuPhen extraction cascade and connect the strip recycle.
 
@@ -191,7 +198,9 @@ def build_d2(
     from prommis.produced_water.extraction import stage
     from prommis.produced_water.process import whole_process as full_process
 
-    raw = brine if brine is not None else brines.raw_feed(job["site"])
+    raw = feed_record["raw_brine"] if feed_record is not None else brine
+    if raw is None:
+        raw = brines.raw_feed(job["site"])
     if not custom and any(
         retained["candidate"][key] != job[key] for key in ("site", "solvent", "case")
     ):
@@ -229,7 +238,7 @@ def build_d2(
             sites = retained["sites_mol_l_organic"]
             anchor = design | {"site_basis_li_mol_l": sites * ratio / fixed["S"]}
     model = d2.build_flowsheet(
-        raw,
+        raw if feed_record is None else feed_record,
         solvent=job["solvent"],
         scope=job["scope"],
         stages=job["stages"],

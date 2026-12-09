@@ -47,6 +47,7 @@ def build_upstream(
     objective_inputs=None,
     design_point=None,
     physical_water=False,
+    feed_record=None,
 ):
     """Build the upstream extraction, strip, cleanup, MVR, and crude carbonation train onto ``model``.
 
@@ -110,7 +111,12 @@ def build_upstream(
                 "unit_prices", {}
             ) | dict(solvent.unit_prices)
     if needs_custom_start:
-        brine = brine if brine is not None else brines.raw_feed(job["site"])
+        if brine is None:
+            brine = (
+                feed_record["raw_brine"]
+                if feed_record is not None
+                else brines.raw_feed(job["site"])
+            )
         job["fixed_design"] = d2_accounts.square_recipe(
             brine["mol"]["Li"],
             job["design_range"],
@@ -135,6 +141,7 @@ def build_upstream(
         custom=needs_custom_start,
         model=model,
         physical_water=physical_water,
+        feed_record=feed_record,
     )
     fs = model.fs
     full_process.connect_cleanup(

@@ -203,6 +203,22 @@ def test_full_plant(scenario, expected):
             solvent=replace(plant.D2EHDTPA_BUPHEN, unit_prices={"BuPhen": 35.0}),
         )
     model = native.build(**options)
+    if scenario == "square":
+        raw = model.case.physical_feed["raw_brine"]
+        assert raw["assay"] == plant.BrineFeed.from_site("MarsHill")
+        assert raw["charge_closure"] is model.route_applicability.closure
+        projection = model.case.physical_feed["route_projection"]
+        assert projection is model.route_applicability.projection
+        assert (
+            projection.calibration["packet_id"]
+            == model.case.packet_id
+            == ("lithium-extraction-aqueous-chlorides-option-1-primary/2")
+        )
+        assert projection.calibration["pressure_Pa"] == 101325.0
+        assert projection.calibration["packet_pressure_bounds_Pa"] == (
+            100000.0,
+            100000.0,
+        )
     plant.set_operating_conditions(model)
     plant.set_scaling(model)
     plant.initialize_system(model)

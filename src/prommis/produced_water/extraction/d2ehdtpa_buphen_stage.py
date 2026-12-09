@@ -24,10 +24,10 @@ except ModuleNotFoundError as exc:
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_accounts
 from prommis.produced_water.extraction import stage
 from prommis.produced_water.process import feeds as records
-from prommis.produced_water.thermodynamics import (
-    d2ehdtpa_buphen_figiel_chloride as ion_basis,
-)
 from prommis.produced_water.thermodynamics import d2ehdtpa_buphen_reactions as rc
+from prommis.produced_water.thermodynamics import (
+    d2ehdtpa_buphen_species as feed_species,
+)
 
 CONTINUATION = eq.Continuation(
     initial_step=0.25, minimum_step=1 / 64, max_steps=64, max_retries_per_step=4
@@ -85,25 +85,42 @@ def build_flowsheet(
         )
     ):
         raise ValueError("fixed design quantities must be finite")
-    feed = (
-        dict(brine)
-        if "physical_feed" in brine
-        else records.extraction_feed(
-            brine, solvent, scope, physical_water=physical_water
+    if "physical_feed" in brine:
+        projection = brine.get("route_projection")
+        feed_packet = (
+            projection.calibration.get("packet_id") if projection is not None else None
         )
-    )
-    if "physical_feed" not in brine:
-        feed["raw_brine"] = brine
+        packet_id = feed_species.resolve_packet(
+            solvent,
+            records.SOLVENTS[solvent]["ion_basis"],
+            packet_id=feed_packet if packet_id is None else packet_id,
+        )
+        if feed_packet is not None and feed_packet != packet_id:
+            if "raw_brine" not in brine:
+                raise ValueError(
+                    f"Pre-projected feed uses packet {feed_packet!r}, "
+                    f"which conflicts with requested packet {packet_id!r}."
+                )
+            feed = records.extraction_feed(
+                brine["raw_brine"],
+                solvent,
+                scope,
+                synthetic_softened=brine.get("synthetic_softened", False),
+                physical_water=brine.get("water_mass_basis") == "physical assay",
+                process_pH=brine.get("process_pH", 5.77),
+                packet_id=packet_id,
+            )
+        else:
+            feed = brine
+    else:
+        packet_id = feed_species.resolve_packet(
+            solvent, records.SOLVENTS[solvent]["ion_basis"], packet_id=packet_id
+        )
+        feed = records.extraction_feed(
+            brine, solvent, scope, physical_water=physical_water, packet_id=packet_id
+        )
     if "unavailable" in feed:
         raise ValueError(feed["unavailable"])
-    basis = records.SOLVENTS[solvent]["ion_basis"]
-    if packet_id is not None and (
-        basis != "packet"
-        or packet_id not in (*ion_basis.PACKETS, ion_basis.SHARED_AQUEOUS_PACKET)
-    ):
-        raise ValueError(f"Unsupported explicit packet {packet_id!r} for {solvent}")
-    if basis == "packet":
-        packet_id = packet_id or ion_basis.FIGIEL_PACKET
     cations = {e: feed["model_feed"].get(e, 0) for e in rc.ION if e != "Cl"}
     constants = scenario["ln_K_Li_Mg_Ca"]
     mixture, problem, aqueous, organic, species, _, _, _ = rc.build_problem(

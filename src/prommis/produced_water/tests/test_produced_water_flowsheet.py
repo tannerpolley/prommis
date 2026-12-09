@@ -231,6 +231,39 @@ def test_build_and_solve_extraction_cascade(monkeypatch):
     cascade = plant.build_extraction_cascade(stages=3, O_A=1.8153, B=1.0, S=1.5)
     assert isinstance(cascade.fs, FlowsheetBlock)
     assert len(cascade.fs.stages) == 3
+    physical = cascade.case.physical_feed
+    source = physical["raw_brine"]
+    assert source["assay"] == plant.BrineFeed.from_site("MS2")
+    assert physical["physical_feed"]["CO2"] == pytest.approx(18.61 / 1000 / 12.0111)
+    assert physical["physical_feed"]["water"] == pytest.approx(
+        (1.21 - 0.305) / 0.018016
+    )
+    ledger = source["charge_closure"]
+    assert ledger.closed_mol_l["Cl"] == pytest.approx(4.991695452599045)
+    projection = physical["route_projection"]
+    assert projection.calibration["packet_id"] == cascade.case.packet_id
+    assert cascade.case.packet_id == "figiel-2025-chloride-activity-refit/2"
+    assert projection.conditioning["softening"]["Mg"] == pytest.approx(
+        -0.13618596996502777
+    )
+    assert projection.conditioning["softening"]["CO2"] == pytest.approx(
+        -0.001549400138205493
+    )
+    acid = 10**-5.77
+    assert projection.conditioning["acid"] == {"H": acid, "Cl": acid}
+    conditioned = physical["conditioned_feed"]
+    assert conditioned["K"] == pytest.approx(0.058826087067724166)
+    assert conditioned["Cl"] == pytest.approx(
+        0.024204005186572543 + 2.7881930247327076 + 0.058826087067724166 + acid
+    )
+    assert cascade.case.feeds[0] == pytest.approx(
+        {
+            "water": 55.508,
+            "lithium-cation": 0.024204005186572543,
+            "sodium-cation": 2.7881930247327076,
+            "chloride-anion": 2.81239702991928,
+        }
+    )
     plant.solve_extraction_cascade(cascade)
     outlet = cascade.fs.stage[3].outlet
     assert pe.value(outlet["lithium-cation"]) > 0
@@ -248,6 +281,17 @@ def test_standalone_westmoreland_uses_assay_and_solvent_stage_count(physical_wat
     )
     assert len(model.fs.stages) == 4
     assert "K" not in model.case.physical_feed["physical_feed"]
+    record = model.case.physical_feed
+    assert record["raw_brine"]["assay"] is brine
+    assert record["raw_brine"]["charge_closure"].closed_mol_l["Cl"] == pytest.approx(
+        0.9258642805761708, rel=1e-12, abs=0
+    )
+    projection = record["route_projection"]
+    assert (
+        projection.calibration["packet_id"]
+        == model.case.packet_id
+        == ("figiel-2025-chloride-activity-refit/2")
+    )
     assert "potassium-cation" not in model.case.feeds[0]
     assert model.case.feeds[0]["magnesium-cation"] > 0
     water = brine.water_kg_per_l / 0.018016 if physical_water else 55.508
