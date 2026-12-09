@@ -189,10 +189,21 @@ def add_finishing_package(
 
     def initialize_finishing():
         """Seed the connected train from its fixed-control stand-alone solution."""
+        # Seed the custom liquor train at its specified flash conditions before
+        # initializing the circulation and other flow-dependent quantities.
+        flash_start = (
+            None
+            if ctx["replay"]
+            else {
+                key: pe.value(controls[key])
+                for key in ("cold_C", "cold_total_bar", "hot_C", "hot_excess_bar")
+            }
+        )
         finish_seed = build_model(
             pe.value(production),
             pe.value(fs.finishing_gate_usd_t),
             {k: pe.value(v) for k, v in mother.items()},
+            flash_start=flash_start,
             **finish_inputs,
         )
         for key, var in finishing_controls(finish_seed.fs).items():
