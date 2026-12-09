@@ -1,0 +1,474 @@
+#####################################################################################################
+# “PrOMMiS” was produced under the DOE Process Optimization and Modeling for Minerals Sustainability
+# (“PrOMMiS”) initiative, and is copyright (c) 2023-2026 by the software owners: The Regents of the
+# University of California, through Lawrence Berkeley National Laboratory, et al. All rights reserved.
+# Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
+#####################################################################################################
+"""Integration tests for the recovery route's material and cost interfaces."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pyomo.environ as pe
+
+import pytest
+
+from prommis.produced_water import produced_water_flowsheet as plant
+from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
+from prommis.produced_water.process import costing, feeds, waters
+from prommis.produced_water.process.routes import (
+    Equipment,
+    FirstFill,
+    LiquorState,
+    Purchase,
+    RecoveryBuild,
+    RecoveryCosting,
+    RouteApplicability,
+    RouteProjection,
+    UtilityDuty,
+)
+
+U = pe.units
+V = pe.value
+WATER = waters.WATER_MOLAR_MASS_KG
+
+
+class SyntheticRecovery:
+    """A supported chloride liquor, one purchased reagent and a priced initial charge."""
+
+    name = "Synthetic recovery"
+    required_analytes = ("Li", "Na")
+
+    def __init__(self):
+        self.calls = []
+
+    def project(self, feed):
+        mol = feed.to_raw_feed()["mol"]
+        return RouteProjection(
+            self.name,
+            "mol per raw litre",
+            mol,
+            None,
+            mol,
+            {},
+            {},
+            (),
+            (),
+            {},
+            "nominal water",
+            {},
+            7.0,
+            "fixture",
+            (),
+        )
+
+    def screen(self, feed):
+        return RouteApplicability(
+            self.name,
+            feed.name,
+            "inside_domain",
+            (),
+            (),
+            (),
+            (),
+            {},
+            waters.charge_closure(feed),
+            self.project(feed),
+            {},
+        )
+
+    def build(self, model, feed, *, raw_l_h, square, square_solver):
+        self.calls.append((model, feed, raw_l_h, square, square_solver))
+        model.fixture_loading = pe.Var(initialize=0.05)
+        model.fixture_loading.fix()
+        model.fixture_hcl_kg_h = pe.Param(initialize=20, mutable=True)
+        model.fixture_power_kw = pe.Param(initialize=7, mutable=True)
+        liquor = LiquorState(
+            0.10 / WATER * raw_l_h,
+            {
+                "Li": model.fixture_loading * raw_l_h,
+                "Na": 0.09 * raw_l_h,
+                "Cl": (model.fixture_loading + 0.09) * raw_l_h,
+                "H": 0.0,
+            },
+            0.10 * raw_l_h / 1000,
+            298.15,
+            101325,
+            raw_l_h,
+            "chloride liquor",
+            ("Mg", "Ca", "Sr", "C"),
+        )
+        return RecoveryBuild(
+            applicability=self.screen(feed),
+            liquor=liquor,
+            controls={"fixture_loading": model.fixture_loading},
+            duties={"power": UtilityDuty(model.fixture_power_kw, U.kW)},
+            costing=RecoveryCosting(
+                equipment={"fixture_conveyor": Equipment("8.5", 250 * U.kg / U.hr, 2)},
+                purchases={
+                    "HCl": Purchase(
+                        model.fixture_hcl_kg_h * U.kg / U.hr, 0.10 * U.USD_2023 / U.kg
+                    )
+                },
+                first_fill={"initial reagent": FirstFill(120, 4.8)},
+                working_volumes_m3={"fixture storage": 0.12},
+            ),
+        )
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    ("builder", "capacity"), [(plant.build_upstream, 100), (plant.build, 1000)]
+)
+def test_route_composition_and_costs(builder, capacity):
+    pytest.importorskip("epcsaft")
+    from idaes.models.unit_models.flash import FlashData
+
+    if builder is plant.build and "phase_outlet_map" not in FlashData.CONFIG:
+        pytest.importorskip("epcsaft_pse")
+    model, route = pe.ConcreteModel(), SyntheticRecovery()
+    feed = plant.BrineFeed.from_site()
+    assert builder(model, brine=feed, route=route, capacity_m3_h=capacity) is model
+    assert route.calls == [(model, feed, capacity * 1000, False, None)]
+    fs = model.fs
+    assert not hasattr(model, "case")
+    assert not any(
+        fs.component(n) is not None
+        for n in ("strip", "stages", "organic_recycle", "feed_mixer")
+    )
+    assert model.recovery.carbonation_start is None
+    assert model.route_applicability is model.recovery.applicability
+    assert model.route_applicability.route == route.name
+    assert model.operating_controls["fixture_loading"] is model.fixture_loading
+    assert len(model.operating_controls) == (7 if builder is plant.build else 1)
+
+    receiver = fs.cleanup.mixer.strip_liquor_state[0].flow_mol_comp
+    for element, liquid in model.recovery.liquor.species_mol_h.items():
+        if element != "H":
+            assert V(receiver[element]) * capacity * 1000 == pytest.approx(V(liquid))
+    assert V(model.recovery.liquor.species_mol_h["Li"]) == capacity * 50
+    assert V(receiver["H2O"]) == pytest.approx(0.10 / WATER)
+    assert V(model.recovery.liquor.water_mol_h) == pytest.approx(
+        0.10 / WATER * capacity * 1000
+    )
+    assert V(fs.plant_fixture_conveyor.size) == 250
+    # Account 8.5 rates each conveyor at 7,822 USD_2016 at 11 short ton/h.
+    rated_ton_h = V(U.convert(250 * U.kg / U.hr, U.ton / U.hr))
+    expected_bec = 2 * 7822 * (rated_ton_h / 11) ** 0.5491 * U.USD_2016
+    assert V(
+        U.convert(
+            fs.plant_fixture_conveyor.costing.bare_erected_cost["8.5"], U.USD_2023
+        )
+    ) == pytest.approx(V(U.convert(expected_bec, U.USD_2023)))
+    assert "BuPhen" not in model.plant_inputs["purchases"]
+    assert "D2EHDTPA" not in model.plant_inputs["purchases"]
+    assert V(
+        U.convert(fs.plant_costing.additional_chemicals_cost, U.USD_2023)
+    ) == pytest.approx(576)
+    assert model.plant_inputs["fill_volume_m3"] == {"fixture storage": 0.12}
+    pc = fs.plant_costing
+    hours = model.plant_inputs["operating_hours"]
+
+    def annual(amount):
+        return V(U.convert(amount * pc.capacity_factor, U.USD_2023 / U.year))
+
+    assert annual(pc.variable_operating_costs[0, "HCl"]) == pytest.approx(
+        20 * 0.10 * hours
+    )
+    assert list(pc.chemicals_list).count("HCl") == 1
+    assert V(pc.additional_chemicals_cost) > 0
+    power = V(fs.plant_rates.purchased_power[0])
+    model.fixture_power_kw.set_value(0)
+    assert power - V(fs.plant_rates.purchased_power[0]) == pytest.approx(7)
+    model.fixture_power_kw.set_value(7)
+    gate = V(pc.cost_of_production)
+    dry_rate = (
+        V(fs.carbonation.product_mol) * capacity * 1000 * costing.CARBONATE_KG_MOL
+    )
+    assert V(fs.crude_kg_h) == pytest.approx(dry_rate)
+    production = dry_rate * hours
+    if builder is plant.build:
+        assert V(fs.finishing_feed_t_y) == pytest.approx(production / 1000)
+        assert V(fs.finishing_gate_usd_t) == pytest.approx(gate * 1000)
+        delivered = V(model.obj)
+    model.fixture_hcl_kg_h.set_value(25)
+    costing._initialize_plant_om(pc)
+    assert annual(pc.variable_operating_costs[0, "HCl"]) == pytest.approx(
+        25 * 0.10 * hours
+    )
+    delta_gate = (25 - 20) * 0.10 * hours * 1.20 / production
+    assert V(pc.cost_of_production) - gate == pytest.approx(delta_gate)
+    if builder is plant.build:
+        assert V(fs.finishing_gate_usd_t) - gate * 1000 == pytest.approx(
+            delta_gate * 1000
+        )
+        assert V(model.obj) - delivered == pytest.approx(
+            delta_gate * V(fs.crude_kg_h / fs.decarbonation.cake.lce_kg_h)
+        )
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("missing", [(), ("Mg",), ("Ca", "Sr")])
+def test_custom_liquor_and_supported_ions_without_replay(monkeypatch, missing):
+    pytest.importorskip("epcsaft")
+    forbid_mars_hill_results(monkeypatch)
+    site = plant.BrineFeed.from_site()
+    feed = replace(
+        site,
+        name="Measured water",
+        water_kg_per_l=0.95,
+        ions_mg_l=site.ions_mg_l | dict.fromkeys(missing, 0.0),
+    )
+    if missing:
+        builder = plant.build_upstream
+    else:
+        from idaes.models.unit_models.flash import FlashData
+
+        if "phase_outlet_map" not in FlashData.CONFIG:
+            pytest.importorskip("epcsaft_pse")
+        builder = plant.build
+    model = builder(brine=feed, route=feeds.D2Route(physical_water=True))
+    fs = model.fs
+    recovery = model.recovery
+    projection = recovery.applicability.projection
+    assert model.case.physical_feed["raw_brine"]["assay"] is feed
+    assert model.case.physical_feed["route_projection"] is projection
+    assert recovery.applicability.closure == waters.charge_closure(feed)
+    assert projection.feed_water_mol_l == pytest.approx(0.95 / WATER)
+    assert V(fs.feed_mixer.raw_brine_state[0].flow_mol_comp["water"]) == pytest.approx(
+        0.95 / WATER
+    )
+    receiver = fs.cleanup.mixer.strip_liquor_state[0].flow_mol_comp
+    for key in ("H2O", "Cl", "Li", "Na", "Mg", "Ca", "Sr"):
+        amount = (
+            recovery.liquor.water_mol_h
+            if key == "H2O"
+            else recovery.liquor.species_mol_h.get(key, 0)
+        )
+        assert V(receiver[key]) == pytest.approx(
+            V(amount) / recovery.liquor.raw_l_h, rel=1e-8, abs=1e-12
+        )
+    assert V(fs.cleanup.unconsumed_hcl_mol) == pytest.approx(
+        V(recovery.liquor.species_mol_h["H"]) / recovery.liquor.raw_l_h, rel=1e-8
+    )
+    assert V(receiver["Li"]) > 0
+    assert V(receiver["Mg"]) > 0 if "Mg" not in missing else "Mg" not in fs.strip.metals
+    assert V(receiver["Ca"]) > 0 if "Ca" not in missing else "Ca" not in fs.strip.metals
+    if "Sr" in missing:
+        assert "Sr" not in projection.lumped
+    check_solvent_purchases(model)
+    check_d2_aqueous_balance(model)
+    # A change upstream reaches the cleanup equation without copying the value.
+    li = fs.strip.metals["Li"]
+    ion = fs.strip.aqueous_out["lithium-cation"]
+    before = V(li)
+    ion.set_value(before * 1.02)
+    assert V(recovery.liquor.species_mol_h["Li"]) == pytest.approx(
+        before * 1.02 * recovery.liquor.raw_l_h
+    )
+    assert V(fs.cleanup.strip_liquor["Li"].body) == pytest.approx(-before * 0.02)
+
+
+def forbid_mars_hill_results(monkeypatch):
+    original = Path.open
+
+    def open_input(path, *args, **kwargs):
+        assert path.name != "mars_hill_design_record.json"
+        assert "/results/full_process/" not in path.as_posix()
+        assert path.name != "five_water_battery_grade.csv"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_input)
+
+
+@pytest.mark.component
+def test_held_route_retains_strontium_without_figiel_packet(monkeypatch):
+    pytest.importorskip("epcsaft")
+    # Held fig7_exchange_start0.json, Li/Mg/Ca fit with the tied Ca/Sr constants.
+    fit = (6.134910346779055, 5.749823735306671, 4.821512259266022)
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Held selection reached the Figiel packet")
+
+    monkeypatch.setattr(feeds.species, "packet_directory", forbidden)
+    route = feeds.D2Route(solvent="D2EHDTPA-Held", ln_K_Li_Mg_Ca=fit)
+    model = plant.build_upstream(route=route)
+    projection = model.recovery.applicability.projection
+    assert model.case.packet_id is None
+    assert projection.calibration["ln_K_Li_Mg_Ca"] == fit
+    assert "Sr" not in projection.lumped
+    assert "strontium-cation" in model.fs.aqueous_properties.component_list
+    sr = model.recovery.liquor.species_mol_h["Sr"]
+    assert V(sr) > 0
+    assert V(
+        model.fs.cleanup.mixer.strip_liquor_state[0].flow_mol_comp["Sr"]
+    ) == pytest.approx(V(sr) / model.recovery.liquor.raw_l_h)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"strip_fractions": {"Li": 1.0}},
+        {"strip_hcl_limit_mol_l": 0.4},
+        {"modifier_volume_fractions": {"octanol_1": 0.08}},
+        {"entrainment_l_per_l": 0.00012},
+        {"entrainment_l_per_l": 0.0},
+    ],
+)
+def test_d2_operating_overrides_change_live_equations(options):
+    pytest.importorskip("epcsaft")
+    model = plant.build_upstream(route=feeds.D2Route(**options))
+    fs, recovery = model.fs, model.recovery
+    strip = fs.strip
+    if "strip_fractions" in options:
+        inlet = strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp
+        expected = options["strip_fractions"]["Li"]
+        assert V(inlet["lib2a"]) > 0
+        assert V(strip.metals["Li"] / inlet["lib2a"]) == pytest.approx(expected)
+        assert V(strip.organic_out["lib2a"]) == pytest.approx(0, abs=1e-12)
+    if "strip_hcl_limit_mol_l" in options:
+        fixed_flow = V(strip.preparation["outlet_volume_l"])
+        observed_cap = V(strip.acid_mol - strip.acid_strength.body)
+        assert observed_cap == pytest.approx(
+            fixed_flow * options["strip_hcl_limit_mol_l"]
+        )
+        assert observed_cap > fixed_flow * 0.3
+    if "modifier_volume_fractions" in options:
+        density = accounts.BASIS["octanol_1"]["density_kg_L"]
+        fraction = options["modifier_volume_fractions"]["octanol_1"]
+        total_volume = V(sum(recovery.costing.working_volumes_m3.values()))
+        assert V(recovery.costing.first_fill["1_octanol"].mass_kg) == pytest.approx(
+            total_volume * 1000 * density * fraction
+        )
+        entrained_l = model.case.process_assumptions["entrainment_l_per_l"] * (
+            V(fs.aqueous_volume) + V(strip.preparation["outlet_volume_l"])
+        )
+        assert V(fs.losses["octanol_1_entrainment"]) == pytest.approx(
+            entrained_l * density * fraction
+        )
+    if "entrainment_l_per_l" in options:
+        coefficient = options["entrainment_l_per_l"]
+        raffinate = recovery.side_streams["raffinate_entrained_organic"].components
+        stages = len(fs.stages)
+        assert V(raffinate["diluent"]) == pytest.approx(
+            coefficient
+            * V(
+                fs.aqueous_volume
+                * fs.stage[stages].outlet["diluent"]
+                / fs.design.organic_volume
+            )
+            * recovery.liquor.raw_l_h,
+            abs=1e-12,
+        )
+        assert V(fs.organic_recycle.strip_entrained_volume_l) == pytest.approx(
+            coefficient * V(strip.preparation["outlet_volume_l"])
+        )
+        check_solvent_purchases(model)
+        if not coefficient:
+            assert all(V(n) == 0 for n in raffinate.values())
+            assert V(fs.organic_recycle.fresh_acid_form_sites) == pytest.approx(
+                0, abs=1e-12
+            )
+            assert V(recovery.costing.aqueous_dissolution_kg_h["BuPhen"]) > 0
+
+
+def check_d2_aqueous_balance(model):
+    """Reconcile the extracted elements, strip acid and process water on the raw-litre basis."""
+    from prommis.produced_water.thermodynamics.d2ehdtpa_buphen_reactions import (
+        ION,
+        MOIETIES,
+    )
+
+    fs, result = model.fs, model.recovery
+    q = result.liquor.raw_l_h
+    inlet = fs.feed_mixer.mixed_state[0].flow_mol_comp
+    raff = result.side_streams["raffinate"].components
+    organic = [
+        result.side_streams[key].components
+        for key in ("raffinate_entrained_organic", "strip_entrained_organic")
+    ]
+
+    for element in ("Li", "Na", "Mg", "Ca", "Sr", "Cl"):
+        species = ION[element][0]
+        if species not in inlet:
+            continue
+        entering = V(inlet[species])
+        transferred = V(result.liquor.species_mol_h.get(element, 0)) / q
+        if element == "Na":
+            entering += V(fs.organic_recycle.regeneration_naoh)
+        if element == "Cl":
+            entering += V(fs.strip.acid_mol)
+        losses = (
+            sum(
+                V(n) * MOIETIES[element].get(s, 0)
+                for out in organic
+                for s, n in out.items()
+            )
+            / q
+        )
+        residual = entering - V(raff[species]) / q - transferred - losses
+        assert abs(residual) <= 1e-12 + 1e-8 * abs(entering)
+    assert V(raff["water"]) / q == pytest.approx(V(inlet["water"]), rel=1e-8)
+    prepared = fs.strip.preparation
+    strip_water = V(prepared["fresh_dilution_water_kg"] + prepared["stock_water_kg"])
+    assert V(result.liquor.water_mol_h) * WATER / q == pytest.approx(
+        strip_water, rel=1e-8
+    )
+
+
+def check_solvent_purchases(model):
+    """Reconcile material and purchasing boundaries independently of the account expressions."""
+    from prommis.produced_water.thermodynamics.d2ehdtpa_buphen_reactions import MOIETIES
+
+    fs, result = model.fs, model.recovery
+    q = result.liquor.raw_l_h
+    sinks = [
+        result.side_streams[name].components
+        for name in (
+            "raffinate_entrained_organic",
+            "strip_entrained_organic",
+        )
+    ]
+    makeup = fs.organic_recycle.makeup_mixer.makeup_state[0].flow_mol_comp
+    for ligand, moiety, species in (("D2EHDTPA", "A", "ha"), ("BuPhen", "B", "buphen")):
+        stoich = MOIETIES[moiety] | ({"ha": 1} if moiety == "A" else {})
+        lost_mol_h = sum(
+            V(n) * stoich.get(s, 0) for stream in sinks for s, n in stream.items()
+        )
+        residual = V(makeup[species]) - lost_mol_h / q
+        inlet = sum(
+            V(fs.boundary[s]) * stoich.get(s, 0)
+            for s in fs.organic_properties.component_list
+        )
+        assert abs(residual) <= 1e-12 + 1e-8 * abs(inlet)
+        mass = accounts.MOLAR_MASS_KG_MOL[ligand]
+        purchase = mass * lost_mol_h
+        if ligand == "BuPhen":
+            free = V(
+                fs.stage[len(fs.stages)].outlet["buphen"] / fs.design.organic_volume
+            )
+            dissolved = (
+                q
+                * V(fs.aqueous_volume)
+                * free
+                * mass
+                / accounts.BUPHEN_ORGANIC_AQUEOUS_PARTITION
+            )
+            assert V(result.costing.aqueous_dissolution_kg_h[ligand]) == pytest.approx(
+                dissolved, rel=1e-8
+            )
+            purchase += dissolved
+        price = costing.PRICES[ligand]
+        pc = fs.plant_costing
+        assert V(fs.plant_rates.component(ligand)[0]) == pytest.approx(
+            purchase, rel=1e-8, abs=1e-10
+        )
+        assert V(
+            U.convert(
+                pc.variable_operating_costs[0, ligand] * pc.capacity_factor,
+                U.USD_2023 / U.year,
+            )
+        ) == pytest.approx(
+            purchase * price * model.plant_inputs["operating_hours"], rel=1e-8, abs=1e-6
+        )

@@ -123,20 +123,26 @@ def test_capacity_sizing_and_absolute_finishing_closure(capacity_m3_h):
         optimum = pw.optimize_model(model)
         assert optimum["dof"] == 10
         assert optimum["total_usd_t"] < square["total_usd_t"]
-    makeup = model.fs.bicarbonation.water_makeup_mol_h
-    makeup.set_value(makeup.expr + 0.03)
     log = (
         "Dual infeasibility: 0 0\n"
         "Constraint violation: 0 0\n"
         "Complementarity: 0 0\n"
         "Number of Iterations....: 0"
     )
+    _, _, before = model.report_solution(log)
+    assert abs(before["finishing_loop_mass_g_h"]) <= finishing.LOOP_MASS_TOL_G_H
+    makeup = model.fs.bicarbonation.water_makeup_mol_h
+    makeup.set_value(makeup.expr + 0.03)
     row, _, diagnostics = model.report_solution(log)
-    assert diagnostics["finishing_loop_mol_h"]["H"] == pytest.approx(-0.06, abs=1e-6)
-    assert diagnostics["finishing_loop_mass_g_h"] == pytest.approx(-0.54045, abs=1e-5)
-    assert diagnostics["finishing_loop_mol_per_raw_l"]["H"] == pytest.approx(
-        -0.06 / (1000 * capacity_m3_h), rel=1e-5, abs=0
-    )
+    assert diagnostics["finishing_loop_mol_h"]["H"] - before["finishing_loop_mol_h"][
+        "H"
+    ] == pytest.approx(-0.06, abs=1e-6)
+    assert diagnostics["finishing_loop_mass_g_h"] - before[
+        "finishing_loop_mass_g_h"
+    ] == pytest.approx(-0.54045, abs=1e-5)
+    assert diagnostics["finishing_loop_mol_per_raw_l"]["H"] - before[
+        "finishing_loop_mol_per_raw_l"
+    ]["H"] == pytest.approx(-0.06 / (1000 * capacity_m3_h), rel=1e-5, abs=0)
     assert set(finishing.failed_checks(row, diagnostics)) == {
         "finishing loop element balance",
         "finishing loop mass balance",

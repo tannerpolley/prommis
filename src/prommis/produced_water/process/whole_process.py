@@ -26,6 +26,16 @@ from prommis.solvent_extraction.solvent_extraction import (
 # The developer walkthrough supplies the strip and regeneration constructors here.
 
 
+__all__ = [
+    "Arc",
+    "Mixer",
+    "Separator",
+    "SolventExtraction",
+    "Translator",
+    "connect_cleanup",
+]
+
+
 def connect_cleanup(fs, recovery, assumptions):
     """Translate hourly amounts to the cleanup units' per-raw-litre basis."""
     liquor = recovery.liquor
