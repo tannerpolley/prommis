@@ -472,3 +472,57 @@ def check_solvent_purchases(model):
         ) == pytest.approx(
             purchase * price * model.plant_inputs["operating_hours"], rel=1e-8, abs=1e-6
         )
+
+
+@pytest.mark.component
+def test_explicit_d2_route_applies_plant_unit_price_overrides():
+    pytest.importorskip("epcsaft")
+    from idaes.models.unit_models.flash import FlashData
+
+    builders = [plant.build_upstream]
+    if "phase_outlet_map" in FlashData.CONFIG:
+        builders.append(plant.build)
+    for builder in builders:
+        model = builder(
+            route=feeds.D2Route(),
+            objective_inputs={"unit_prices": {"BuPhen": 35.0}},
+        )
+        pc = model.fs.plant_costing
+        hours = model.plant_inputs["operating_hours"]
+        assert V(
+            U.convert(
+                model.recovery.costing.purchases["BuPhen"].price, U.USD_2023 / U.kg
+            )
+        ) == pytest.approx(35.0, rel=1e-8)
+        assert V(
+            model.recovery.costing.first_fill["BuPhen"].price_usd_kg
+        ) == pytest.approx(35.0, rel=1e-8)
+        assert V(
+            U.convert(
+                pc.variable_operating_costs[0, "BuPhen"] * pc.capacity_factor,
+                U.USD_2023 / U.year,
+            )
+        ) == pytest.approx(
+            V(model.fs.plant_rates.component("BuPhen")[0]) * 35.0 * hours,
+            rel=1e-8,
+            abs=1e-6,
+        )
+        assert V(U.convert(pc.additional_chemicals_cost, U.USD_2023)) == pytest.approx(
+            sum(
+                V(item.mass_kg) * (35.0 if name == "BuPhen" else V(item.price_usd_kg))
+                for name, item in model.recovery.costing.first_fill.items()
+            ),
+            rel=1e-8,
+        )
+        pinned = builder(
+            route=feeds.D2Route(unit_prices={"BuPhen": 50.0}),
+            objective_inputs={"unit_prices": {"BuPhen": 35.0}},
+        )
+        assert V(
+            U.convert(
+                pinned.recovery.costing.purchases["BuPhen"].price, U.USD_2023 / U.kg
+            )
+        ) == pytest.approx(50.0, rel=1e-8)
+        assert V(
+            pinned.recovery.costing.first_fill["BuPhen"].price_usd_kg
+        ) == pytest.approx(50.0, rel=1e-8)

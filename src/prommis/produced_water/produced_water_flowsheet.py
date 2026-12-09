@@ -318,7 +318,7 @@ def build_upstream(
     benchmark recipe for the default assay and solvent. Capacity changes resize
     the equipment on that chemistry basis.
     """
-    from prommis.produced_water.process.feeds import resolve_brine
+    from prommis.produced_water.process.feeds import D2Route, resolve_brine
 
     if route is not None and (
         solvent is not None
@@ -350,6 +350,9 @@ def build_upstream(
                 and design_point is None
             ),
         )
+    elif isinstance(route, D2Route) and (objective_inputs or {}).get("unit_prices"):
+        route_prices = objective_inputs["unit_prices"] | dict(route.unit_prices or {})
+        route = replace(route, unit_prices=route_prices)
     feed = resolve_brine(site if brine is None else brine)
     if not math.isfinite(capacity_m3_h) or capacity_m3_h <= 0:
         raise ValueError("Plant capacity must be finite and positive")
