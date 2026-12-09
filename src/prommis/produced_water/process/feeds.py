@@ -240,9 +240,7 @@ def extraction_feed(
         raise accounts.OutsideDomain(
             missing_analyte_diagnostic({"Li": brines.NOT_REPORTED})
         )
-    closure = brine.get("charge_closure")
-    reported_li = closure.reported_mol_l.get("Li") if closure is not None else None
-    if mol["Li"] == 0 or reported_li == 0:
+    if mol["Li"] == 0:
         accounts.extractor_inlet_lithium(
             0, accounts.CALIBRATED_RANGE, recycled_li_fraction=0.0
         )
@@ -408,6 +406,10 @@ class D2Route:
         feed = resolve_brine(feed)
         if gaps := required_analyte_gaps(feed):
             raise accounts.OutsideDomain(missing_analyte_diagnostic(gaps))
+        if isinstance(feed, brines.BrineFeed) and feed.ions_mg_l.get("Li") == 0:
+            accounts.extractor_inlet_lithium(
+                0, accounts.CALIBRATED_RANGE, recycled_li_fraction=0.0
+            )
         raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
         return self._project_record(raw, _retained_candidate())["route_projection"]
 
@@ -463,13 +465,11 @@ class D2Route:
         else:
             raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
             closure = raw.get("charge_closure")
-            reported_li = (
-                closure.reported_mol_l.get("Li") if closure is not None else None
+            li = (
+                0.0
+                if isinstance(feed, brines.BrineFeed) and li == 0
+                else raw["mol"]["Li"]
             )
-            if li != 0 and reported_li != 0:
-                li = raw["mol"]["Li"]
-            else:
-                li = 0.0
             diagnostic = stage_diagnostic
             if diagnostic is None:
                 try:

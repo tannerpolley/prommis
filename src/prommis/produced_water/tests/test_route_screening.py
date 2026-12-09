@@ -201,6 +201,19 @@ def test_legacy_molar_inventory_controls_screening():
     assert result.disposition == "outside_domain"
     assert result.details["fresh_li_mg_l"] == 0.0
     assert result.closure is raw["charge_closure"]
+    zero_raw = plant.BrineFeed(
+        "zero-base", {"Li": 0.0, "Na": 2300.0, "Cl": 4000.0, "Ca": 0.0, "Mg": 0.0}
+    ).to_raw_feed()
+    override = zero_raw | {
+        "mol": zero_raw["mol"] | {"Li": 0.025, "Cl": zero_raw["mol"]["Cl"] + 0.025}
+    }
+    admitted = feeds.D2Route().screen(override)
+    assert admitted.disposition == "inside_domain"
+    assert admitted.details["fresh_li_mg_l"] == pytest.approx(
+        0.025 * 1000.0 * waters.MOLAR_MASS["Li"]
+    )
+    assert admitted.projection is not None
+    assert feeds.D2Route().project(override).model_mol_l["Li"] == pytest.approx(0.025)
     missing = feeds.D2Route().screen(
         {"mol": {"Li": raw["mol"]["Li"], "Na": 0.0, "Ca": 0.0}}
     )
