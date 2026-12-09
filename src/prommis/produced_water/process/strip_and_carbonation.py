@@ -48,10 +48,16 @@ def connect(fs, assumptions, retained):
 
     water = brines.WATER_MOLAR_MASS_KG
     liquor_properties(fs)
+    concentrate = fs.concentration.concentrate_state[0].flow_mol_comp
+    salt_anchor = (
+        value(concentrate["Cl"] / (concentrate["H2O"] * water))
+        if retained is None
+        else retained["mother_nacl_mol_kg"]
+    )
     fs.carbonation_properties = params = carbonation.EpcsaftCarbonationParameterBlock(
         temperature=float(assumptions["carbonation_temperature_k"]),
         fit=carbonation.fit_filename(assumptions),
-        nacl_mol_kg=float(retained["mother_nacl_mol_kg"]),
+        nacl_mol_kg=salt_anchor,
         molar_mass_kg_mol=fs.liquor_properties.config.molar_mass_kg_mol,
     )
     fs.carbonation = Block()
@@ -152,28 +158,38 @@ def seed_equilibrium(fs):
         state.seed_equilibrium()
 
 
-def initialize(fs, retained, recycle, *, feed_derived=False):
+def initialize(fs, retained, recycle):
     """Initialize the common recycle loop from its closed-form material balance."""
+    from prommis.produced_water.process import carbonation
+
     carbon, water = fs.carbonation, brines.WATER_MOLAR_MASS_KG
-    mother = dict(
-        retained["mother_liquor_mol"],
-        H2O=retained["reactor_water_kg"] / water,
-        Cl=retained["mother_nacl_mol_kg"] * retained["reactor_water_kg"],
-    )
-    product = retained["product_li2co3_mol"]
     concentrate = {
         e: value(v) for e, v in carbon.mixer.concentrate_state[0].flow_mol_comp.items()
     }
-    if feed_derived:
-        # Nonvolatile water and chloride leave only through the purge.
-        scale = concentrate["Li"] / (2 * product + retained["mother_purge_mol"]["Li"])
-        mother = {e: n * scale for e, n in mother.items()}
-        for e in ("H2O", "Cl"):
-            mother[e] = concentrate[e] / (1 - recycle)
-        product *= scale
-        carbonate = product + (1 - recycle) * mother["C"] - concentrate["C"]
-        mother["Na"] = (concentrate["Na"] + 2 * carbonate) / (1 - recycle)
+    if retained is None:
+        purge_fraction = 1 - recycle
+        purge_water = concentrate["H2O"] * water
+        salt = concentrate["Cl"] / purge_water
+        saturation = carbonation.FEED_LI2CO3_MOL_KG - value(
+            fs.carbonation_properties.solid_mol_kg(salt)
+        )
+        purge_li = 2 * saturation * purge_water
+        purge_carbon = (carbonation.EXCESS_CARBONATE_MOL_KG + saturation) * purge_water
+        product = (concentrate["Li"] - purge_li) / 2
+        carbonate = product + purge_carbon - concentrate["C"]
+        purge = concentrate | {
+            "Li": purge_li,
+            "Na": concentrate["Na"] + 2 * carbonate,
+            "C": purge_carbon,
+        }
+        mother = {e: n / purge_fraction for e, n in purge.items()}
     else:
+        mother = dict(
+            retained["mother_liquor_mol"],
+            H2O=retained["reactor_water_kg"] / water,
+            Cl=retained["mother_nacl_mol_kg"] * retained["reactor_water_kg"],
+        )
+        product = retained["product_li2co3_mol"]
         carbonate = product + retained["mother_purge_mol"]["C"] - concentrate["C"]
     soda = {"H2O": 0.0, "Li": 0.0, "Na": 2 * carbonate, "Cl": 0.0, "C": carbonate}
     feed = {e: concentrate[e] + soda[e] + recycle * mother[e] for e in LIQUOR}
@@ -287,7 +303,7 @@ def condition(stream):
     }
 
 
-def mix(model, fraction, initial, *, seed_li_scale=None):
+def mix(model, fraction, purge):
     """Return part of the carbonation purge, acidified with HCl, to the raw brine feed.
 
     The Separator takes the returned fraction, the Translator carries the HCl conditioning from
@@ -350,13 +366,6 @@ def mix(model, fraction, initial, *, seed_li_scale=None):
         source=fs.feed_mixer.outlet, destination=fs.extraction.mscontactor.aqueous_inlet
     )
 
-    # Scale the retained purge estimate on the fresh-feed lithium basis.
-    purge = initial["mother_purge_mol"] | {
-        "Cl": initial["mother_nacl_mol_kg"] * initial["fresh_water_kg"],
-        "H2O": initial["fresh_water_kg"] / brines.WATER_MOLAR_MASS_KG,
-    }
-    if seed_li_scale is not None:
-        purge = {e: n * seed_li_scale for e, n in purge.items()}
     splitter = loop.splitter
     splitter.split_fraction[0, "returned"].set_value(fraction)
     splitter.split_fraction[0, "waste"].set_value(1 - fraction)
@@ -424,4 +433,4 @@ def split(fs):
     loop.purge = Arc(
         source=fs.carbonation.splitter.purge, destination=loop.splitter.inlet
     )
-    TransformationFactory("network.expand_arcs").apply_to(loop)
+    TransformationFactory("network.expand_arcs").apply_to(fs)

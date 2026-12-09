@@ -22,7 +22,7 @@ import pytest
 
 from prommis.produced_water import produced_water_flowsheet as pw
 from prommis.produced_water.finishing import finishing
-from prommis.produced_water.process import costing, design
+from prommis.produced_water.process import costing
 
 pytest.importorskip("epcsaft")
 
@@ -53,9 +53,7 @@ def solve_square(model):
 
 @pytest.mark.component
 def test_feed_derived_stage_profile_for_feed_without_potassium():
-    _, record = design.selected_plants()["MarsHill", "all_data"]
-    job = dict(record["candidate"], site="Westmoreland")
-    model, _, _ = design.build_d2(job, record, custom=True)
+    model = pw.build_upstream(site="Westmoreland")
 
     # The Westmoreland assay reports 117 mg/L lithium and no potassium.
     assert model.case.feeds[0]["lithium-cation"] == pytest.approx(0.117 / 6.941)

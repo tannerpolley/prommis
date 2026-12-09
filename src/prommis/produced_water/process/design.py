@@ -15,7 +15,6 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from prommis.produced_water.paths import REPO_ROOT
-from prommis.produced_water.process import waters as brines
 
 # --- Retained Mars Hill design record ---
 
@@ -23,23 +22,9 @@ from prommis.produced_water.process import waters as brines
 MARS_HILL_RECORD = REPO_ROOT / "mars_hill/mars_hill_design_record.json"
 
 
-def selected_plants():
-    """Return the retained Mars Hill D2EHDTPA/BuPhen design record."""
-    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import (
-        CALIBRATED_RANGE,
-    )
-
-    record = json.loads(MARS_HILL_RECORD.read_text(encoding="utf-8"))
-    # The retained state has a wider stage-count range. Use today's solvent bounds.
-    candidate = record["candidate"]
-    candidate["design_range"].update(
-        bounds=CALIBRATED_RANGE["bounds"].copy(),
-        sites_mol_l=CALIBRATED_RANGE["sites_mol_l"],
-        strip_aqueous_to_organic_bounds=candidate["strip_aqueous_to_organic_bounds"],
-    )
-    return {
-        ("MarsHill", "all_data"): ({"water": "MarsHill", "fit": "all_data"}, record)
-    }
+def mars_hill_replay():
+    """Read the attained Mars Hill benchmark state and installed equipment."""
+    return json.loads(MARS_HILL_RECORD.read_text(encoding="utf-8"))
 
 
 def d2_case():
@@ -176,104 +161,3 @@ def case_assumptions(case):
     source = REPO_ROOT / "reference/thermodynamics/carbonation_process_inputs.json"
     inputs = json.loads(source.read_text(encoding="utf-8"))
     return inputs["shared"] | inputs[case]
-
-
-def _interpolated(rows, n):
-    """Sample `n` stage rows from a retained profile of another stage count."""
-    return [rows[round(k * (len(rows) - 1) / max(n - 1, 1))] for k in range(n)]
-
-
-def build_d2(
-    job,
-    retained,
-    *,
-    brine=None,
-    custom=False,
-    model=None,
-    physical_water=False,
-    feed_record=None,
-):
-    """Build the D2EHDTPA/BuPhen extraction cascade and connect the strip recycle.
-
-    When ``brine`` is supplied (or ``custom=True``), the cascade initializes from the
-    user-supplied brine composition and solvent parameters instead of requiring an
-    exact match to the retained Mars Hill record.
-    """
-    from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
-    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2
-    from prommis.produced_water.extraction import stage
-    from prommis.produced_water.process import whole_process as full_process
-
-    raw = feed_record["raw_brine"] if feed_record is not None else brine
-    if raw is None:
-        raw = brines.raw_feed(job["site"])
-    if not custom and any(
-        retained["candidate"][key] != job[key] for key in ("site", "solvent", "case")
-    ):
-        raise ValueError("Fixed design and candidate conditions differ")
-    from prommis.produced_water.process.feeds import d2_assumptions
-
-    assumptions = d2_assumptions(job["case"], job["process_assumptions"]) | {
-        "strip_aqueous_to_organic": job["strip_aqueous_to_organic"]
-    }
-    if custom and "fixed_design" not in job:
-        job["fixed_design"] = accounts.square_recipe(
-            raw["mol"]["Li"], job["design_range"], job["stages"]
-        )
-    settings = job.get("fixed_design", {})
-    if "strip_aqueous_to_organic" in settings:
-        assumptions["strip_aqueous_to_organic"] = settings["strip_aqueous_to_organic"]
-    fixed = {
-        k: settings.get(k, retained["fixed_design"][k])
-        for k in ("B", "S", "O_A", "Sr_decade")
-    }
-    fresh_li = raw["mol"]["Li"]
-    ratio = fixed["O_A"]
-    design = dict(
-        fixed,
-        site_basis_li_mol_l=fresh_li,
-        ln_K_Li_Mg_Ca=job["d2_aqueous"]["ln_k"],
-    )
-    anchor = design
-    if custom:
-        anchor = design | {
-            "site_basis_li_mol_l": fresh_li / (1 - accounts.RECYCLED_LI_FRACTION)
-        }
-    else:
-        minimum, maximum = job["design_range"]["sites_mol_l"]
-        if not minimum <= fixed["S"] * fresh_li / ratio <= maximum:
-            sites = retained["sites_mol_l_organic"]
-            anchor = design | {"site_basis_li_mol_l": sites * ratio / fixed["S"]}
-    model = d2.build_flowsheet(
-        raw if feed_record is None else feed_record,
-        solvent=job["solvent"],
-        scope=job["scope"],
-        stages=job["stages"],
-        scenario=anchor,
-        design_range=job["design_range"],
-        raffinate_entrainment_l=assumptions["entrainment_l_per_l"],
-        packet_id=job["d2_aqueous"]["packet"],
-        aqueous_return=True,
-        model=model,
-        physical_water=physical_water,
-    )
-    model.case.name = job["case"]
-    if anchor is not design:
-        model.case.design["site_basis_li_mol_l"] = design["site_basis_li_mol_l"]
-    if custom:
-        profiles = [d2.single_contact_profile(model, anchor)] * job["stages"]
-    else:
-        profiles = [
-            row["outlet_mol_per_raw_l"]
-            for row in _interpolated(retained["stages"], job["stages"])
-        ]
-    stage.initialize(model, profiles)
-    d2.decisions(model, organic_recycle=True)
-    full_process.connect_strip(
-        model,
-        job["case"],
-        assumptions,
-        job["design_range"]["strip_aqueous_to_organic_bounds"],
-    )
-    stage.initialize(model, profiles)
-    return model, raw, assumptions

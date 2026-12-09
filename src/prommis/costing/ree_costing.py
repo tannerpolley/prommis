@@ -190,11 +190,12 @@ class REECostingData(QGESSCostingData):
                 + 1  # added this
             )
 
-    def build_REE_process_costs(self, **kwargs):
+    def build_REE_process_costs(self, *, preserve_resource_prices=False, **kwargs):
         """
         Wrapper method for building PrOMMiS REE process costs.
 
-        Passes to QGESS build_process_costs() and sets some defaults
+        Passes to QGESS build_process_costs() and sets some defaults.
+        Set preserve_resource_prices to give supplied prices priority over the REE catalog.
         """
 
         # TODO change to use additional dictionary arguments instead of looping through prices
@@ -207,8 +208,12 @@ class REECostingData(QGESSCostingData):
             # do some type checking before appending the REE default resource prices
             if not isinstance(kwargs["resource_prices"], dict):
                 raise TypeError("Dictionary of resource prices must be a dict object.")
-            for k in REE_resource_prices:
-                kwargs["resource_prices"][k] = REE_resource_prices[k]
+            if preserve_resource_prices:
+                kwargs["resource_prices"] = (
+                    REE_resource_prices | kwargs["resource_prices"]
+                )
+            else:
+                kwargs["resource_prices"].update(REE_resource_prices)
 
         REE_sale_prices = load_default_sale_prices()
 

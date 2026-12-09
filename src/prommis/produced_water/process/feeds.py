@@ -8,8 +8,9 @@
 
 import json
 import math
+import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
 from prommis.produced_water.paths import REPO_ROOT
@@ -409,7 +410,11 @@ def extraction_feed(
 
 @dataclass(frozen=True)
 class D2Route:
-    """D2EHDTPA/BuPhen screening on the estimated mixed-inlet lithium basis."""
+    """Integrated D2EHDTPA/BuPhen recovery on the estimated mixed-inlet lithium basis.
+
+    Modifier overrides use the nominal diluent volume for inventory and losses.
+    The equilibrium fit retains its calibrated formulation.
+    """
 
     solvent: str = "D2EHDTPA-Figiel"
     stages: int = 4
@@ -424,8 +429,27 @@ class D2Route:
     modifier_volume_fractions: dict[str, float] | None = None
     unit_prices: dict[str, float] | None = None
     case: str = "base"
+    replay_mars_hill: bool = False
     name = D2_ROUTE_NAME
     required_analytes = D2_REQUIRED_ANALYTES
+
+    def build(self, model, feed, *, raw_l_h, square=False, square_solver=None):
+        """Screen once and build the selected D2 recovery process on a supported assay."""
+        applicability, projected = self.screen_feed(feed, integrated=True)
+        if diagnostic := applicability.details["diagnostic"]:
+            raise accounts.OutsideDomain(diagnostic)
+        if applicability.disposition == "exploratory":
+            warnings.warn(
+                "The selected stage count or design range extends beyond the calibrated "
+                "D2EHDTPA/BuPhen range. The resulting plant estimates are exploratory.",
+                UserWarning,
+                stacklevel=3,
+            )
+        from prommis.produced_water.extraction.d2ehdtpa_buphen_route import build
+
+        return build(
+            self, model, applicability, projected, raw_l_h, square, square_solver
+        )
 
     def _project_record(self, raw, candidate, chemistry=None):
         packet = (
@@ -442,9 +466,19 @@ class D2Route:
                 ),
             )
         )
-        return extraction_feed(
+        result = extraction_feed(
             raw, self.solvent, physical_water=self.physical_water, packet_id=packet
         )
+        if chemistry is not None:
+            projection = result["route_projection"]
+            result["route_projection"] = replace(
+                projection,
+                calibration=projection.calibration
+                | {
+                    "ln_K_Li_Mg_Ca": tuple(chemistry["ln_k"]),
+                },
+            )
+        return result
 
     def project(self, feed):
         """Return the D2 equilibrium inventory and its changes from the physical feed."""
@@ -578,7 +612,9 @@ class D2Route:
                 )
             projection_record = self._project_record(raw, candidate, chemistry)
             projection_record.update(
-                recovery_chemistry=chemistry, recovery_assumptions=assumptions
+                recovery_chemistry=chemistry,
+                recovery_assumptions=assumptions,
+                recovery_design_range=limits,
             )
             limits_notes.extend(projection_record["labels"])
 

@@ -10,7 +10,6 @@ import subprocess
 import sys
 import warnings
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 
@@ -324,6 +323,20 @@ with warnings.catch_warnings(record=True) as caught:
         for builder in (plant.build, plant.build_upstream, plant.build_extraction_cascade):
             rejects(lambda: builder(site="115557", solvent=system), "positive integer")
         assert "positive integer" in plant.operating_window("115557", solvent=system)["diagnostic"]
+    for coefficient in (-1, float("nan"), float("inf")):
+        for options in (
+            dict(solvent=plant.SolventSystem(entrainment_l_per_l=coefficient)),
+            dict(route=D2Route(entrainment_l_per_l=coefficient)),
+        ):
+            for builder in (plant.build_upstream, plant.build):
+                model = pe.ConcreteModel()
+                try:
+                    builder(model, **options)
+                except ValueError as exc:
+                    assert "L organic/L aqueous must be finite and nonnegative" in str(exc)
+                else:
+                    raise AssertionError("Expected entrainment preflight refusal")
+                assert not model.component_map()
     no_recycle(caught)
 
 assert "prommis.produced_water.extraction.d2ehdtpa_buphen_stage" not in sys.modules
@@ -338,24 +351,30 @@ assert "prommis.produced_water.finishing.unified_flowsheet" not in sys.modules
 @pytest.mark.component
 def test_integrated_six_stage_and_explicit_packet_handoff(monkeypatch):
     pytest.importorskip("epcsaft")
-    from prommis.produced_water.finishing import unified_flowsheet
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage
 
     assay = plant.BrineFeed.from_site("MarsHill")
+    original = d2ehdtpa_buphen_stage.build_flowsheet
+    calls = []
 
-    def build_stub(model, **kwargs):
-        assert model is None
+    def build_stage(feed, **kwargs):
+        calls.append(feed)
         assert kwargs["stages"] == 6
-        assert kwargs["solvent"].packet_id == FIGIEL
-        feed = kwargs["feed_record"]
-        assert feed["raw_brine"] is kwargs["brine"]
+        assert kwargs["packet_id"] == FIGIEL
         assert feed["raw_brine"]["assay"] is assay
-        return SimpleNamespace(case=SimpleNamespace(physical_feed=feed)), {}
+        assert (
+            kwargs["scenario"]["ln_K_Li_Mg_Ca"]
+            == feeds.extraction_chemistry("D2EHDTPA-Figiel", packet_id=FIGIEL)["ln_k"]
+        )
+        return original(feed, **kwargs)
 
-    monkeypatch.setattr(unified_flowsheet, "build_upstream", build_stub)
+    monkeypatch.setattr(d2ehdtpa_buphen_stage, "build_flowsheet", build_stage)
     with pytest.warns(UserWarning, match="plant estimates are exploratory"):
         model = plant.build_upstream(
             brine=assay, stages=6, solvent=plant.SolventSystem(packet_id=FIGIEL)
         )
+    assert len(calls) == 1
+    assert len(model.fs.stages) == 6
     assert model.route_applicability.disposition == "exploratory"
     assert model.brine_window is model.route_applicability.details
     feed = model.case.physical_feed
@@ -389,6 +408,9 @@ def test_preprojected_stage_reconciles_packet_identity():
         == INTEGRATED
     )
 
+    scenario["ln_K_Li_Mg_Ca"] = feeds.extraction_chemistry(
+        "D2EHDTPA-Figiel", packet_id=FIGIEL
+    )["ln_k"]
     overridden = d2_stage.build_flowsheet(
         feed, solvent="D2EHDTPA-Figiel", stages=3, scenario=scenario, packet_id=FIGIEL
     )

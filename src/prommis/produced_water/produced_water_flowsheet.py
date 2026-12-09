@@ -60,10 +60,10 @@ Live solves require ``epcsaft >= 0.2.1``. The finishing fallback for released ID
 """
 
 import logging
+import math
 import os
 import re
 import tempfile
-import warnings
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import dataclass, field, replace
 from io import StringIO
@@ -127,23 +127,30 @@ def screen_routes(brine, routes=None):
     )
 
 
-def _screen_integrated(brine, solvent, physical_water, design_point):
+def _d2_route(system, physical_water, design_point, **options):
     from prommis.produced_water.process.feeds import D2Route
 
-    route = D2Route(
-        solvent=solvent.name,
-        stages=solvent.stages,
-        design_range=solvent.design_range,
+    return D2Route(
+        solvent=system.name,
+        stages=system.stages,
+        design_range=system.design_range,
         design_point=design_point,
         physical_water=physical_water,
-        packet_id=solvent.packet_id,
-        ln_K_Li_Mg_Ca=solvent.ln_K_Li_Mg_Ca,
-        entrainment_l_per_l=solvent.entrainment_l_per_l,
-        strip_fractions=solvent.strip_fractions,
-        strip_hcl_limit_mol_l=solvent.strip_hcl_limit_mol_l,
-        modifier_volume_fractions=solvent.modifier_volume_fractions,
+        packet_id=system.packet_id,
+        ln_K_Li_Mg_Ca=system.ln_K_Li_Mg_Ca,
+        entrainment_l_per_l=system.entrainment_l_per_l,
+        strip_fractions=system.strip_fractions,
+        strip_hcl_limit_mol_l=system.strip_hcl_limit_mol_l,
+        modifier_volume_fractions=system.modifier_volume_fractions,
+        unit_prices=system.unit_prices,
+        **options,
     )
-    return route.screen_feed(brine, integrated=True)
+
+
+def _screen_integrated(brine, solvent, physical_water, design_point):
+    return _d2_route(solvent, physical_water, design_point).screen_feed(
+        brine, integrated=True
+    )
 
 
 def operating_window(brine, *, solvent=None, physical_water=False, design_point=None):
@@ -294,56 +301,84 @@ def build_upstream(
     *,
     brine=None,
     site="MarsHill",
+    route=None,
     solvent=None,
     stages=None,
     capacity_m3_h=1000,
     square_start=False,
+    square_solver=None,
     design_point=None,
     physical_water=False,
+    objective_inputs=None,
 ):
-    """Build the upstream SX, strip, cleanup, MVR, and crude carbonation train onto ``model``.
+    """Attach a recovery route and shared crude-carbonate plant to a ConcreteModel.
 
-    Pass a Pyomo ``ConcreteModel`` (with or without an existing ``FlowsheetBlock`` at ``m.fs``)
-    or omit ``model`` to create one automatically.
+    With an explicit route, configure D2-only solvent, stages, design point and
+    physical-water settings on that route. The default selects the Mars Hill D2
+    benchmark recipe for the default assay and solvent. Capacity changes resize
+    the equipment on that chemistry basis.
     """
-    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import OutsideDomain
+    from prommis.produced_water.process.feeds import resolve_brine
 
-    system = solvent or D2EHDTPA_BUPHEN
-    if stages is not None:
-        system = replace(system, stages=stages)
-    applicability, feed = _screen_integrated(
-        site if brine is None else brine, system, physical_water, design_point
-    )
-    window = applicability.details
-    if window["diagnostic"]:
-        raise OutsideDomain(window["diagnostic"])
-    if window["design_range_extrapolated"]:
-        warnings.warn(
-            "The selected stage count or design range extends beyond the calibrated "
-            "D2EHDTPA/BuPhen range. The resulting plant estimates are exploratory.",
-            UserWarning,
-            stacklevel=2,
+    if route is not None and (
+        solvent is not None
+        or stages is not None
+        or design_point is not None
+        or physical_water
+    ):
+        raise ValueError(
+            "Configure solvent, stages, design_point and physical_water on the explicit route"
         )
-    from prommis.produced_water.finishing.unified_flowsheet import (
-        build_upstream as _build_upstream,
-    )
-
+    if route is None:
+        system = solvent or D2EHDTPA_BUPHEN
+        if stages is not None:
+            system = replace(system, stages=stages)
+        route_prices = (objective_inputs or {}).get(
+            "unit_prices", {}
+        ) | system.unit_prices
+        system = replace(system, unit_prices=route_prices)
+        replay_system = system == D2EHDTPA_BUPHEN
+        route = _d2_route(
+            system,
+            physical_water,
+            design_point,
+            replay_mars_hill=(
+                brine is None
+                and site == "MarsHill"
+                and replay_system
+                and not physical_water
+                and design_point is None
+            ),
+        )
+    feed = resolve_brine(site if brine is None else brine)
+    if not math.isfinite(capacity_m3_h) or capacity_m3_h <= 0:
+        raise ValueError("Plant capacity must be finite and positive")
+    raw_l_h = capacity_m3_h * 1000
+    model = pe.ConcreteModel() if model is None else model
     with costing_output(), equilibrium_output():
-        model, controls = _build_upstream(
+        model.recovery = recovery = route.build(
             model,
-            brine=None if brine is None else feed["raw_brine"],
-            site=site,
-            solvent=None if solvent == D2EHDTPA_BUPHEN else solvent,
-            stages=stages,
+            feed,
+            raw_l_h=raw_l_h,
             square=square_start,
-            square_solver=_square_solver(),
-            objective_inputs={"capacity_m3_h": capacity_m3_h},
-            design_point=design_point,
-            physical_water=physical_water,
-            feed_record=feed,
+            square_solver=square_solver,
         )
-    model.route_applicability = applicability
-    model.brine_window = window
+        if recovery.liquor.raw_l_h != raw_l_h:
+            raise ValueError(
+                "Recovery liquor raw feed rate does not match plant capacity"
+            )
+        from prommis.produced_water.finishing.unified_flowsheet import (
+            build_upstream as compose,
+        )
+
+        model, controls = compose(
+            model,
+            feed=feed,
+            recovery=recovery,
+            square=square_start,
+            objective_inputs=(objective_inputs or {})
+            | {"capacity_m3_h": capacity_m3_h},
+        )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
     return model
@@ -387,11 +422,14 @@ def build(
     *,
     brine=None,
     site="MarsHill",
+    route=None,
     solvent=None,
     stages=None,
     finishing_return_route="none",
     capacity_m3_h=1000,
     square_start=False,
+    square_solver=None,
+    objective_inputs=None,
     bleed_return=None,
     flash_builder=None,
     design_point=None,
@@ -405,6 +443,7 @@ def build(
     ``brine`` (:class:`BrineFeed` or ``{ion: mg_L}`` dict), ``site``, ``solvent``
     (:class:`SolventSystem`), or ``stages`` to customize the plant. A ``design_point``
     mapping overrides the selected square controls within the selected range.
+    Configure these D2-only options on the route when supplying an explicit route.
     Set ``physical_water=True`` to use the feed water mass instead of the nominal
     calibration inventory. The optional crude-cake assays supply K and Cl in
     mol/kg of mother liquor and Ca and Mg in kg/kg of crude lithium carbonate.
@@ -419,10 +458,13 @@ def build(
         model,
         brine=brine,
         site=site,
+        route=route,
         solvent=solvent,
         stages=stages,
         capacity_m3_h=capacity_m3_h,
         square_start=square_start,
+        square_solver=square_solver,
+        objective_inputs=objective_inputs,
         design_point=design_point,
         physical_water=physical_water,
     )
@@ -492,13 +534,15 @@ def solve_system(model):
     return row | {
         "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
         "dof": degrees_of_freedom(model),
-        "water_mass_basis": model.case.physical_feed["water_mass_basis"],
-        "water_mol_l": model.case.physical_feed["water_mol_l"],
+        "water_mass_basis": model.brine_window.get("water_mass_basis"),
+        "water_mol_l": model.brine_window.get("water_mol_l"),
         "design_range_extrapolated": getattr(model, "brine_window", {}).get(
             "design_range_extrapolated", False
         ),
-        "internal_organic_recycle_assumed": internal_organic_recycle_assumed(
-            pe.value(model.case.decisions["O_A"])
+        "internal_organic_recycle_assumed": (
+            internal_organic_recycle_assumed(pe.value(model.recovery.controls["O_A"]))
+            if "O_A" in model.recovery.controls and model.recovery.optimize is not None
+            else False
         ),
         "ipopt_iterations": diagnostics["ipopt_iterations"],
         "finishing_accounts": costs,
@@ -525,45 +569,11 @@ def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fractio
         loop.fraction.set_value(bleed_return_fraction)
     elif bleed_return_fraction:
         raise ValueError("Build with a bleed return destination first")
-    controls = model.operating_controls
-    ratio, supply = (controls[key] for key in ("O_A", "S"))
-    seed_ratio = None
-    if not model.fs.bicarbonation.k.is_variable_type() and all(
-        var.fixed for var in controls.values()
-    ):
-        # Raise organic flow and site supply at constant square-recipe S/O/A.
-        # Potassium-free finishing can select
-        # a higher-cost basin when released directly from the square recipe.
-        seed_ratio = min(ratio.ub, pe.value(ratio) * supply.ub / pe.value(supply))
-    for var in controls.values():
+    if model.recovery.optimize is not None:
+        return model.recovery.optimize(model, solve_system)
+    for var in model.operating_controls.values():
         var.unfix()
-    if seed_ratio is None or seed_ratio <= pe.value(ratio):
-        return solve_system(model)
-
-    start = [(var, var.value) for var in model.component_data_objects(pe.Var)]
-    ratio.fix(seed_ratio)
-    cost_limit = None
-    try:
-        solve_system(model)
-        cost_limit = pe.value(model.obj)
-    except (RuntimeError, ValueError) as exc:
-        for var, value in start:
-            var.set_value(value, skip_validation=True)
-        warnings.warn(
-            f"Solvent loading warm start failed: {exc}", UserWarning, stacklevel=2
-        )
-    finally:
-        ratio.unfix()
-
-    if cost_limit is None:
-        return solve_system(model)
-    # The feasible warm solve supplies a valid upper bound on minimum cost.
-    ceiling = pe.Constraint(expr=model.obj.expr <= cost_limit)
-    model.add_component("_optimization_cost_ceiling", ceiling)
-    try:
-        return solve_system(model)
-    finally:
-        model.del_component(ceiling)
+    return solve_system(model)
 
 
 def screen_operating_controls(model):
@@ -819,8 +829,8 @@ def input_register(model):
         )
 
     # 3. Fixed upstream process & ePC-SAFT parameters
-    strip_f = d2_acc.BASIS["strip_fractions"][job["case"]]
-    ln_k = job["d2_aqueous"]["ln_k"]
+    strip_f = assumptions["strip_fractions"]
+    ln_k = model.case.design["ln_K_Li_Mg_Ca"]
     add(
         "2.1 Extract (ePC-SAFT)",
         "Extraction T / P",

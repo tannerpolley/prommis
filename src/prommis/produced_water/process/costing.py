@@ -237,6 +237,7 @@ def add_plant_costing(model, capacity_m3_h, levelized):
         expr=pyunits.convert(levelized["dry_kg_h"] * kg_h, pyunits.kg / pyunits.year)
     )
     plant.build_REE_process_costs(
+        preserve_resource_prices=True,
         production_rate=fs.plant_production,
         resources={f: getattr(fs.plant_rates, f) for f in purchases},
         resource_prices={f: price for f, (_, price) in purchases.items()},
@@ -439,7 +440,6 @@ STAFF_PER_SHIFT = {
 def attach_levelized(model, obj):
     from prommis.produced_water.process import plant_duties
 
-    fs = model.fs
     soda, sludge, *_ = SOURCED
     prices = PRICES | {
         "TOPO": TOPO_USD_KG[obj["topo"]],
@@ -449,22 +449,9 @@ def attach_levelized(model, obj):
     prices |= obj.get("unit_prices", {})
     rate = obj.get("discount_rate", INPUTS["discount_rate"])
     crf = rate / (1 - (1 + rate) ** -INPUTS["operating_life"])
-    purchase_prices = {}
-    for name in fs.costing.used_flows:
-        octanol_masses = None
-        if name.startswith("octanol_"):
-            mechanism = name.removeprefix("octanol_")
-            octanol_masses = tuple(
-                value(fs.losses[f"octanol_{i}_{mechanism}"]) for i in (1, 2)
-            )
-        purchase_prices[name] = purchase_price(
-            name, prices, octanol_masses=octanol_masses
-        )
     scenario = obj | dict(
         prices=prices,
-        purchase_prices=purchase_prices,
         operating_hours=INPUTS["operating_hours"],
-        geometry="central",
         crf=crf,
         staff_per_shift=STAFF_PER_SHIFT,
     )
@@ -494,5 +481,5 @@ def attach_levelized(model, obj):
         inputs["fill_volume_m3"] = frozen["first_fill_volume_m3"]
         inputs["installed_packages"] = frozen["installed_packages_usd"] * u.USD_2023
 
-    model.case.plant_inputs = inputs
+    model.plant_inputs = inputs
     add_plant_costing(model, obj["capacity_m3_h"], levelized=inputs)
