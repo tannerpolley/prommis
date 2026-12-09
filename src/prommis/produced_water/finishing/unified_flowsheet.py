@@ -12,6 +12,8 @@ from typing import Literal
 
 import pyomo.environ as pe
 
+from idaes.models.unit_models.flash import FlashData
+
 import numpy as np
 
 from prommis.produced_water.finishing.finishing import (
@@ -189,15 +191,19 @@ def add_finishing_package(
 
     def initialize_finishing():
         """Seed the connected train from its fixed-control stand-alone solution."""
-        # Seed the custom liquor train at its specified flash conditions before
-        # initializing the circulation and other flow-dependent quantities.
+        # With no cake hardness or potassium, seed the native flashes at their
+        # specified conditions before initializing the circulation.
+        native_without_potassium = (
+            isinstance(fs.bicarbonation, FlashData) and pe.value(mother["K"]) == 0
+        )
         flash_start = (
-            None
-            if ctx["replay"]
-            else {
+            {
                 key: pe.value(controls[key])
                 for key in ("cold_C", "cold_total_bar", "hot_C", "hot_excess_bar")
             }
+            if native_without_potassium
+            and all(hardness.get(e) == 0 for e in ("Ca", "Mg"))
+            else None
         )
         finish_seed = build_model(
             pe.value(production),
