@@ -77,6 +77,9 @@ def build_upstream(
                 or solvent.packet_id is not None
                 or solvent.entrainment_l_per_l is not None
                 or solvent.design_range is not None
+                or solvent.strip_fractions is not None
+                or solvent.strip_hcl_limit_mol_l is not None
+                or solvent.modifier_volume_fractions is not None
             )
         )
     )
@@ -99,10 +102,18 @@ def build_upstream(
             packet_id=solvent.packet_id,
         )
         job["solvent"] = solvent.name
-        if solvent.entrainment_l_per_l is not None:
-            job["process_assumptions"][
-                "entrainment_l_per_l"
-            ] = solvent.entrainment_l_per_l
+        job["process_assumptions"].update(
+            {
+                key: getattr(solvent, key)
+                for key in (
+                    "entrainment_l_per_l",
+                    "strip_fractions",
+                    "strip_hcl_limit_mol_l",
+                    "modifier_volume_fractions",
+                )
+                if getattr(solvent, key) is not None
+            }
+        )
         job["design_range"] = d2_accounts.merge_design_range(
             job["design_range"], solvent.design_range
         )

@@ -305,6 +305,8 @@ def build_stages(
     first_order=False,
 ):
     """Aqueous flows forward from stage 1, organic backward from stage N; Engine outlets close each stage."""
+    if not math.isfinite(raffinate_diluent_loss) or raffinate_diluent_loss < 0:
+        raise ValueError("Raffinate diluent loss must be finite and nonnegative")
     if type(stages) is not int or stages not in range(1, maximum_stages + 1):
         raise ValueError(
             f"stage count must be an integer from 1 through {maximum_stages}"

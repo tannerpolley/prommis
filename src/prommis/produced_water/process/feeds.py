@@ -104,37 +104,75 @@ SCOPES = ("extraction_only", "full_process")
 
 
 def extraction_chemistry(solvent, *, retained=None, ln_k=None, packet_id=None):
-    """Resolve the selected ion basis and its source constants before overrides."""
+    """Pair each supported aqueous parameterization with its own exchange fit."""
     if solvent not in SOLVENTS:
         raise ValueError(f"Unknown D2EHDTPA solvent: {solvent!r}")
     record = SOLVENTS[solvent]
-    chemistry = dict(retained or {})
     resolved_packet = species.resolve_packet(
         solvent,
         record["ion_basis"],
         packet_id=packet_id,
-        retained_packet=chemistry.get("packet"),
+        retained_packet=(retained or {}).get("packet"),
     )
-    if ln_k is None and "ln_k" not in chemistry:
+    chemistry = {"packet": resolved_packet}
+    if resolved_packet == species.SHARED_AQUEOUS_PACKET:
+        chemistry = (retained or design.d2_case()["d2_aqueous"]).copy()
+        if ln_k is None:
+            ln_k = chemistry["ln_k"]
+    elif ln_k is None and resolved_packet == species.FIGIEL_PACKET:
         fit = (
             REPO_ROOT
             / "d2ehdtpa_buphen/results"
             / record["fit_folder"]
             / "fig7_exchange_start0.json"
         )
-        try:
-            ln_k = json.loads(fit.read_text())["ln_K_Li_Mg_Ca"]
-        except FileNotFoundError as exc:
+        ln_k = json.loads(fit.read_text(encoding="utf-8"))["ln_K_Li_Mg_Ca"]
+    if ln_k is None:
+        raise ValueError(
+            f"No packaged fit for {solvent}; supply SolventSystem.ln_K_Li_Mg_Ca or D2Route.ln_K_Li_Mg_Ca"
+        )
+    if len(ln_k) != 3 or not all(map(math.isfinite, ln_k)):
+        raise ValueError("Exchange fit requires three finite Li, Mg and Ca constants")
+    return chemistry | {"ln_k": list(ln_k)}
+
+
+def d2_assumptions(case, overrides):
+    """Resolve and validate process and formulation inputs before building units."""
+    from prommis.produced_water.process.costing import entrainment_l_per_l
+
+    assumptions = design.case_assumptions(case) | {
+        "entrainment_l_per_l": entrainment_l_per_l(case),
+        "strip_fractions": accounts.BASIS["strip_fractions"][case],
+        "modifier_volume_fractions": accounts.HISTORICAL_OCTANOL_FRACTIONS,
+    }
+    for key in ("strip_fractions", "modifier_volume_fractions"):
+        supplied = overrides.get(key, {})
+        if supplied.keys() - assumptions[key].keys():
             raise ValueError(
-                f"No packaged fit for {solvent}; supply SolventSystem.ln_K_Li_Mg_Ca"
-            ) from exc
-    if ln_k is not None:
-        chemistry["ln_k"] = list(ln_k)
-    if packet_id is not None and packet_id != chemistry.get("packet"):
-        chemistry.pop("packet_path", None)
-        chemistry.pop("packet_sha256", None)
-    chemistry["packet"] = resolved_packet
-    return chemistry
+                f"Unknown {key}: {sorted(supplied.keys() - assumptions[key].keys())}"
+            )
+        assumptions[key] = assumptions[key] | supplied
+    assumptions.update(
+        {
+            k: v
+            for k, v in overrides.items()
+            if k not in ("strip_fractions", "modifier_volume_fractions")
+        }
+    )
+    accounts.validate_entrainment(assumptions["entrainment_l_per_l"])
+    if any(not 0 <= v <= 1 for v in assumptions["strip_fractions"].values()):
+        raise ValueError(
+            "Strip transfer fractions must be finite and between zero and one"
+        )
+    cap = assumptions["strip_hcl_limit_mol_l"]
+    if not math.isfinite(cap) or cap <= 0:
+        raise ValueError("Strip HCl cap must be finite and positive in mol/L")
+    fractions = assumptions["modifier_volume_fractions"]
+    if not all(0 < v < 1 for v in fractions.values()) or sum(fractions.values()) >= 1:
+        raise ValueError(
+            "Modifier volume fractions must be finite and positive with total below one"
+        )
+    return assumptions
 
 
 # Species names are transport labels, not a new reaction or element-conservation model.
@@ -369,10 +407,6 @@ def extraction_feed(
     return result
 
 
-def _retained_candidate():
-    return design.selected_plants()["MarsHill", "all_data"][1]["candidate"]
-
-
 @dataclass(frozen=True)
 class D2Route:
     """D2EHDTPA/BuPhen screening on the estimated mixed-inlet lithium basis."""
@@ -383,19 +417,30 @@ class D2Route:
     design_point: dict | None = None
     physical_water: bool = False
     packet_id: str | None = None
+    ln_K_Li_Mg_Ca: tuple[float, float, float] | None = None
+    entrainment_l_per_l: float | None = None
+    strip_fractions: dict[str, float] | None = None
+    strip_hcl_limit_mol_l: float | None = None
+    modifier_volume_fractions: dict[str, float] | None = None
+    unit_prices: dict[str, float] | None = None
+    case: str = "base"
     name = D2_ROUTE_NAME
     required_analytes = D2_REQUIRED_ANALYTES
 
-    def _project_record(self, raw, candidate):
-        packet = species.resolve_packet(
-            self.solvent,
-            SOLVENTS[self.solvent]["ion_basis"],
-            packet_id=self.packet_id,
-            retained_packet=(
-                candidate["d2_aqueous"]["packet"]
-                if self.solvent == candidate["solvent"]
-                else None
-            ),
+    def _project_record(self, raw, candidate, chemistry=None):
+        packet = (
+            chemistry["packet"]
+            if chemistry is not None
+            else species.resolve_packet(
+                self.solvent,
+                SOLVENTS[self.solvent]["ion_basis"],
+                packet_id=self.packet_id,
+                retained_packet=(
+                    candidate["d2_aqueous"]["packet"]
+                    if self.solvent == candidate["solvent"]
+                    else None
+                ),
+            )
         )
         return extraction_feed(
             raw, self.solvent, physical_water=self.physical_water, packet_id=packet
@@ -411,7 +456,7 @@ class D2Route:
                 0, accounts.CALIBRATED_RANGE, recycled_li_fraction=0.0
             )
         raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
-        return self._project_record(raw, _retained_candidate())["route_projection"]
+        return self._project_record(raw, design.d2_case())["route_projection"]
 
     def screen(self, feed):
         """Screen within calibrated stage counts and any explicit range override."""
@@ -422,7 +467,18 @@ class D2Route:
         """Return applicability and the same projection record used for construction."""
         feed = resolve_brine(feed)
         assay = feed if isinstance(feed, brines.BrineFeed) else feed.get("assay")
-        candidate = _retained_candidate()
+        candidate = design.d2_case()
+        overrides = candidate["process_assumptions"] | {
+            key: getattr(self, key)
+            for key in (
+                "entrainment_l_per_l",
+                "strip_fractions",
+                "strip_hcl_limit_mol_l",
+                "modifier_volume_fractions",
+            )
+            if getattr(self, key) is not None
+        }
+        assumptions = d2_assumptions(self.case, overrides)
         retained = candidate["design_range"]
         calibrated = accounts.CALIBRATED_RANGE | {
             "strip_aqueous_to_organic_bounds": retained[
@@ -508,7 +564,22 @@ class D2Route:
                 props, physical_water=self.physical_water
             )
         if raw is not None and li > 0 and water_mol_l is not None:
-            projection_record = self._project_record(raw, candidate)
+            chemistry = None
+            if recipe is not None:
+                chemistry = extraction_chemistry(
+                    self.solvent,
+                    retained=(
+                        candidate["d2_aqueous"]
+                        if self.solvent == candidate["solvent"]
+                        else None
+                    ),
+                    ln_k=self.ln_K_Li_Mg_Ca,
+                    packet_id=self.packet_id,
+                )
+            projection_record = self._project_record(raw, candidate, chemistry)
+            projection_record.update(
+                recovery_chemistry=chemistry, recovery_assumptions=assumptions
+            )
             limits_notes.extend(projection_record["labels"])
 
         recycle = accounts.internal_organic_recycle_assumed(

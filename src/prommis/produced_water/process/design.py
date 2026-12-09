@@ -42,6 +42,27 @@ def selected_plants():
     }
 
 
+def d2_case():
+    """Read the named Mars Hill D2 recipe and its integrated aqueous fit."""
+    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import (
+        CALIBRATED_RANGE,
+    )
+
+    candidate = json.loads(
+        (REPO_ROOT / "mars_hill/d2_case.json").read_text(encoding="utf-8")
+    )
+    candidate["design_range"] = (
+        CALIBRATED_RANGE
+        | candidate["design_range"]
+        | {
+            "strip_aqueous_to_organic_bounds": candidate[
+                "strip_aqueous_to_organic_bounds"
+            ],
+        }
+    )
+    return candidate
+
+
 # --- Balance residual checks ---
 
 
@@ -149,27 +170,12 @@ def _row(path, key, value):
 # --- Process assumptions and D2 extraction builder ---
 
 
-STUDY = REPO_ROOT / "mars_hill"
-
-
 @functools.cache
 def case_assumptions(case):
-    """Read the retained strip, cleanup, carbonation, and entrainment assumptions."""
-    from prommis.produced_water.process.costing import entrainment_l_per_l
-
-    assumptions = json.loads(
-        (STUDY / f"results/full_process/MS2_{case}.json").read_text()
-    )["full_process"]["assumptions"]
-    dropped = (
-        "extractant_mol_l",
-        "band_end",
-        "organic_loss",
-        "organic_loss_provenance",
-    )
-    return {k: n for k, n in assumptions.items() if k not in dropped} | {
-        "entrainment_l_per_l": entrainment_l_per_l("base"),
-        "entrainment_provenance": "reference/tea/solvent_entrainment.csv:base; no purge",
-    }
+    """Read the shared cleanup and carbonation process inputs for a case."""
+    source = REPO_ROOT / "reference/thermodynamics/carbonation_process_inputs.json"
+    inputs = json.loads(source.read_text(encoding="utf-8"))
+    return inputs["shared"] | inputs[case]
 
 
 def _interpolated(rows, n):
@@ -205,10 +211,11 @@ def build_d2(
         retained["candidate"][key] != job[key] for key in ("site", "solvent", "case")
     ):
         raise ValueError("Fixed design and candidate conditions differ")
-    assumptions = case_assumptions(job["case"]) | {
+    from prommis.produced_water.process.feeds import d2_assumptions
+
+    assumptions = d2_assumptions(job["case"], job["process_assumptions"]) | {
         "strip_aqueous_to_organic": job["strip_aqueous_to_organic"]
     }
-    assumptions.update(job["process_assumptions"])
     if custom and "fixed_design" not in job:
         job["fixed_design"] = accounts.square_recipe(
             raw["mol"]["Li"], job["design_range"], job["stages"]

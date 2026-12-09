@@ -109,6 +109,9 @@ class SolventSystem:
     entrainment_l_per_l: float | None = None
     unit_prices: dict[str, float] = field(default_factory=dict)
     design_range: dict | None = None
+    strip_fractions: dict[str, float] | None = None
+    strip_hcl_limit_mol_l: float | None = None
+    modifier_volume_fractions: dict[str, float] | None = None
 
 
 D2EHDTPA_BUPHEN = SolventSystem()
@@ -134,6 +137,11 @@ def _screen_integrated(brine, solvent, physical_water, design_point):
         design_point=design_point,
         physical_water=physical_water,
         packet_id=solvent.packet_id,
+        ln_K_Li_Mg_Ca=solvent.ln_K_Li_Mg_Ca,
+        entrainment_l_per_l=solvent.entrainment_l_per_l,
+        strip_fractions=solvent.strip_fractions,
+        strip_hcl_limit_mol_l=solvent.strip_hcl_limit_mol_l,
+        modifier_volume_fractions=solvent.modifier_volume_fractions,
     )
     return route.screen_feed(brine, integrated=True)
 
@@ -180,6 +188,8 @@ def build_extraction_cascade(
     )
     stages = system.stages if stages is None else stages
     accounts.validate_stage_count(stages)
+    if system.entrainment_l_per_l is not None:
+        accounts.validate_entrainment(system.entrainment_l_per_l)
     teaching_feed = brine is None and site is None
     if synthetic_softened is None:
         synthetic_softened = teaching_feed
@@ -238,6 +248,7 @@ def build_extraction_cascade(
             scenario=design,
             design_range=limits,
             packet_id=chemistry["packet"],
+            raffinate_entrainment_l=system.entrainment_l_per_l or 0.0,
         )
         profile = d2_stage.single_contact_profile(model, design)
         stage.initialize(model, [profile] * stages)

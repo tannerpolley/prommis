@@ -33,7 +33,9 @@ CALIBRATED_RANGE = {
     "sites_mol_l": (0.020, 0.060),
     "stages": tuple(BASIS["stage_counts"]),
 }
-PUBLISHED_RECIPE = {"O_A": 1.50, "B": 1.0, "S": 1.20, "strip_aqueous_to_organic": 0.22}
+PUBLISHED_RECIPE = json.loads(
+    (REPO_ROOT / "mars_hill/d2_case.json").read_text(encoding="utf-8")
+)["square_recipe"]
 EXPERIMENTAL_SITES_MOL_L = (0.032, 0.050)
 TARGET_SITES_MOL_L = 0.040
 # The retained carbonate purge contributes about one sixth of the mixed inlet Li.
@@ -42,6 +44,14 @@ RECYCLED_LI_FRACTION = 1 / 6
 
 class OutsideDomain(ValueError):
     """A design or feed outside the fixed design domain."""
+
+
+def validate_entrainment(coefficient):
+    """Validate mechanical organic entrainment on the aqueous volume basis."""
+    if not math.isfinite(coefficient) or coefficient < 0:
+        raise ValueError(
+            f"Entrainment {coefficient!r} L organic/L aqueous must be finite and nonnegative"
+        )
 
 
 def validate_stage_count(stages):

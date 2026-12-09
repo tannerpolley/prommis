@@ -1,0 +1,48 @@
+{
+  "case": "base",
+  "site": "MarsHill",
+  "solvent": "D2EHDTPA-Figiel",
+  "scope": "full_process",
+  "stages": 4,
+  "d2_aqueous": {
+    "ln_k": [
+      7.10740672764701,
+      6.768155360612709,
+      6.463846369033088
+    ],
+    "packet": "lithium-extraction-aqueous-chlorides-option-1-primary/2",
+    "packet_path": "data/reference/aqueous_chloride_packets/lithium-extraction-aqueous-chlorides-option-1-primary/2",
+    "packet_sha256": "04f00829939b8689528f38dadc97e4ffc375d078797f27fc9262b416881fa1a7"
+  },
+  "strip_aqueous_to_organic_bounds": [
+    0.2,
+    1.0
+  ],
+  "process_assumptions": {
+    "mother_liquor_return": 1.0,
+    "optimize_mother_liquor_return": false,
+    "strip_hcl_limit_mol_l": 0.3
+  },
+  "design_range": {
+    "stages": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ]
+  },
+  "square_recipe": {
+    "O_A": 1.5,
+    "B": 1.0,
+    "S": 1.2,
+    "strip_aqueous_to_organic": 0.22
+  }
+}

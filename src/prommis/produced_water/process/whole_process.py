@@ -62,6 +62,7 @@ def strip_preparation(acid, volume_l):
 
 def connect_strip(model, case, assumptions, ratio_bounds):
     """Strip the loaded organic and return the residual complexes."""
+    d2_stage.d2_accounts.validate_entrainment(assumptions["entrainment_l_per_l"])
     fs, rc = model.fs, d2_stage.rc
     n = len(fs.stages)
     org = fs.stage[1].outlet
