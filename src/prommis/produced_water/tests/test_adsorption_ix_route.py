@@ -482,6 +482,63 @@ def test_ledger_closes_and_flags_unbooked_rinse_lithium():
 
 
 @pytest.mark.unit
+def test_contradictory_interstitial_ionic_assay_refuses_admission():
+    route, feed = chloride_fixture()
+    loading, displacement, *rest = route.cycle.stages
+    pore = loading.end["interstitial"]
+    contradictory = replace(
+        pore,
+        ionic_mol=pore.ionic_mol | {e: pore.ionic_mol[e] + 0.100 for e in ("Li", "Cl")},
+    )
+    stages = (
+        replace(loading, end=loading.end | {"interstitial": contradictory}),
+        replace(
+            displacement, start=displacement.start | {"interstitial": contradictory}
+        ),
+        *rest,
+    )
+    route = replace(route, cycle=replace(route.cycle, stages=stages))
+    ledger = route.cycle.balance()
+    assert ledger["status"] == "failed"
+    assessment = assert_refused(route, feed, "outside_domain")
+    for name in ("loading/interstitial_end", "displacement/interstitial_start"):
+        for species in ("Li", "Cl"):
+            check = ledger["ionic_inventory"][name][species]
+            assert check["status"] == "failed"
+            assert check["per_raw_l"] == pytest.approx(0.100)
+            assert (
+                f"{name}: {species} ionic assay conflicts with material inventory"
+                in assessment.reasons
+            )
+
+
+@pytest.mark.unit
+def test_loading_feed_ph_requires_matching_recorded_values():
+    route, feed = chloride_fixture()
+    loading, *rest = route.cycle.stages
+    raw_feed = loading.inlets["raw_feed"]
+    for inlet_ph, feed_ph, reason in (
+        (2.0, 6.0, "Cycle raw_feed loading pH 2.0 differs from reported feed pH 6.0"),
+        (None, 6.0, "Cycle raw_feed loading pH is unquantified"),
+        (6.0, None, "Raw assay pH is unquantified"),
+    ):
+        inlet = replace(raw_feed, inventory=replace(raw_feed.inventory, ph=inlet_ph))
+        stage = replace(loading, inlets=loading.inlets | {"raw_feed": inlet})
+        assay = replace(feed, ph=feed_ph)
+        candidate = replace(
+            route, cycle=replace(route.cycle, stages=(stage, *rest)), matched_feed=assay
+        )
+        assert reason in assert_refused(candidate, assay, "data_limited").reasons
+
+
+@pytest.mark.unit
+def test_missing_physical_duty_recipe_refuses_admission():
+    route, feed = chloride_fixture()
+    assessment = assert_refused(replace(route, duty_recipe=None), feed, "data_limited")
+    assert "Missing physical duty recipe" in assessment.reasons
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("coordinate", ["Cl", "water_kg", "SO4"])
 def test_unquantified_cut_refuses_screen_and_build(coordinate):
     route, feed = chloride_fixture()

@@ -120,6 +120,8 @@ class AdsorptionIXRoute:
             matched = not gaps and self._matches_delivery(feed, delivery, raw)
         if not matched:
             gaps.extend(TRANSFER_GAPS)
+        if self.duty_recipe is None:
+            cut_gaps.append("Missing physical duty recipe")
 
         stream = self.cycle.outlets.get(self.collected) if self.cycle else None
         if stream is None:
@@ -184,10 +186,9 @@ class AdsorptionIXRoute:
                 and (not is_fixed(n) or value(n, exception=False) not in (0, None))
             )
             outside.extend(
-                f"{self.collected}: {e} ionic assay conflicts with material inventory"
-                for e, check in ledger["ionic_inventory"]
-                .get(self.collected, {})
-                .items()
+                f"{name}: {e} ionic assay conflicts with material inventory"
+                for name, checks in ledger["ionic_inventory"].items()
+                for e, check in checks.items()
                 if check["status"] == "failed"
             )
             for group in (ledger["cycle"], *ledger["stages"].values()):
@@ -204,8 +205,12 @@ class AdsorptionIXRoute:
                 cut_gaps.append(f"{cycle.basis}: unquantified stage/cycle inventory")
             if ledger["status"] == "failed":
                 outside.append(f"{cycle.basis}: failed stage/cycle balance")
+            inlet = cycle.stages[0].inlets.get("raw_feed")
+            ph_gap = _feed_ph_gap(inlet, feed.ph, assay_label)
+            if ph_gap:
+                cut_gaps.append(ph_gap)
+                matched = False
             if matched and not (gaps or cut_gaps or outside):
-                inlet = cycle.stages[0].inlets.get("raw_feed")
                 if inlet is None:
                     cut_gaps.append(
                         f"{cycle.basis}: raw_feed loading inventory is unquantified"
@@ -436,27 +441,19 @@ class AdsorptionIXRoute:
             if name != self.collected
         }
         recipe = self.duty_recipe
-        amounts = (
-            {}
-            if recipe is None
-            else {
-                "power": recipe.power_kwh,
-                "heat": recipe.heat_mj,
-                "fresh_water": recipe.fresh_water_m3,
-            }
-        )
+        amounts = {
+            "power": recipe.power_kwh,
+            "heat": recipe.heat_mj,
+            "fresh_water": recipe.fresh_water_m3,
+        }
         duties = {
             name: UtilityDuty(amount * factor, UTILITY_UNITS[name])
             for name, amount in amounts.items()
         }
-        purchases = (
-            {}
-            if recipe is None
-            else {
-                name: Purchase(amount * factor * u.kg / u.hr, None, "waste")
-                for name, amount in recipe.waste_kg.items()
-            }
-        )
+        purchases = {
+            name: Purchase(amount * factor * u.kg / u.hr, None, "waste")
+            for name, amount in recipe.waste_kg.items()
+        }
         first_fill = {}
         if self.cycle.sorbent_kg is not None:
             first_fill["sorbent"] = FirstFill(
@@ -494,6 +491,18 @@ class AdsorptionIXRoute:
                 getattr(model, "recovery", None) or costing
             ),
         )
+
+
+def _feed_ph_gap(inlet, feed_ph, assay_label):
+    if feed_ph is None or not isfinite(feed_ph):
+        return f"{assay_label} pH is unquantified"
+    if inlet is not None:
+        inlet_ph = inlet.inventory.ph
+        if inlet_ph is None or not isfinite(inlet_ph):
+            return "Cycle raw_feed loading pH is unquantified"
+        if inlet_ph != feed_ph:
+            return f"Cycle raw_feed loading pH {inlet_ph} differs from reported feed pH {feed_ph}"
+    return None
 
 
 def _feed_mismatches(inventory, raw_l, reported, feed, delivery):
