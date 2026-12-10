@@ -1,0 +1,2790 @@
+{
+  "schema": "epcsaft.parameters",
+  "schema_version": 1,
+  "document_id": "hbta-topo-t1-mbta-topo-dodecane-independent",
+  "document_version": 1,
+  "purpose": "user-provided",
+  "sources": [
+    {
+      "source_id": "yu-2025",
+      "citation": "Yu et al., AIChE Journal 2025, DOI 10.1002/aic.18907.",
+      "doi": "10.1002/aic.18907",
+      "use_basis": "Water/DCM pure and binary parameters only."
+    },
+    {
+      "source_id": "figiel-yu-held-2025",
+      "citation": "Figiel, Yu, and Held, Industrial & Engineering Chemistry Research 2025, DOI 10.1021/acs.iecr.5c00475.",
+      "doi": "10.1021/acs.iecr.5c00475",
+      "use_basis": "Aqueous Li+, Na+, and Cl- parameters and electrolyte model only."
+    },
+    {
+      "source_id": "manufactured-li-na-oracle",
+      "citation": "Project-authored numerical capability oracle.",
+      "use_basis": "Carrier complexes, missing DCM permittivity, cross interactions, feed, and K sweep; no physical prediction."
+    },
+    {
+      "source_id": "gross-sadowski-2001",
+      "citation": "Gross and Sadowski, Ind. Eng. Chem. Res. 40 (2001) 1244-1260",
+      "use_basis": "Bounded normal-alkane diluent scenarios only; not kerosene identity."
+    },
+    {
+      "source_id": "hbta-topo-structural-prior",
+      "citation": "Project structural prior constrained by HBTA/TOPO formulas and Rezaee TOPO tuple.",
+      "use_basis": "Carrier size/dispersion prior only; not promoted pure-component evidence."
+    },
+    {
+      "source_id": "hbta-topo-independent-network",
+      "citation": "Shan 2025 NaBTA-TOPO/LiBTA-TOPO 1:1:1 mechanism",
+      "use_basis": "Declared model-form stoichiometry and shared ligand-derived free/Na/Li carrier priors; not unique pure-component parameters."
+    }
+  ],
+  "domains": [
+    {
+      "domain_id": "yu-2025-water-dcm-298-k",
+      "kind": "unknown"
+    },
+    {
+      "domain_id": "figiel-298-k-1-bar",
+      "kind": "unknown"
+    },
+    {
+      "domain_id": "manufactured-li-na-oracle-domain",
+      "kind": "unknown"
+    },
+    {
+      "domain_id": "gross-normal-alkane-scenario",
+      "kind": "unknown"
+    },
+    {
+      "domain_id": "hbta-topo-apparent-fit",
+      "kind": "unknown"
+    },
+    {
+      "domain_id": "hbta-topo-independent-network",
+      "kind": "unknown"
+    }
+  ],
+  "components": [
+    {
+      "component_id": "water",
+      "aliases": [],
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 18.0153,
+            "unit": "gram / mole"
+          },
+          "provenance": {
+            "source_id": "nist-srd-69-water",
+            "locator": "Water record, molecular weight",
+            "domain_id": "nist-water-identity",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 2 identifies water as solvent; Table 3 separately lists ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/water/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 353.95,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 2, water column, u_i/k_B row",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/water/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1.2047,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 2, water column, m_i^seg row",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/water/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.5,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 2, water column, f_k row",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      ],
+      "name": "water",
+      "cas": "7732-18-5",
+      "formula": "H2O"
+    },
+    {
+      "component_id": "lithium-cation",
+      "aliases": [],
+      "fixed": {
+        "charge_number": {
+          "value": {
+            "magnitude": 1,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Li+ ion label",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.00694,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Li+ row; d_pack = d_DH = 0.88 sigma",
+            "domain_id": "figiel-298-k-1-bar"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/lithium-cation/born_diameter",
+          "family": "born_diameter",
+          "value": {
+            "magnitude": 1.38,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "lithium-chloride-native-li-calibration",
+            "domain_id": "lithium-chloride-aqueous-298-15-k",
+            "locator": "analyses/2026-lithium-chloride-refit/results/cation-mixing/native-fit.json",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/lithium-cation/debye_huckel_diameter",
+          "family": "debye_huckel_diameter",
+          "value": {
+            "magnitude": 16.230077626394564,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "lithium-chloride-native-li-calibration",
+            "domain_id": "lithium-chloride-aqueous-298-15-k",
+            "locator": "analyses/2026-lithium-chloride-refit/results/cation-mixing/native-fit.json",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/lithium-cation/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 360.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Li+ row, u_i/k_B column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/lithium-cation/packing_diameter",
+          "family": "packing_diameter",
+          "value": {
+            "magnitude": 3.2168766633995953,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "lithium-chloride-native-li-calibration",
+            "domain_id": "lithium-chloride-aqueous-298-15-k",
+            "locator": "analyses/2026-lithium-chloride-refit/results/cation-mixing/native-fit.json",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/lithium-cation/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3 footnote a, segment number is 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/lithium-cation/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.6555416629540853,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "lithium-chloride-native-li-calibration",
+            "domain_id": "lithium-chloride-aqueous-298-15-k",
+            "locator": "analyses/2026-lithium-chloride-refit/results/cation-mixing/native-fit.json",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/lithium-cation/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "p. 9411, Model Parameters paragraph sets the solvation parameter to 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      ],
+      "name": "lithium cation",
+      "formula": "Li+"
+    },
+    {
+      "component_id": "sodium-cation",
+      "aliases": [],
+      "fixed": {
+        "charge_number": {
+          "value": {
+            "magnitude": 1,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Na+ ion label",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.02298977,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Na+ row; d_pack = d_DH = 0.88 sigma",
+            "domain_id": "figiel-298-k-1-bar"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/sodium-cation/born_diameter",
+          "family": "born_diameter",
+          "value": {
+            "magnitude": 2.04,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "divalent-chloride-stage-a-joint-fit",
+            "locator": "stage-A joint fit, start grid-10 (analyses/2026-chloride-brine-refit)",
+            "domain_id": "divalent-chloride-chloride-brine-298-15-k",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/sodium-cation/debye_huckel_diameter",
+          "family": "debye_huckel_diameter",
+          "value": {
+            "magnitude": 5.694601927542711,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "divalent-chloride-stage-a-joint-fit",
+            "locator": "stage-A joint fit, start grid-10 (analyses/2026-chloride-brine-refit)",
+            "domain_id": "divalent-chloride-chloride-brine-298-15-k",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/sodium-cation/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 230.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Na+ row, u_i/k_B column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/sodium-cation/packing_diameter",
+          "family": "packing_diameter",
+          "value": {
+            "magnitude": 3.130740154505647,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "divalent-chloride-stage-a-joint-fit",
+            "locator": "stage-A joint fit, start grid-10 (analyses/2026-chloride-brine-refit)",
+            "domain_id": "divalent-chloride-chloride-brine-298-15-k",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/sodium-cation/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3 footnote a, segment number is 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/sodium-cation/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.5576592664836895,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "divalent-chloride-stage-a-joint-fit",
+            "locator": "stage-A joint fit, start grid-10 (analyses/2026-chloride-brine-refit)",
+            "domain_id": "divalent-chloride-chloride-brine-298-15-k",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/sodium-cation/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "p. 9411, Model Parameters paragraph sets the solvation parameter to 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      ],
+      "name": "sodium cation",
+      "formula": "Na+"
+    },
+    {
+      "component_id": "hydrogen-cation",
+      "aliases": [
+        "H+"
+      ],
+      "fixed": {
+        "charge_number": {
+          "value": {
+            "magnitude": 1,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, H+ ion label",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.00100794,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "H+ inventory; no water consumption",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/hydrogen-cation/born_diameter",
+          "family": "born_diameter",
+          "value": {
+            "magnitude": 2.274,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        },
+        {
+          "identity": "component/hydrogen-cation/debye_huckel_diameter",
+          "family": "debye_huckel_diameter",
+          "value": {
+            "magnitude": 2.0011200000000002,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        },
+        {
+          "identity": "component/hydrogen-cation/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 1616.4939,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        },
+        {
+          "identity": "component/hydrogen-cation/packing_diameter",
+          "family": "packing_diameter",
+          "value": {
+            "magnitude": 2.0011200000000002,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        },
+        {
+          "identity": "component/hydrogen-cation/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        },
+        {
+          "identity": "component/hydrogen-cation/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 2.274,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        },
+        {
+          "identity": "component/hydrogen-cation/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Held 2008 Table 2; declared diameter conventions and binary calibration"
+          }
+        }
+      ],
+      "name": "effective hydrogen cation",
+      "formula": "H3O+"
+    },
+    {
+      "component_id": "chloride-anion",
+      "aliases": [],
+      "fixed": {
+        "charge_number": {
+          "value": {
+            "magnitude": -1,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- ion label",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.03545,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row; d_pack = d_DH = 0.88 sigma",
+            "domain_id": "figiel-298-k-1-bar"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/chloride-anion/born_diameter",
+          "family": "born_diameter",
+          "value": {
+            "magnitude": 4.1,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, d_i^Born column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/chloride-anion/debye_huckel_diameter",
+          "family": "debye_huckel_diameter",
+          "value": {
+            "magnitude": 2.42528,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column; explicit d_i^pack = d_i^DH = 0.88 sigma_i",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/chloride-anion/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 170.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, u_i/k_B column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/chloride-anion/packing_diameter",
+          "family": "packing_diameter",
+          "value": {
+            "magnitude": 2.42528,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column; explicit d_i^pack = d_i^DH = 0.88 sigma_i",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/chloride-anion/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3 footnote a, segment number is 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/chloride-anion/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 2.756,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/chloride-anion/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "p. 9411, Model Parameters paragraph sets the solvation parameter to 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      ],
+      "name": "chloride anion",
+      "formula": "Cl-"
+    },
+    {
+      "component_id": "hydroxide-anion",
+      "aliases": [],
+      "fixed": {
+        "charge_number": {
+          "value": {
+            "magnitude": -1,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- ion label",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.0170073,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "domain_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride ion parameters"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/hydroxide-anion/born_diameter",
+          "family": "born_diameter",
+          "value": {
+            "magnitude": 4.1,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, d_i^Born column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/hydroxide-anion/debye_huckel_diameter",
+          "family": "debye_huckel_diameter",
+          "value": {
+            "magnitude": 2.42528,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column; explicit d_i^pack = d_i^DH = 0.88 sigma_i",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/hydroxide-anion/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 170.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, u_i/k_B column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/hydroxide-anion/packing_diameter",
+          "family": "packing_diameter",
+          "value": {
+            "magnitude": 2.42528,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column; explicit d_i^pack = d_i^DH = 0.88 sigma_i",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/hydroxide-anion/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3 footnote a, segment number is 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/hydroxide-anion/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 2.756,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/hydroxide-anion/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "p. 9411, Model Parameters paragraph sets the solvation parameter to 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      ],
+      "name": "chloride anion",
+      "formula": "Cl-"
+    },
+    {
+      "component_id": "bta-anion",
+      "aliases": [],
+      "fixed": {
+        "charge_number": {
+          "value": {
+            "magnitude": -1,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- ion label",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.21515205999999998,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "domain_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride ion parameters"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/bta-anion/born_diameter",
+          "family": "born_diameter",
+          "value": {
+            "magnitude": 4.1,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, d_i^Born column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/bta-anion/debye_huckel_diameter",
+          "family": "debye_huckel_diameter",
+          "value": {
+            "magnitude": 2.42528,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column; explicit d_i^pack = d_i^DH = 0.88 sigma_i",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/bta-anion/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 170.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, u_i/k_B column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/bta-anion/packing_diameter",
+          "family": "packing_diameter",
+          "value": {
+            "magnitude": 2.42528,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column; explicit d_i^pack = d_i^DH = 0.88 sigma_i",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/bta-anion/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3 footnote a, segment number is 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/bta-anion/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 2.756,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 3, Cl- row, sigma_i column",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        },
+        {
+          "identity": "component/bta-anion/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "p. 9411, Model Parameters paragraph sets the solvation parameter to 1 for all ions",
+            "domain_id": "figiel-298-k-1-bar",
+            "packet": "figiel-2025-chloride-mixture-refit/4"
+          }
+        }
+      ],
+      "name": "chloride anion",
+      "formula": "Cl-"
+    },
+    {
+      "component_id": "diluent",
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.170338,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/diluent/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 5.306,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        },
+        {
+          "identity": "component/diluent/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.8959,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        },
+        {
+          "identity": "component/diluent/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 249.21,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        },
+        {
+          "identity": "component/diluent/relative_permittivity",
+          "family": "relative_permittivity",
+          "value": {
+            "magnitude": 2.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        },
+        {
+          "identity": "component/diluent/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "gross-sadowski-2001",
+            "locator": "Gross and Sadowski (2001), Table 2 dodecane row",
+            "domain_id": "gross-normal-alkane-scenario"
+          }
+        }
+      ]
+    },
+    {
+      "component_id": "hbta",
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.21616,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "domain_id": "hbta-topo-independent-network",
+            "locator": "separate-extractant prior: retained ligand-derived priors, topology increments"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/hbta/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 7.39,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/hbta/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.7,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/hbta/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 360.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/hbta/relative_permittivity",
+          "family": "relative_permittivity",
+          "value": {
+            "magnitude": 4.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        },
+        {
+          "identity": "component/hbta/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        }
+      ]
+    },
+    {
+      "component_id": "topo",
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.3866349,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "domain_id": "hbta-topo-independent-network",
+            "locator": "separate-extractant prior: retained ligand-derived priors, topology increments"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/topo/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 13.21,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/topo/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.7,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/topo/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 360.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/topo/relative_permittivity",
+          "family": "relative_permittivity",
+          "value": {
+            "magnitude": 4.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        },
+        {
+          "identity": "component/topo/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        }
+      ]
+    },
+    {
+      "component_id": "lithium-carrier",
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.6087269599999999,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "manufactured-li-na-oracle",
+            "locator": "hybrid_li_na_oracle.json manufactured_inputs",
+            "domain_id": "manufactured-li-na-oracle-domain"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/lithium-carrier/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 20.6,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/lithium-carrier/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.7,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/lithium-carrier/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 360.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/lithium-carrier/relative_permittivity",
+          "family": "relative_permittivity",
+          "value": {
+            "magnitude": 4.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        },
+        {
+          "identity": "component/lithium-carrier/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        }
+      ]
+    },
+    {
+      "component_id": "sodium-carrier",
+      "fixed": {
+        "molar_mass": {
+          "value": {
+            "magnitude": 0.6247767292799999,
+            "unit": "kilogram / mole"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        "charge_number": {
+          "value": {
+            "magnitude": 0,
+            "unit": "elementary-charge"
+          },
+          "provenance": {
+            "source_id": "manufactured-li-na-oracle",
+            "locator": "hybrid_li_na_oracle.json manufactured_inputs",
+            "domain_id": "manufactured-li-na-oracle-domain"
+          }
+        }
+      },
+      "coefficients": [
+        {
+          "identity": "component/sodium-carrier/segment_count",
+          "family": "segment_count",
+          "value": {
+            "magnitude": 20.6,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/sodium-carrier/segment_diameter",
+          "family": "segment_diameter",
+          "value": {
+            "magnitude": 3.7,
+            "unit": "angstrom"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/sodium-carrier/dispersion_energy_over_k",
+          "family": "dispersion_energy_over_k",
+          "value": {
+            "magnitude": 360.0,
+            "unit": "kelvin"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "shared ligand-derived t1_mbta_topo structural prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        },
+        {
+          "identity": "component/sodium-carrier/relative_permittivity",
+          "family": "relative_permittivity",
+          "value": {
+            "magnitude": 4.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        },
+        {
+          "identity": "component/sodium-carrier/solvation_factor",
+          "family": "solvation_factor",
+          "value": {
+            "magnitude": 1.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "bounded organic-phase dielectric/solvation prior",
+            "domain_id": "hbta-topo-apparent-fit"
+          }
+        }
+      ]
+    }
+  ],
+  "pairs": [
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "lithium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/lithium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -8.841893823888611,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "lithium-chloride-native-li-calibration",
+            "locator": "analyses/2026-lithium-chloride-refit/results/cation-mixing/native-fit.json",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -8.594439800307182,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "divalent-chloride-stage-a-joint-fit",
+            "locator": "stage-A joint fit, start grid-10 (analyses/2026-chloride-brine-refit)",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -0.3,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "figiel-yu-held-2025",
+            "locator": "Table 5, Cl- row, water column",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-cation",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-cation/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -2.9961478792412892,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "lithium-chloride-native-li-calibration",
+            "locator": "analyses/2026-lithium-chloride-refit/results/cation-mixing/native-fit.json",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "sodium-cation",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/sodium-cation/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -3.102822266917611,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "divalent-chloride-stage-a-joint-fit",
+            "locator": "stage-A joint fit, start grid-10 (analyses/2026-chloride-brine-refit)",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "lithium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/lithium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-carrier",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-carrier/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-carrier",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-carrier/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "sodium-carrier",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/sodium-carrier/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "lithium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/lithium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "diluent",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/diluent/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-cation",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-cation/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-carrier",
+      "component_id_b": "lithium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-carrier/lithium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "sodium-carrier",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/sodium-carrier/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-carrier",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-carrier/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "lithium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/lithium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-structural-prior",
+            "locator": "zero cross-interaction prior before extraction correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "hbta",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/hbta/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "lithium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/lithium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "hydrogen-cation",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/hydrogen-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "hbta",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/hbta/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "lithium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/lithium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior before model-form correction",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydrogen-cation",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/hydrogen-cation/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -2.4255203694263883,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Frozen two-coordinate calibration endpoint",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "hydrogen-cation",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/hydrogen-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior outside validated aqueous pairs",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "hydrogen-cation",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/hydrogen-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -2.25,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hydrogen-chloride-calibration",
+            "locator": "Frozen two-coordinate calibration endpoint",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydrogen-cation",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/hydrogen-cation/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior outside validated aqueous pairs",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydrogen-cation",
+      "component_id_b": "lithium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/hydrogen-cation/lithium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior outside validated aqueous pairs",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "lithium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/lithium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -8.841893823888611,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydroxide-anion",
+      "component_id_b": "lithium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/hydroxide-anion/lithium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -8.841893823888611,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -8.594439800307182,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydroxide-anion",
+      "component_id_b": "sodium-cation",
+      "coefficients": [
+        {
+          "identity": "pair/hydroxide-anion/sodium-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -8.594439800307182,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -0.3,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydroxide-anion",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/hydroxide-anion/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -0.3,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "diluent",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/diluent/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "hydroxide-anion",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/hydroxide-anion/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydroxide-anion",
+      "component_id_b": "sodium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/hydroxide-anion/sodium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "lithium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/lithium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydroxide-anion",
+      "component_id_b": "lithium-carrier",
+      "coefficients": [
+        {
+          "identity": "pair/hydroxide-anion/lithium-carrier/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "hbta",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/hbta/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "hydroxide-anion",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/hydroxide-anion/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "hydrogen-cation",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/hydrogen-cation/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -2.25,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydrogen-cation",
+      "component_id_b": "hydroxide-anion",
+      "coefficients": [
+        {
+          "identity": "pair/hydrogen-cation/hydroxide-anion/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": -2.25,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "provisional: chloride pair",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "topo",
+      "component_id_b": "water",
+      "coefficients": [
+        {
+          "identity": "pair/topo/water/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-cation",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-cation/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "sodium-cation",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/sodium-cation/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydrogen-cation",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/hydrogen-cation/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "chloride-anion",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/chloride-anion/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hydroxide-anion",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/hydroxide-anion/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "bta-anion",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/bta-anion/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "diluent",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/diluent/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "hbta",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/hbta/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "lithium-carrier",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/lithium-carrier/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    },
+    {
+      "component_id_a": "sodium-carrier",
+      "component_id_b": "topo",
+      "coefficients": [
+        {
+          "identity": "pair/sodium-carrier/topo/k_ij",
+          "family": "k_ij",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "dimensionless"
+          },
+          "provenance": {
+            "source_id": "hbta-topo-independent-network",
+            "locator": "zero cross-interaction prior",
+            "domain_id": "hbta-topo-independent-network"
+          }
+        }
+      ]
+    }
+  ],
+  "model_families": [
+    {
+      "family_id": "model/base",
+      "kind": "base",
+      "choice": "pc-saft",
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Table 2, water column, m_i^seg row",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    },
+    {
+      "family_id": "model/association",
+      "kind": "association",
+      "choice": "general-site",
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Table 2 footnote a, 2B association scheme expanded as one A site",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    },
+    {
+      "family_id": "model/electrolyte",
+      "kind": "electrolyte",
+      "choice": "born",
+      "ionic_dispersion": "exclude-same-sign-ion-pairs",
+      "c_shell": 1.0,
+      "c_dielectric": 1.0,
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Table 2 identifies water as solvent; Table 3 separately lists ions. Figiel, Yu & Held 2025, \u00a72 states that the dispersion energy between cation-cation pairs and anion-anion pairs is set to zero (u_ii = 0)",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    },
+    {
+      "family_id": "model/relative_permittivity",
+      "kind": "permittivity",
+      "choice": "ion-fraction-suppression",
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Eq. 11, bulk relative-permittivity formulation",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    }
+  ],
+  "model_coefficients": [
+    {
+      "identity": "model/relative_permittivity/ion_fraction_suppression_coefficient",
+      "family": "ion_fraction_suppression_coefficient",
+      "value": {
+        "magnitude": 4.84869223079712,
+        "unit": "dimensionless"
+      },
+      "provenance": {
+        "source_id": "chloride-refit-stage1-exact-refit",
+        "locator": "Chloride-mixture refit, stage 1 minimax fit",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    },
+    {
+      "identity": "model/relative_permittivity/ionic_region_relative_permittivity",
+      "family": "ionic_region_relative_permittivity",
+      "value": {
+        "magnitude": 8.0,
+        "unit": "dimensionless"
+      },
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Table 1, salts (ions) row, dielectric constant column and following prose",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    }
+  ],
+  "correlations": [
+    {
+      "correlation_id": "component/water/relative_permittivity/constant",
+      "component_id": "water",
+      "family": "relative_permittivity",
+      "form": "constant",
+      "independent_variables": [],
+      "constant": {
+        "identity": "component/water/relative_permittivity/constant/constant",
+        "value": {
+          "magnitude": 78.09,
+          "unit": "dimensionless"
+        }
+      },
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Table 1, water row, dielectric constant column",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      }
+    },
+    {
+      "correlation_id": "component/water/segment_diameter/constant-plus-sum-of-exponentials",
+      "component_id": "water",
+      "family": "segment_diameter",
+      "form": "constant-plus-sum-of-exponentials",
+      "independent_variables": [
+        "temperature"
+      ],
+      "constant": {
+        "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/constant",
+        "value": {
+          "magnitude": 2.7927,
+          "unit": "angstrom"
+        }
+      },
+      "provenance": {
+        "source_id": "figiel-yu-held-2025",
+        "locator": "Table 2 footnote b, water sigma(T) correlation",
+        "domain_id": "figiel-298-k-1-bar",
+        "packet": "figiel-2025-chloride-mixture-refit/4"
+      },
+      "terms": [
+        {
+          "amplitude": {
+            "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-0/amplitude",
+            "value": {
+              "magnitude": 10.11,
+              "unit": "angstrom"
+            }
+          },
+          "exponent_coefficient": {
+            "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-0/exponent_coefficient",
+            "value": {
+              "magnitude": -0.01775,
+              "unit": "1 / kelvin"
+            }
+          }
+        },
+        {
+          "amplitude": {
+            "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-1/amplitude",
+            "value": {
+              "magnitude": -1.417,
+              "unit": "angstrom"
+            }
+          },
+          "exponent_coefficient": {
+            "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-1/exponent_coefficient",
+            "value": {
+              "magnitude": -0.01146,
+              "unit": "1 / kelvin"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "topology": {
+    "presets": [],
+    "sites": [
+      {
+        "component_id": "water",
+        "site_id": "a",
+        "site_role": "donor",
+        "multiplicity": 1,
+        "provenance": {
+          "source_id": "figiel-yu-held-2025",
+          "locator": "Table 2 footnote a, 2B association scheme expanded as one A site",
+          "domain_id": "figiel-298-k-1-bar",
+          "packet": "figiel-2025-chloride-mixture-refit/4"
+        }
+      },
+      {
+        "component_id": "water",
+        "site_id": "b",
+        "site_role": "acceptor",
+        "multiplicity": 1,
+        "provenance": {
+          "source_id": "figiel-yu-held-2025",
+          "locator": "Table 2 footnote a, 2B association scheme expanded as one B site",
+          "domain_id": "figiel-298-k-1-bar",
+          "packet": "figiel-2025-chloride-mixture-refit/4"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "endpoint_a": {
+          "component_id": "water",
+          "site_id": "a"
+        },
+        "endpoint_b": {
+          "component_id": "water",
+          "site_id": "b"
+        },
+        "energy_over_k": {
+          "identity": "association/water/a/water/b/energy_over_k",
+          "value": {
+            "magnitude": 2425.7,
+            "unit": "kelvin"
+          }
+        },
+        "volume": {
+          "identity": "association/water/a/water/b/volume",
+          "value": {
+            "magnitude": 0.04509,
+            "unit": "dimensionless"
+          }
+        },
+        "source": {
+          "kind": "explicit",
+          "provenance": [
+            {
+              "source_id": "figiel-yu-held-2025",
+              "locator": "Table 2, water column, epsilon^AiBi/k_B row",
+              "domain_id": "figiel-298-k-1-bar",
+              "packet": "figiel-2025-chloride-mixture-refit/4"
+            },
+            {
+              "source_id": "figiel-yu-held-2025",
+              "locator": "Table 2, water column, kappa^AiBi row",
+              "domain_id": "figiel-298-k-1-bar",
+              "packet": "figiel-2025-chloride-mixture-refit/4"
+            }
+          ]
+        }
+      }
+    ],
+    "no_cross_association": []
+  },
+  "cation_mixing": [
+    {
+      "solvent": "water",
+      "cations": [
+        "hydrogen-cation",
+        "sodium-cation"
+      ],
+      "anion": "chloride-anion",
+      "coefficients": [
+        {
+          "identity": "hydrogen-cation/sodium-cation/cation_pair_mixing",
+          "family": "cation_pair_mixing",
+          "value": {
+            "magnitude": -0.10973794650049357,
+            "unit": "kilogram / mole"
+          }
+        },
+        {
+          "identity": "hydrogen-cation/sodium-cation/cation_triple_mixing",
+          "family": "cation_triple_mixing",
+          "value": {
+            "magnitude": 0.0,
+            "unit": "kilogram ** 2 / mole ** 2"
+          }
+        }
+      ]
+    }
+  ]
+}

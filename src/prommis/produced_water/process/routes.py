@@ -91,7 +91,10 @@ class RouteApplicability:
 
 @dataclass(frozen=True)
 class LiquorState:
-    """Live aqueous flow in mol/h, nominal volume in m³/h, and conditions in K and Pa."""
+    """Live aqueous flow in mol/h, nominal volume in m³/h, and conditions in K and Pa.
+
+    Unquantified inventories are carried into downstream qualification.
+    """
 
     water_mol_h: NumericValue | float
     species_mol_h: Mapping[str, NumericValue | float]
@@ -101,6 +104,7 @@ class LiquorState:
     raw_l_h: float
     species_basis: str
     absent_species: tuple[str, ...] = ()
+    unquantified: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
