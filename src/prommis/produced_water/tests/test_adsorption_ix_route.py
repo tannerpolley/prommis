@@ -960,8 +960,12 @@ def test_lithium_target_and_tenfold_scaling(live):
 
 
 @pytest.mark.component
-def test_carbonation_salt_guard_at_both_states(engine):
-    model, _, _ = attach_case(hardness=False, collected_na=0.38)
+def test_carbonation_salt_guard_at_both_states(live):
+    carbon_water = value(live[0].fs.carbonation.water_molar_mass_kg)
+    water_ratio = carbon_water / WATER
+    model, _, _ = attach_case(
+        hardness=False, collected_na=6.0 * 0.075 * water_ratio - 0.07
+    )
     checks = [
         c
         for c in model.carbonation_applicability.checks
@@ -973,11 +977,11 @@ def test_carbonation_salt_guard_at_both_states(engine):
     }
     assert all(c.value == pytest.approx(6.0) and c.inside for c in checks)
     with pytest.raises(MaterialApplicabilityError) as error:
-        attach_case(hardness=False, collected_na=0.3875)
+        attach_case(hardness=False, collected_na=6.1 * 0.075 * water_ratio - 0.07)
     assert error.value.applicability.checks[-1].basis == "evaporator concentrate"
     assert error.value.applicability.checks[-1].value == pytest.approx(6.1)
     mixed = model.fs.carbonation.mixer.mixed_state[0].flow_mol_comp
-    mixed["Cl"].set_value(6.1 * value(mixed["H2O"]) * WATER)
+    mixed["Cl"].set_value(6.1 * value(mixed["H2O"]) * carbon_water)
     with pytest.raises(MaterialApplicabilityError) as error:
         check_carbonation_domain(model.fs)
     assert error.value.applicability.checks[-1].basis == "reactor mixed inlet"
