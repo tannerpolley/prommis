@@ -162,6 +162,48 @@ def test_phase_controls_and_missing_inventory(screen):
     assert limited["phases"] == result["states"][0]["phases"]
 
 
+@pytest.mark.parametrize("source_state", ["below_detection", "not_reported"])
+def test_charge_closed_sulfate_does_not_resolve_sulfate_phases(screen, source_state):
+    reference = state("sulfate closure", 55, 60e-6, 30, 4.8e6, sulfate=0)
+    ions = {e: n * MOLAR_MASS[e] * 1000 for e, n in reference.mol_l.items()}
+    del ions["SO4"]
+    # A 15.34 meq/L chloride deficit gives about 737 mg/L of closure-only sulfate.
+    ions["Cl"] -= 0.01534168 * MOLAR_MASS["Cl"] * 1000
+    assay = BrineFeed(
+        reference.name,
+        ions,
+        close_with="SO4",
+        below_detection={"SO4": 1.0} if source_state == "below_detection" else {},
+        water_kg_per_l=55 * WATER_MOLAR_MASS_KG,
+    )
+    feed = prepare_feed(
+        assay,
+        2,
+        temperature_c=30,
+        pressure_pa=4.8e6,
+        carbonate=replace(reference.carbonate, ph=9),
+    )
+    assert feed.source_record()["states"]["SO4"] == source_state
+    inlet = feed.inlet_record()["modeled_inlet"]
+    assert inlet["mg_l"]["SO4"] == pytest.approx(736.9, abs=0.05)
+    assert inlet["mol_h"]["SO4"] == pytest.approx(0.01534168)
+    assert inlet["charge"]["eq_h"] == pytest.approx(0, abs=1e-12)
+
+    result = screen.stage(
+        bulk=(), limiting=(liquid_scaling_state("RO outlet interface", feed.liquid),)
+    )
+    local = result["states"][0]
+    assert local["diagnostics"]["accepted"]
+    assert local["diagnostics"]["Barite"] > 1.5
+    sulfate_phases = {"Barite", "Gypsum", "Anhydrite"}
+    assert {gap["phase"] for gap in result["unresolved"]} == sulfate_phases
+    for phase in sulfate_phases:
+        assert local["phases"][phase]["state"] == "data_limited"
+        assert local["phases"][phase]["si"] is None
+    assert result["disposition"] == "blocked"
+    assert [block["phase"] for block in result["blocks"]] == ["Calcite"]
+
+
 def test_ionic_strength_outside_coverage_preserves_diagnostic_si(screen):
     liquid = state("concentrated brine", 5.55, 300e-6, 30, 4.8e6)
     result = screen.evaluate(liquid_scaling_state(liquid.name, liquid))

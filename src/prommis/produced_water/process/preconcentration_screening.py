@@ -23,7 +23,7 @@ from prommis.produced_water.process.waters import (
 
 if TYPE_CHECKING:
     from prommis.produced_water.process.routes import RouteApplicability
-    from prommis.produced_water.process.waters import ChargeClosure
+    from prommis.produced_water.process.waters import AnalyteState, ChargeClosure
 
 WATER = "H2O"
 MASS_G_MOL = MOLAR_MASS | {
@@ -74,6 +74,7 @@ class Liquid:
     quantity_state: str = "model_result"
     molar_mass_g_mol: dict[str, float] | None = None
     conditions_basis: str = "specified operating conditions"
+    closure_only_analytes: dict[str, AnalyteState] = field(default_factory=dict)
 
     def __post_init__(self):
         for e, n in self.mol_h.items():
@@ -236,6 +237,8 @@ def prepare_feed(assay: BrineFeed, fresh_l_h, *, temperature_c, pressure_pa, car
             )
     if assay.water_kg_per_l is not None:
         mol_h[WATER] = assay.water_kg_per_l * fresh_l_h / WATER_MOLAR_MASS_KG
+    ion = closure.balancing_ion
+    closure_only = {} if closure.balancing_ion_reported else {ion: assay.state(ion)}
     liquid = Liquid(
         f"{assay.name} feed",
         mol_h,
@@ -246,6 +249,7 @@ def prepare_feed(assay: BrineFeed, fresh_l_h, *, temperature_c, pressure_pa, car
         carbonate,
         "PrOMMiS charge-closure ledger on reported assay",
         "assay_derived",
+        closure_only_analytes=closure_only,
     )
     return FeedHandoff(assay, closure, liquid, tuple(notes))
 

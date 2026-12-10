@@ -244,7 +244,7 @@ def liquid_scaling_state(location, liquid):
         pressure_pa=liquid.pressure_pa,
         carbonate=liquid.carbonate,
         amount_basis=basis,
-    )
+    ) | {"closure_only_analytes": liquid.closure_only_analytes}
 
 
 class ScalingScreen:
@@ -267,13 +267,26 @@ class ScalingScreen:
         if carbon_species == "CO2" and carbon is not None:
             carbon += mol.get("HCO3", 0.0)
         inventory = mol | {"carbon": carbon}
+        closure_only = state.get("closure_only_analytes", {})
         gaps = [q for q in ("temperature_c", "pressure_pa", "pH") if state[q] is None]
         if not mol.get("H2O"):
             gaps.append("solvent water")
         phases = {}
         for phase, required in PHASE_REQUIREMENTS.items():
             missing = [q for q in required if inventory.get(q) is None]
-            if any(inventory.get(q) == 0 for q in required):
+            analytes = (
+                "HCO3" if q == "carbon" and carbon_species == "HCO3" else q
+                for q in required
+            )
+            unquantified = {q: closure_only[q] for q in analytes if q in closure_only}
+            if unquantified:
+                phases[phase] = {
+                    "state": "data_limited",
+                    "si": None,
+                    "missing": gaps + missing,
+                    "closure_only_analytes": unquantified,
+                }
+            elif any(inventory.get(q) == 0 for q in required):
                 phases[phase] = {
                     "state": "below_saturation",
                     "si": None,

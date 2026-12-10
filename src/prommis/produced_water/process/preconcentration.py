@@ -536,6 +536,8 @@ def run_train(
                         f"{technology} membrane and solute transport coverage is unavailable "
                         "for the supplied assay and operating conditions",
                     )
+                if forward.closure_only_analytes:
+                    stage = _retain_replay_provenance(stage, forward)
             elif technology == "MVR":
                 stage = _mvr_stage(forward, config)
             else:
@@ -639,6 +641,23 @@ def _matches_replay(technology, liquid, stage):
             math.isclose(n, stage.feed.mol_h[e], rel_tol=CLOSURE_RTOL)
             for e, n in liquid.mol_h.items()
         )
+    )
+
+
+def _retain_replay_provenance(stage, feed):
+    def annotate(liquid):
+        return replace(
+            liquid,
+            closure_only_analytes=liquid.closure_only_analytes
+            | feed.closure_only_analytes,
+        )
+
+    return replace(
+        stage,
+        feed=annotate(stage.feed),
+        forward=annotate(stage.forward),
+        side=annotate(stage.side),
+        limiting_liquids=tuple(annotate(liquid) for liquid in stage.limiting_liquids),
     )
 
 
