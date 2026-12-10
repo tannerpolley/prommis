@@ -57,7 +57,11 @@ def qualify_liquor(liquor, assumptions, *, evidence=None):
     missing.update(
         e for e in optional if e not in species and e not in liquor.absent_species
     )
-    unknown = tuple(sorted(set(evidence.get("unquantified", ())) | missing))
+    unknown = tuple(
+        sorted(
+            set(evidence.get("unquantified", ())) | set(liquor.unquantified) | missing
+        )
+    )
     reasons = []
     checks = []
     positive = {

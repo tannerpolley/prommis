@@ -274,10 +274,14 @@ class EpcsaftExtractionReactionBlockData(ExtentReactionBlockData):
             *engine.active_parameter_values,
             record,
         )
+        # A species can be transported through the common cascade basis while
+        # being absent from an individual stage's declared equilibrium support.
         self.equilibrium_amount = Expression(
             list(outlets),
-            rule=lambda b, s: b.phase_component_amount(
-                *args, str(phases[s]), str(ids.index(s))
+            rule=lambda b, s: (
+                b.phase_component_amount(*args, str(phases[s]), str(ids.index(s)))
+                if s in ids
+                else 0.0
             ),
         )
         self.equilibrium_constraint = Constraint(
@@ -303,6 +307,7 @@ def build_stages(
     raffinate_diluent_loss=0.0,
     raffinate_water_basis=None,
     first_order=False,
+    profiles=None,
 ):
     """Aqueous flows forward from stage 1, organic backward from stage N; Engine outlets close each stage."""
     if not math.isfinite(raffinate_diluent_loss) or raffinate_diluent_loss < 0:
@@ -459,6 +464,8 @@ def build_stages(
     # Each stage record anchors at the declared feed inventory; initialize() then sets the stage profiles.
     for (_, s), flow in flows.items():
         flow.set_value(inlet[s])
+    if profiles is not None:
+        initialize(model, profiles)
     for k in fs.stages:
         chemistry = chemistries[k - 1]
         unit.heterogeneous_reactions[fs.time.first(), k].build_equilibrium(
@@ -802,7 +809,9 @@ def solve(
         if not hasattr(model, name):
             setattr(model, name, Suffix(direction=Suffix.IMPORT))
     # IPOPT tests the input-space absolute tolerances before its internal scaling.
-    scaled = TransformationFactory("core.scale_model").create_using(model, rename=False)
+    # Case metadata owns live Engine objects and is not part of the NLP.
+    scaled = model.clone(memo={id(model.case): None})
+    TransformationFactory("core.scale_model").apply_to(scaled, rename=False)
     left = wall_seconds - (time.monotonic() - started)
     if left <= 0:
         raise TimeoutError("candidate wall budget exhausted")
