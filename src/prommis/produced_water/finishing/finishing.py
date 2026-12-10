@@ -18,6 +18,7 @@ from pyomo.network import Arc
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.util.initialization import propagate_state
+from idaes.core.util.model_statistics import degrees_of_freedom
 from idaes.models.unit_models.flash import FlashData
 
 from prommis.produced_water.finishing.accounts import HOURS, LATENT, costing
@@ -27,6 +28,10 @@ from prommis.produced_water.finishing.connections import (
     outlet,
     port,
     view,
+)
+from prommis.produced_water.native_properties import (
+    electrolyte_properties,
+    set_finishing_state_bounds,
 )
 from prommis.produced_water.process.costing import CARBONATE_KG_MOL
 from prommis.produced_water.process.routes import (
@@ -216,9 +221,12 @@ def _add_reactive_flash(fs, name, model, problem, derivatives):
             "Install the lithium tutorial environment (lithium_setup.md)."
         ) from exc
 
+    params = electrolyte_properties(model, problem, derivatives)
+    fs.add_component(name + "_properties", params)
     unit = ReactiveElectrolyteFlash(
         problem=problem,
         model=model,
+        conserved_properties=params,
         counter_ion=LI,
         identity_component=W,
         vapor_species=(W, GAS),
@@ -226,6 +234,7 @@ def _add_reactive_flash(fs, name, model, problem, derivatives):
         derivatives=derivatives,
     )
     fs.add_component(name, unit)
+    set_finishing_state_bounds(unit.properties[0])
     short = "cold" if name == "bicarbonation" else "hot"
     _alias(unit, short, unit.equilibrium)
     _alias(unit, short + "_density", unit.liquid_density)
@@ -351,7 +360,9 @@ def flashes(
         flash_unit.temperature_eq = pe.Constraint(
             expr=flash_unit.temperature == (t + 273.15) * u.K
         )
-        flash_unit.pressure_eq = pe.Constraint(expr=flash_unit.pressure == p * u.bar)
+        flash_unit.pressure_eq = pe.Constraint(
+            expr=u.convert(flash_unit.pressure, to_units=u.bar) == p * u.bar
+        )
 
     # The EOS feed basis is one cold flash batch: 1 kg water, 4 mol Li with
     # charge-balancing carbonate, 3 mol CO2 and the recycled brine salts.
@@ -1182,6 +1193,9 @@ def solve_model(m, *, solver=None, solver_options=None):
         max_iter=300,
         hessian_approximation="limited-memory" if mode == "first_order" else "exact",
     ) | (solver_options or {})
+    if degrees_of_freedom(m) == 0:
+        # A fixed-recipe seed must satisfy the balance tolerance on an acceptable exit.
+        options.setdefault("OF_acceptable_constr_viol_tol", options["constr_viol_tol"])
     if mode == "first_order" and options["hessian_approximation"] != "limited-memory":
         raise ValueError(
             "First-order finishing callbacks require a limited-memory Hessian"

@@ -27,7 +27,9 @@ component of ``model`` to a float, Var or expression in mol) or, when that is
 omitted, declared as ``feed_mol_comp`` variables on the ``inlet`` port, which
 start at the feed of ``problem`` and anchor the equilibrium record there. The
 feed amount of ``counter_ion`` is replaced by the value that makes the feed
-electroneutral, so a supplied value must already balance the charge.
+electroneutral, so a supplied value must already balance the charge. When
+``conserved_properties`` is supplied, the unit projects the batch feed onto its
+conserved inventories and reads the true phase amounts from the resulting state.
 
 Model Structure
 ---------------
@@ -54,14 +56,16 @@ Temperature, pressure and, without ``feed_composition``, the feed amounts.
 """
 
 from pyomo.common.config import Bool, ConfigValue, In
-from pyomo.environ import Expression, Var
+from pyomo.environ import Constraint, Expression, Var
 from pyomo.environ import units as u
 from pyomo.environ import value
 from pyomo.network import Port
+from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 import idaes.logger as idaeslog
 from idaes.core import UnitModelBlockData, declare_process_block_class
 from idaes.core.util.exceptions import ConfigurationError
+from idaes.core.util.misc import add_object_reference
 
 from pandas import DataFrame
 
@@ -87,6 +91,13 @@ class ReactiveElectrolyteFlashData(UnitModelBlockData):
             default=None,
             description="ePC-SAFT equilibrium Problem declaring phases, "
             "reactions and solids",
+        ),
+    )
+    CONFIG.declare(
+        "conserved_properties",
+        ConfigValue(
+            default=None,
+            description="ConservedEquilibriumParameterBlock for a batch on a one-second basis",
         ),
     )
     CONFIG.declare(
@@ -225,6 +236,18 @@ class ReactiveElectrolyteFlashData(UnitModelBlockData):
             self.feed_mol_comp = Expression(
                 ids, rule=lambda b, j: cfg.feed_composition[j], doc="Feed amounts"
             )
+        if cfg.conserved_properties is None:
+            self._build_batch_equilibrium(ids, vapor, solids, EpcsaftBlock)
+        else:
+            self._build_conserved_equilibrium(ids, vapor, solids)
+
+        self.inlet = Port(initialize={"mol_comp": self.feed_mol_comp})
+        self.liquid_outlet = Port(initialize={"mol_comp": self.liquid_mol_comp})
+        self.vapor_outlet = Port(initialize={"mol_comp": self.vapor_mol_comp})
+        self.solid_outlet = Port(initialize={"mol_comp": self.solid_mol_comp})
+
+    def _build_batch_equilibrium(self, ids, vapor, solids, block):
+        cfg = self.config
         self.liquid_mol_comp = Var(ids, initialize=1, units=u.mol)
         self.vapor_mol_comp = Var(vapor, initialize=1, units=u.mol)
         self.solid_mol_comp = Var(solids, initialize=0, units=u.mol)
@@ -241,7 +264,7 @@ class ReactiveElectrolyteFlashData(UnitModelBlockData):
             }
         )
         outputs.update({("solid_amount", s): self.solid_mol_comp[s] for s in solids})
-        self.equilibrium = EpcsaftBlock(
+        self.equilibrium = block(
             model=cfg.model,
             mode="equilibrium",
             problem=cfg.problem,
@@ -256,7 +279,7 @@ class ReactiveElectrolyteFlashData(UnitModelBlockData):
             ion_floor=None,
         )
         if cfg.has_density:
-            self.liquid_density = EpcsaftBlock(
+            self.liquid_density = block(
                 model=cfg.model,
                 state=state,
                 composition=self.liquid_mol_comp,
@@ -271,10 +294,39 @@ class ReactiveElectrolyteFlashData(UnitModelBlockData):
                 doc="Liquid volume",
             )
 
-        self.inlet = Port(initialize={"mol_comp": self.feed_mol_comp})
-        self.liquid_outlet = Port(initialize={"mol_comp": self.liquid_mol_comp})
-        self.vapor_outlet = Port(initialize={"mol_comp": self.vapor_mol_comp})
-        self.solid_outlet = Port(initialize={"mol_comp": self.solid_mol_comp})
+    def _build_conserved_equilibrium(self, ids, vapor, solids):
+        cfg = self.config
+        props = cfg.conserved_properties
+        self.properties = props.build_state_block(
+            [0], has_phase_equilibrium=True, defined_state=False
+        )
+        state = self.properties[0]
+        rates = props.inventories_of(dict(self.feed_mol_comp.items()))
+        self.feed_rate = Constraint(
+            props.component_list,
+            rule=lambda b, j: b.properties[0].flow_mol_comp[j] == rates[j] / u.s,
+        )
+        self.state_temperature = Constraint(expr=state.temperature == self.temperature)
+        self.state_pressure = Constraint(
+            expr=u.convert(state.pressure, to_units=u.bar) == self.pressure
+        )
+        true = state.flow_mol_phase_comp_true
+        phases = props.config.phases
+        self.liquid_mol_comp = Expression(
+            ids, rule=lambda _, j: true[phases[cfg.liquid_phase], j] * u.s
+        )
+        self.vapor_mol_comp = Expression(
+            vapor, rule=lambda _, j: true[phases[cfg.vapor_phase], j] * u.s
+        )
+        self.solid_mol_comp = Expression(
+            solids, rule=lambda _, j: true[phases[j], j] * u.s
+        )
+        add_object_reference(self, "equilibrium", state.equilibrium)
+        if cfg.has_density:
+            add_object_reference(self, "liquid_density", state.density)
+            self.liquid_volume_m3 = Expression(
+                expr=state.flow_vol_phase[phases[cfg.liquid_phase]] * u.s
+            )
 
     def initialize_build(self, outlvl=idaeslog.NOTSET):
         """
@@ -288,9 +340,18 @@ class ReactiveElectrolyteFlashData(UnitModelBlockData):
             None
         """
         init_log = idaeslog.getInitLogger(self.name, outlvl, tag="unit")
-        self.equilibrium.initialize()
-        if self.config.has_density:
-            self.liquid_density.initialize()
+        props = self.config.conserved_properties
+        if props is None:
+            self.equilibrium.initialize()
+            if self.config.has_density:
+                self.liquid_density.initialize()
+        else:
+            state = self.properties[0]
+            state.temperature.set_value(value(self.temperature))
+            state.pressure.set_value(value(u.convert(self.pressure, to_units=u.Pa)))
+            for j, row in self.feed_rate.items():
+                calculate_variable_from_constraint(state.flow_mol_comp[j], row)
+            state.initialize_state()
         init_log.info("Initialization complete.")
 
     def _get_performance_contents(self, time_point=0):

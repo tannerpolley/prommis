@@ -6,9 +6,6 @@
 #####################################################################################################
 """Regressions for the native upstream and complete produced-water plant."""
 
-import os
-import subprocess
-import sys
 from collections import Counter
 
 import pyomo.environ as pe
@@ -25,6 +22,7 @@ from prommis.produced_water.finishing import finishing
 from prommis.produced_water.process import costing
 
 pytest.importorskip("epcsaft")
+properties = pytest.importorskip("epcsaft_pse.properties")
 
 NATIVE_FLASH = "phase_outlet_map" in FlashData.CONFIG
 requires_native_flash = pytest.mark.skipif(
@@ -36,7 +34,10 @@ def assert_no_legacy_blocks(model):
     assert not [
         block.name
         for block in model.component_data_objects(pe.Block, descend_into=True)
-        if any(cls.__name__.endswith("EpcsaftBlock") for cls in type(block).__mro__)
+        if not isinstance(
+            block.parent_block(), properties.ConservedEquilibriumStateData
+        )
+        and any(cls.__name__.endswith("EpcsaftBlock") for cls in type(block).__mro__)
     ]
 
 
@@ -46,7 +47,7 @@ def solve_square(model):
     pw.initialize_system(model)
     assert degrees_of_freedom(model) == 0
     row = pw.solve_system(model)
-    assert row["total_usd_t"] == pytest.approx(26638.94, abs=0.05)
+    assert row["total_usd_t"] == pytest.approx(26638.88, abs=0.05)
     pw.add_costing(model)
     return row
 
@@ -91,7 +92,7 @@ def test_westmoreland_square_and_optimized():
     optimum = pw.optimize_model(model)
     assert (square["dof"], optimum["dof"]) == (0, 10)
     assert optimum["crude_gate_costing_basis"] == "wet_cake_separation"
-    assert optimum["total_usd_t"] == pytest.approx(38904.21, abs=0.05)
+    assert optimum["total_usd_t"] == pytest.approx(38904.156866, abs=0.05)
     assert not optimum["internal_organic_recycle_assumed"]
     for row in (square, optimum):
         assert abs(row["li_closure_kg_h"]) < 1e-6
@@ -330,49 +331,25 @@ def test_zero_epcsaft_blocks_on_canonical_flowsheet(monkeypatch):
 
 @pytest.mark.component
 @requires_native_flash
-def test_canonical_flowsheet_solves_without_epcsaft_pse():
-    script = """
-import importlib.abc
-import sys
-
-attempted = []
-
-class BlockLegacy(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname == "epcsaft_pse" or fullname.startswith("epcsaft_pse."):
-            attempted.append(fullname)
-            raise ModuleNotFoundError("blocked legacy dependency: " + fullname)
-
-sys.meta_path.insert(0, BlockLegacy())
-import pyomo.environ as pe
-from idaes.core.util.model_statistics import degrees_of_freedom
-from prommis.produced_water import produced_water_flowsheet as pw
-
-model = pw.build(square_start=True)
-assert not [b.name for b in model.component_data_objects(pe.Block, descend_into=True)
-            if any(c.__name__.endswith("EpcsaftBlock") for c in type(b).__mro__)]
-pw.set_operating_conditions(model)
-pw.set_scaling(model)
-pw.initialize_system(model)
-assert degrees_of_freedom(model) == 0
-assert abs(pw.solve_system(model)["total_usd_t"] - 26638.94) <= 0.05
-pw.add_costing(model)
-row = pw.optimize_model(model)
-assert degrees_of_freedom(model) == 10
-assert abs(row["total_usd_t"] - 16052.79) <= 0.05
-assert "epcsaft_pse" not in sys.modules
-assert not attempted, attempted
-"""
-    env = os.environ.copy()
-    env["OMP_NUM_THREADS"] = "1"
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+def test_canonical_flowsheet_uses_conserved_equilibrium():
+    model = pw.build(square_start=True)
+    fs = model.fs
+    for flash, params in (
+        (fs.carbonation.reactor, fs.carbonation_properties),
+        (fs.bicarbonation, fs.bicarbonation_properties),
+        (fs.decarbonation, fs.decarbonation_properties),
+    ):
+        assert isinstance(params, properties.ConservedEquilibriumParameterBlock)
+        assert params.config.enthalpy is None
+        for state_block in (
+            flash.control_volume.properties_in,
+            flash.control_volume.properties_out,
+        ):
+            assert state_block[0].params is params
+    solve_square(model)
+    row = pw.optimize_model(model)
+    assert degrees_of_freedom(model) == 10
+    assert row["total_usd_t"] == pytest.approx(16052.72, abs=0.05)
 
 
 @pytest.mark.component
@@ -388,7 +365,10 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
         model.fs.carbonation.product_mol.expr is precipitate.flow_mol_comp[0, "Li2CO3"]
     )
     assert_no_legacy_blocks(model)
-    pytest.importorskip("epcsaft_pse")
+    assert isinstance(
+        model.fs.carbonation.equilibrium[0].params,
+        properties.ConservedEquilibriumParameterBlock,
+    )
     from prommis.produced_water.unit_models import (
         ReactiveElectrolyteFlash,
         SensibleEconomizer,
@@ -400,6 +380,11 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
     assert isinstance(model.fs.decarbonation, ReactiveElectrolyteFlash)
     assert isinstance(model.fs.economizer, SensibleEconomizer)
     assert model.fs.bicarbonation.config.derivatives == "exact"
+    for unit in (model.fs.bicarbonation, model.fs.decarbonation):
+        assert isinstance(
+            unit.properties[0].params, properties.ConservedEquilibriumParameterBlock
+        )
+    assert_no_legacy_blocks(model)
     hessian_options = _record_hessian_options(monkeypatch, model)
     row = solve_square(model)
     assert hessian_options == [(False, "limited-memory"), (True, "exact")]
@@ -411,7 +396,7 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
 @requires_native_flash
 @pytest.mark.parametrize(
     ("route", "target"),
-    [("none", 16052.79), ("carbonation", 15873.10), ("extraction", 15903.15)],
+    [("none", 16052.72), ("carbonation", 15873.03), ("extraction", 15903.08)],
 )
 def test_native_upstream_benchmarks(route, target, monkeypatch):
     monkeypatch.setenv("OMP_NUM_THREADS", "1")

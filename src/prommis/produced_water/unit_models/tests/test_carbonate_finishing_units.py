@@ -339,18 +339,12 @@ def test_matches_finishing_flowsheet(name):
     volume = pyo.value(cold_feed["volume_m3"])
     amounts = {key: pyo.value(cold_feed[key]) for key in species}
     hot_feed = ref.economizer.hot_feed.vars
-    crystal = pyo.value(
-        1000
-        * ref.bicarbonation.circulation
-        * ref.decarbonation.hot.outputs["solid_amount", "Li2CO3"]
-        * 0.07389
-        / pyo.units.mol
-    )
+    dryer_feed = ref.product_handling.feed.vars
     live = {
-        "crystal": crystal,
+        "crystal": pyo.value(dryer_feed["crystal_kg_h"][0]),
         "conc": {
-            key: pyo.value(hot_feed[f"{key.lower()}_mol_l"])
-            for key in CASES[name]["conc"]
+            key: pyo.value(dryer_feed["conc_mol_l"][0, key])
+            for key in ref.product_handling.liquor_ions
         },
         "product": row["dry_product_kg_h"],
         "purity": row["purity_pct"] / 100,
@@ -372,7 +366,10 @@ def test_matches_finishing_flowsheet(name):
         "mother",
         m.fs.hx.hot_inlet,
         liquid_m3_h=pyo.value(hot_feed["liquid_m3_h"]),
-        conc_mol_l=live["conc"],
+        conc_mol_l={
+            key: pyo.value(hot_feed[f"{key.lower()}_mol_l"])
+            for key in m.fs.hx.hot_components
+        },
     )
     m.fs.hx.temperature_hot_in.fix(row["hot_C"] + 273.15)
     m.fs.hx.temperature_cold_in.fix(row["cold_C"] + 273.15)

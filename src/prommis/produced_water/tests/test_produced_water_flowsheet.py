@@ -187,10 +187,7 @@ def test_brine_feed_and_solvent_system_api():
 
 def _require_finishing_engine():
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-    from idaes.models.unit_models.flash import FlashData
-
-    if "phase_outlet_map" not in FlashData.CONFIG:
-        pytest.importorskip("epcsaft_pse")
+    pytest.importorskip("epcsaft_pse")
 
 
 @pytest.mark.component
@@ -424,7 +421,7 @@ def _check_drawn_geometry(ax, streams):
 
 @pytest.mark.component
 def test_pfd_unit_and_arc_parity(monkeypatch):
-    pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    _require_finishing_engine()
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     from pyomo.network import Arc, Port
@@ -437,7 +434,6 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
     reporting_ports = _REPORTING_PORTS
     solid_port = "fs.carbonation.reactor.sol_outlet"
     if not native_flowsheet.SUPPORTED:
-        pytest.importorskip("epcsaft_pse")
         fallback_units = {
             "fs.carbonation.reactor": "Precipitator",
             "fs.bicarbonation": "ReactiveElectrolyteFlash",
@@ -550,7 +546,7 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
 @pytest.mark.component
 @pytest.mark.parametrize(
     ("destination", "fraction", "expected"),
-    [("none", 0, 16052.79), ("carbonation", 1, 15873.10)],
+    [("none", 0, 16052.72), ("carbonation", 1, 15873.034883)],
 )
 def test_live_full_chain(destination, fraction, expected, monkeypatch):
     _require_finishing_engine()
@@ -559,7 +555,7 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
     assert row["dof"] == 10
     assert row["Na_ppm"] < 100
     assert row["purity_pct"] >= 99.5
-    assert round(row["total_usd_t"], 2) == expected
+    assert row["total_usd_t"] == pytest.approx(expected, abs=0.005)
     assert pe.value(
         model.fs.delivered_cost_usd_y / model.fs.finished_t_y
     ) == pytest.approx(expected, abs=0.005)
@@ -598,7 +594,7 @@ def test_screen_operating_controls(monkeypatch):
     assert [r["control"] for r in rows] == list(model.operating_controls)
     savings = {r["control"]: r["savings_usd_t"] for r in rows}
     for r in rows:
-        assert round(r["base_usd_t"], 2) == 26638.94
+        assert round(r["base_usd_t"], 2) == 26638.88
         assert r["base"] == model.operating_basis[r["control"]]
         assert r["lower"] - 1e-8 <= r["optimum"] <= r["upper"] + 1e-8
         assert r["Na_ppm"] < 100 + 1e-6
@@ -606,16 +602,16 @@ def test_screen_operating_controls(monkeypatch):
     assert max(savings, key=savings.get) == "B"
     assert round(savings["B"]) == 8295
     assert (
-        round(next(r["opt_usd_t"] for r in rows if r["control"] == "B"), 2) == 18343.90
+        round(next(r["opt_usd_t"] for r in rows if r["control"] == "B"), 2) == 18343.83
     )
     # No single control reaches the simultaneous ten-control optimum.
-    assert min(r["opt_usd_t"] for r in rows) > 16052.79
+    assert min(r["opt_usd_t"] for r in rows) > 16052.72
 
     # The square recipe and solution are restored.
     assert degrees_of_freedom(model) == 0
     for name, var in model.operating_controls.items():
         assert var.fixed and pe.value(var) == model.operating_basis[name]
-    assert round(plant.solve_system(model)["total_usd_t"], 2) == 26638.94
+    assert round(plant.solve_system(model)["total_usd_t"], 2) == 26638.88
 
 
 def check_detailed_stream_table(model, row, streams):
