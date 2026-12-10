@@ -157,7 +157,7 @@ class ReturnDestination:
     inlet: Port
     components: tuple[str, ...]
     basis: str = "mol/h"
-    connect: Callable[[SideStream, Port], Mapping[str, SideStream] | None] | None = None
+    connect: Callable[[SideStream, Port], Any] | None = None
     raw_l_h: NumericValue | float | None = None
 
 

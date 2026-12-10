@@ -8,6 +8,7 @@
 
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1038,6 +1039,10 @@ def _build_finishing(
             e: V(n) for e, n in fs.finishing_loop_mol_h.items()
         }
         diag["finishing_loop_mass_g_h"] = V(fs.finishing_loop_mass_g_h)
+        ledger = m.finishing_bleed
+        conditioning = ledger.get("conditioning")
+        if isinstance(conditioning, Mapping):
+            ledger = {**conditioning, **ledger}
         diag.update(
             cake_source=cake_state.source,
             dryer_costing_basis=(
@@ -1057,9 +1062,7 @@ def _build_finishing(
             ),
             finishing_bleed_mol_h={
                 name: {e: V(n) for e, n in stream.components.items()}
-                for name, stream in (
-                    m.finishing_bleed | (m.finishing_bleed.get("conditioning") or {})
-                ).items()
+                for name, stream in ledger.items()
                 if isinstance(stream, SideStream)
             },
         )
