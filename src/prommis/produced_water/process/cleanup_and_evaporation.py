@@ -48,6 +48,24 @@ from prommis.produced_water.process.liquor_properties import (
 HARDNESS = ("Mg", "Ca", "Sr")
 SPECIES = ("H2O", "Li", "Na", *HARDNESS, "Cl", "C")
 SOLIDS = {"Mg(OH)2": "Mg", "CaCO3": "Ca", "SrCO3": "Sr"}
+_COMPONENT_SPLIT_OPTIONS = {
+    "split_basis": SplittingType.componentFlow,
+    "energy_split_basis": EnergySplittingType.none,
+    "momentum_balance_type": MomentumBalanceType.none,
+}
+
+
+def add_mvr_separator(fs, property_package):
+    """Add the water-only evaporation split with a caller-specified water target."""
+    fs.concentration = evaporator = Separator(
+        property_package=property_package,
+        outlet_list=["concentrate", "vapor"],
+        **_COMPONENT_SPLIT_OPTIONS,
+    )
+    for component in property_package.component_list:
+        if component != "H2O":
+            evaporator.split_fraction[0, "vapor", component].fix(0.0)
+    return evaporator
 
 
 def properties(fs):
@@ -105,25 +123,16 @@ def build(fs, assumptions):
         energy_mixing_type=MixingType.none,
         momentum_mixing_type=MomentumMixingType.none,
     )
-    splitter = {
-        "split_basis": SplittingType.componentFlow,
-        "energy_split_basis": EnergySplittingType.none,
-        "momentum_balance_type": MomentumBalanceType.none,
-    }
     c.filter = Separator(
         property_package=fs.cleanup_properties,
         outlet_list=["filtrate", "cake"],
-        **splitter,
+        **_COMPONENT_SPLIT_OPTIONS,
     )
     c.translator = Translator(
         inlet_property_package=fs.cleanup_properties,
         outlet_property_package=fs.liquor_properties,
     )
-    fs.concentration = evaporator = Separator(
-        property_package=fs.liquor_properties,
-        outlet_list=["concentrate", "vapor"],
-        **splitter,
-    )
+    evaporator = add_mvr_separator(fs, fs.liquor_properties)
     c.feed = Arc(source=c.mixer.outlet, destination=c.precipitator.aqueous_inlet)
     c.slurry_liquor = Arc(
         source=c.precipitator.aqueous_outlet, destination=c.wash.liquor
@@ -184,8 +193,6 @@ def build(fs, assumptions):
         == c.translator.properties_in[0].flow_mol_comp[e],
     )
 
-    for e in LIQUOR[1:]:
-        evaporator.split_fraction[0, "vapor", e].fix(0.0)
     concentrate = evaporator.concentrate_state[0].flow_mol_comp
     # Unbounded split fractions let a negative vapor flow stand for trim water, keeping the balance smooth.
     evaporator.lithium_target = Constraint(
