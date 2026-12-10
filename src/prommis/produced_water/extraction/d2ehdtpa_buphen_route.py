@@ -692,7 +692,8 @@ def build(route, model, applicability, projected, raw_l_h, square, square_solver
             101325.0,
             raw_l_h,
             projected["route_projection"].calibration["package"],
-            (*absent, "C"),
+            # The fresh acid and stripped complexes supply no K or carbon.
+            (*absent, "C", "K"),
         ),
         controls=controls,
         side_streams=sides,

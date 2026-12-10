@@ -57,6 +57,8 @@ def costing(
     ph,
     retained_cake_water_kg_h=0.0,
     unit_prices=None,
+    *,
+    effluent_bleed,
 ):
     """Size finishing equipment and register 2023 USD accounts with PrOMMiS."""
     fs.finishing_costing = REECosting(
@@ -270,7 +272,7 @@ def costing(
             u.kg,
             prices.get("NaOH regeneration", purchase_price("NaOH", prices)),
         ),
-        "Aqueous effluent": (purge + wash + 5 * regen_m3_h, u.m**3, 2),
+        "Aqueous effluent": (effluent_bleed + wash + 5 * regen_m3_h, u.m**3, 2),
         "Filter media and bags": (dry / 1000, u.tonne, 12),
     }
     for name, (demand, basis, price) in purchases.items():

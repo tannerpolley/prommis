@@ -8,7 +8,6 @@
 """Connect a recovery liquor to shared cleanup, concentration and carbonation."""
 
 import math
-from dataclasses import replace
 
 from pyomo.environ import is_fixed, units, value
 from pyomo.network import Arc as Arc
@@ -180,8 +179,6 @@ def connect_cleanup(fs, recovery, assumptions):
         else None
     )
     liquor = recovery.liquor
-    if "K" not in liquor.species_mol_h and "K" not in liquor.absent_species:
-        liquor = replace(liquor, absent_species=(*liquor.absent_species, "K"))
     cake = connect_liquor_to_carbonation(
         fs,
         liquor,
@@ -191,8 +188,6 @@ def connect_cleanup(fs, recovery, assumptions):
             "feed": recovery.applicability.feed,
             "nominal_replay": reference is not None,
             "limitations": recovery.applicability.limitations,
-            # Recovery routes hand over the inventory supported by their receiver mapping.
-            "unquantified": (),
         },
     )
     if recovery.connect_return is not None:

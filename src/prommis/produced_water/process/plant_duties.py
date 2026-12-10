@@ -80,7 +80,7 @@ def value_unit(duty, unit):
     return u.convert_value(1.0, from_units=duty.units, to_units=unit) * duty.quantity
 
 
-def build(model, scenario):
+def build(model, scenario, *, crude_dryer):
     fs, q = model.fs, scenario["capacity_m3_h"]
     carbon = fs.carbonation
     annual_hours = scenario["operating_hours"]
@@ -199,15 +199,16 @@ def build(model, scenario):
     )
 
     dry = duty("product_kg_h", 1000 * q * carbon.product_mol * costing.CARBONATE_KG_MOL)
-    wet, discharged = dry / 0.895, dry / 0.995
-    vapor = wet - discharged
+    wet = dry / 0.895 if crude_dryer else dry + carbon.cake_water_kg_h
     slurry = duty(
         "carbonation_m3_h",
         q * liquor_kg(carbon.mixer.mixed_state[0].flow_mol_comp),
     )
     mix("carbonation", slurry, 4.5, ("9.1", "9.3", "9.4"))
     separate("product", slurry, dry, wet, ("9.7", "9.5", "9.6"))
-    account("product_bin", "3.1", discharged * 3, u.kg)
+    if crude_dryer:
+        discharged = dry / 0.995
+        account("product_bin", "3.1", discharged * 3, u.kg)
     sensible = slurry * 1000 * sensible_heat_mj_kg()
     account("carbonation_heater", "4.8", sensible, u.MJ / u.hr)
     water += (wet - dry) / 1000
@@ -257,17 +258,30 @@ def build(model, scenario):
         quote_musd = b.mvr_reference_cost_musd
     installed = u.convert(quote_musd * 1e6 * u.USD_2009, u.USD_2023)
     power += costing.mvr_power_kw(vapor_kg_h)
-    trains, size = scenario.get("dryer_configuration") or dryer_configuration(
-        value(vapor), value(discharged)
-    )
-    vmax, dmax, fan, drive, purchase = DRYERS[size]
-    if not scenario.get("dryer_discharge_only"):
-        b.capacities.add(vapor <= trains * vmax)
-    b.dryer_discharge_limit_kg_h = Param(initialize=trains * dmax, mutable=True)
-    b.capacities.add(discharged <= b.dryer_discharge_limit_kg_h)
-    installed += u.convert(trains * purchase * 1.5 * 2.25 * u.USD_1994, u.USD_2023)
-    power += trains * (fan + drive)
-    heat = sensible + vapor * (317.5 / 136.1) * costing.WATER_LATENT_HEAT_MJ_KG
+    dryer = None
+    dryer_rating = None
+    heat = sensible
+    if crude_dryer:
+        vapor = wet - discharged
+        dryer_rating = trains, size = scenario.get(
+            "dryer_configuration"
+        ) or dryer_configuration(value(vapor), value(discharged))
+        vmax, dmax, fan, drive, purchase = DRYERS[size]
+        if not scenario.get("dryer_discharge_only"):
+            b.capacities.add(vapor <= trains * vmax)
+        b.dryer_discharge_limit_kg_h = Param(initialize=trains * dmax, mutable=True)
+        b.capacities.add(discharged <= b.dryer_discharge_limit_kg_h)
+        dryer = dict(
+            evaporation_kg_h=vapor,
+            heat_mj_h=vapor * (317.5 / 136.1) * costing.WATER_LATENT_HEAT_MJ_KG,
+            power_kw=trains * (fan + drive),
+            installed_cost=u.convert(
+                trains * purchase * 1.5 * 2.25 * u.USD_1994, u.USD_2023
+            ),
+        )
+        installed += dryer["installed_cost"]
+        power += dryer["power_kw"]
+        heat += dryer["heat_mj_h"]
 
     common_rates = {
         "cleanup_NaOH": fs.cleanup.naoh_mol * flowsheet.MASS_KG_PER_MOL["NaOH"],
@@ -330,7 +344,11 @@ def build(model, scenario):
         fill_volume_m3=fill,
         three_effect=None,
         mvr_configuration=mvr,
-        dryer_configuration=(trains, size),
+        dryer_configuration=dryer_rating,
+        crude_dryer=dryer,
+        crude_gate_costing_basis=(
+            "historical_crude_dryer" if crude_dryer else "wet_cake_separation"
+        ),
         mvr_feed_m3_h=mvr_feed,
         mvr_vapor_kg_h=vapor_kg_h,
         # max(0, net water) is 1-Lipschitz, including at the trim/vapor changeover.

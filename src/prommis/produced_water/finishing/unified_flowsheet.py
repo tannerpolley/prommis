@@ -25,6 +25,7 @@ from prommis.produced_water.finishing.finishing import SQUARE_FINISH as SQUARE_F
 from prommis.produced_water.finishing.finishing import (
     FinishingSettings,
     attach_finishing,
+    check_finishing_salts,
     finishing_controls,
     solve_model,
     water_saturation_bar,
@@ -77,7 +78,8 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
     obj["unit_prices"] = obj.get("unit_prices", {}) | dict(recovery.unit_prices)
     job = {"site": recovery.applicability.feed, "objective": obj}
     model.unified_candidate = job
-    attach(model, obj | assumptions)
+    replay = cake.source == MARS_HILL_CAKE_REPLAY
+    attach(model, obj | assumptions, crude_dryer=replay)
     if recovery.initialize_costing is not None:
         recovery.initialize_costing()
     for objective in model.component_data_objects(pe.Objective, active=True):
@@ -103,7 +105,7 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
     fs.finishing_gate_usd_t = pe.Expression(
         expr=fs.plant_costing.cost_of_production
         * (1000 * pe.units.kg / pe.units.USD_2023)
-        * (1 if cake.source == MARS_HILL_CAKE_REPLAY else fs.crude_kg_h / dry_gate)
+        * (1 if replay else fs.crude_kg_h / dry_gate)
     )
     model.upstream_cake = replace(cake, gate_usd_t=fs.finishing_gate_usd_t)
     model.route_applicability = recovery.applicability
@@ -237,6 +239,7 @@ def add_finishing_package(
                 "mother_mol_kg": {e: pe.value(n) for e, n in mother_assay.items()},
                 "solids_kg_per_kg_crystal": hardness_assay,
             }
+        row["crude_gate_costing_basis"] = model.plant_inputs["crude_gate_costing_basis"]
         return row, costs, diagnostics
 
     model.report_solution = report
@@ -247,6 +250,7 @@ def add_finishing_package(
 
     def initialize_finishing():
         """Seed the connected train from its fixed-control stand-alone solution."""
+        check_finishing_salts(model)
         seed_settings = replace(
             settings,
             **{key: pe.value(var) for key, var in finish_controls.items()},
@@ -355,26 +359,31 @@ def _connect_finishing_return(m, route, fraction):
         counts["C"] = (counts["Li"] + counts["Na"] - counts["Cl"]) / 2
         b.stream = pe.Expression(components, initialize=counts)
         mother_liquor_return.return_bleed(fs, b, b.stream, route)
+        b.degassed_co2 = pe.Expression(
+            expr=fs.finishing_bleed_link.fraction * hot.bleed_excess_co2_mol_h / q
+        )
         return {
+            "co2_released": SideStream(
+                "vapor", {"C": b.degassed_co2 * q}, pe.units.mol / pe.units.hr
+            ),
             "kcl_disposal": SideStream(
                 "aqueous",
                 {e: sent.components["K"] for e in ("K", "Cl")},
                 pe.units.mol / pe.units.hr,
-            )
+            ),
         }
 
     destination = ReturnDestination(
         route, mixer.bleed_return, components, connect=connect_d2
     )
-    excess_carbon = m.finishing_bleed["excess_carbon"]
     fs.del_component(fs.finishing_bleed_link)
     m.finishing_bleed = split_return(
         fs, "finishing_bleed_link", hot.bleed_mol_h, destination, fraction
     )
-    m.finishing_bleed["excess_carbon"] = excess_carbon
     object.__setattr__(b, "fraction", fs.finishing_bleed_link.fraction)
     b.volume = pe.Expression(expr=b.fraction * hot.bleed_volume_m3_h)
-    b.degassed_co2 = pe.Expression(expr=b.fraction * hot.bleed_excess_co2_mol_h / q)
+    if not replay:
+        hot.effluent_bleed_m3_h.set_value(hot.bleed_volume_m3_h - b.volume)
     # Cool the returned hot bleed to the upstream 25 C utility basis.
     b.cool_MJ_h = pe.Expression(expr=b.volume * 4.18 * (fs.decarbonation.th - 25))
     dry_kg_h = fs.decarbonation.cake.lce_kg_h
@@ -435,10 +444,9 @@ def external_heat_terms(m, row):
         + row["steam_t_h"] * 1000 * LATENT
         - 1000 * pe.value(f.component("Cooling water service")[0])
     )
-    primary = (
-        pe.value(fs.plant_carbonation_heater.size)
-        + pe.value(fs.crude_kg_h) * (1 / 0.895 - 1 / 0.995) * (317.5 / 136.1) * LATENT
-    )
+    primary = pe.value(fs.plant_carbonation_heater.size)
+    if dryer := m.plant_inputs["crude_dryer"]:
+        primary += pe.value(dryer["heat_mj_h"])
     delta_t = row["hot_C"] - row["cold_C"]
     net_sensible = (
         (row["circulation_m3_h"] - pe.value(hx.hot_feed.liquid_m3_h)) * 4.18 * delta_t

@@ -151,17 +151,17 @@ class CarbonationReference:
 
 @dataclass(frozen=True)
 class ReturnDestination:
-    """Receiving port and its declared inventory basis for an external return."""
+    """Receiving port, normalization and optional conditioning outlet ledger."""
 
     name: str
     inlet: Port
     components: tuple[str, ...]
     basis: str = "mol/h"
-    connect: Callable[[SideStream, Port], Any] | None = None
+    connect: Callable[[SideStream, Port], Mapping[str, SideStream] | None] | None = None
     raw_l_h: NumericValue | float | None = None
 
 
-def split_return(parent, name, amounts, destination, fraction, *, raw_l_h=None):
+def split_return(parent, name, amounts, destination, fraction):
     """Split hourly aqueous material and optionally connect a free receiving Port."""
     from pyomo.environ import (
         Block,
@@ -202,14 +202,15 @@ def split_return(parent, name, amounts, destination, fraction, *, raw_l_h=None):
         streams["conditioning"] = destination.connect(sent, destination.inlet)
         return streams
 
-    if raw_l_h is None:
-        raw_l_h = destination.raw_l_h
+    raw_l_h = destination.raw_l_h
     if destination.basis == "mol/h":
-        scale, sent_unit = 1, mol_h
+        normalization = 1
     elif (
         destination.basis == "mol/raw L" and raw_l_h is not None and value(raw_l_h) > 0
     ):
-        scale, sent_unit = raw_l_h, units.mol / units.L
+        normalization = raw_l_h
+        if units.get_units(raw_l_h) == units.dimensionless:
+            normalization *= units.L / units.hr
     else:
         raise ValueError(
             f"Unsupported return basis for {destination.name}: {destination.basis}"
@@ -228,12 +229,16 @@ def split_return(parent, name, amounts, destination, fraction, *, raw_l_h=None):
     links = {}
     for e in keys:
         target_unit = units.get_units(receiver[time, e])
-        factor = (
-            1
-            if str(target_unit) == "dimensionless"
-            else units.convert_value(1, from_units=sent_unit, to_units=target_unit)
+        amount = block.returned[e] if e in amounts else 0
+        if units.get_units(amount) == units.dimensionless:
+            amount *= mol_h
+        normalized = amount / normalization
+        sent_unit = units.get_units(normalized)
+        links[e] = (
+            normalized / sent_unit
+            if target_unit == units.dimensionless
+            else units.convert(normalized, to_units=target_unit)
         )
-        links[e] = factor * (block.returned[e] if e in amounts else 0) / scale
         receiver[time, e].set_value(value(links[e]))
     block.link = Constraint(
         sorted(keys), rule=lambda b, e: receiver[time, e] == links[e]

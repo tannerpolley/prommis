@@ -20,6 +20,7 @@ from prommis.produced_water.process.routes import (
     Equipment,
     FirstFill,
     LiquorState,
+    MaterialApplicabilityError,
     Purchase,
     RecoveryBuild,
     RecoveryCosting,
@@ -27,6 +28,7 @@ from prommis.produced_water.process.routes import (
     RouteProjection,
     UtilityDuty,
 )
+from prommis.produced_water.process.whole_process import connect_cleanup, qualify_liquor
 
 U = pe.units
 V = pe.value
@@ -96,7 +98,7 @@ class SyntheticRecovery:
             101325,
             raw_l_h,
             "chloride liquor",
-            ("Mg", "Ca", "Sr", "C"),
+            ("Mg", "Ca", "Sr", "C", "K"),
         )
         return RecoveryBuild(
             applicability=self.screen(feed),
@@ -151,6 +153,20 @@ def test_route_composition_and_costs(builder, capacity):
     assert V(model.recovery.liquor.water_mol_h) == pytest.approx(
         0.10 / WATER * capacity * 1000
     )
+    inputs = model.plant_inputs
+    assert inputs["crude_gate_costing_basis"] == "wet_cake_separation"
+    assert inputs["crude_dryer"] is inputs["dryer_configuration"] is None
+    assert "product_bin" not in inputs["equipment"]
+    assert V(fs.plant_rates.purchased_heat[0]) == pytest.approx(
+        V(fs.plant_carbonation_heater.size)
+    )
+    cake = model.upstream_cake
+    assert V(fs.plant_product_conveyor.size) == pytest.approx(
+        V(cake.dry_lce_kg_h + cake.entrained_water_kg_h)
+    )
+    assert V(cake.entrained_water_kg_h / cake.dry_lce_kg_h) == pytest.approx(
+        0.105 / 0.895
+    )
     assert V(fs.plant_fixture_conveyor.size) == 250
     # Account 8.5 rates each conveyor at 7,822 USD_2016 at 11 short ton/h.
     rated_ton_h = V(U.convert(250 * U.kg / U.hr, U.ton / U.hr))
@@ -188,6 +204,9 @@ def test_route_composition_and_costs(builder, capacity):
     assert V(fs.crude_kg_h) == pytest.approx(dry_rate)
     production = dry_rate * hours
     if builder is plant.build:
+        assert V(fs.hot_wash.entrained_water_kg_h[0]) == pytest.approx(
+            V(model.upstream_cake.entrained_water_kg_h)
+        )
         assert V(fs.finishing_feed_t_y) == pytest.approx(production / 1000)
         # Normalize gate dollars by total incoming LCE, including dissolved Li.
         cake = model.finishing_cake
@@ -214,6 +233,28 @@ def test_route_composition_and_costs(builder, capacity):
         assert V(model.obj) - delivered == pytest.approx(
             delta_gate * V(fs.crude_kg_h / fs.decarbonation.cake.lce_kg_h)
         )
+
+
+@pytest.mark.unit
+def test_recovery_adapter_requires_potassium_evidence():
+    model = pe.ConcreteModel()
+    model.fs = pe.Block()
+    route = SyntheticRecovery()
+    recovery = route.build(
+        model,
+        plant.BrineFeed.from_site(),
+        raw_l_h=100_000,
+        square=True,
+        square_solver=None,
+    )
+    liquor = replace(recovery.liquor, absent_species=("Mg", "Ca", "Sr", "C"))
+    assumptions = {"concentrate_li_mol_kg": 1}
+    assert qualify_liquor(liquor, assumptions).disposition == "data_limited"
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        connect_cleanup(model.fs, replace(recovery, liquor=liquor), assumptions)
+    assessment = caught.value.applicability
+    assert assessment.disposition == "data_limited"
+    assert assessment.missing_analytes == ("K",)
 
 
 @pytest.mark.component

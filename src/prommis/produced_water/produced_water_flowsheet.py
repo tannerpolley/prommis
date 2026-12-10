@@ -72,10 +72,15 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import pyomo.environ as pe
+from pyomo.util.infeasible import find_infeasible_bounds, find_infeasible_constraints
 
 from idaes.core.util.model_statistics import degrees_of_freedom
 
-from prommis.produced_water.finishing.finishing import HOURS, failed_checks
+from prommis.produced_water.finishing.finishing import (
+    HOURS,
+    check_finishing_salts,
+    failed_checks,
+)
 
 # Plotting helpers are re-exported for the tutorial's ``pw.plot_*`` calls.
 # pylint: disable-next=unused-import
@@ -513,6 +518,7 @@ def solve_system(model):
         internal_organic_recycle_assumed,
     )
 
+    check_finishing_salts(model)
     options = dict(
         tol=1e-8,
         max_iter=180,
@@ -542,7 +548,7 @@ def solve_system(model):
         raise ValueError(", ".join(errors))
     dof = degrees_of_freedom(model)
     if model.finishing_cake.source == MARS_HILL_CAKE_REPLAY and dof == 0:
-        model.replay_start_cost_usd_kg = pe.value(model.obj.expr)
+        model.replay_square_solved = True
     return row | {
         "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
         "dof": degrees_of_freedom(model),
@@ -583,18 +589,24 @@ def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fractio
         raise ValueError("Build with a bleed return destination first")
     if (
         loop is None
-        and hasattr(model, "replay_start_cost_usd_kg")
+        and getattr(model, "replay_square_solved", False)
         and model.fs.bicarbonation.k.is_variable_type()
+        and model.recovery.optimize is not None
     ):
-        # The coupled D2 problem can move into a more expensive local solution.
-        # The feasible replay start supplies an upper bound on its minimum cost.
-        model.replay_cost_ceiling = pe.Constraint(
-            expr=model.obj.expr <= model.replay_start_cost_usd_kg
-        )
-        try:
-            return model.recovery.optimize(model, solve_system)
-        finally:
-            model.del_component(model.replay_cost_ceiling)
+        # Use the incumbent only if the current values still satisfy the live
+        # model, to the coupled NLP's solve tolerance. Prices can change too.
+        with equilibrium_output():
+            feasible = (
+                next(find_infeasible_bounds(model, tol=1e-8), None) is None
+                and next(find_infeasible_constraints(model, tol=1e-8), None) is None
+            )
+            cost = pe.value(model.obj.expr, exception=False) if feasible else None
+        if cost is not None and math.isfinite(cost):
+            model.replay_cost_ceiling = pe.Constraint(expr=model.obj.expr <= cost)
+            try:
+                return model.recovery.optimize(model, solve_system)
+            finally:
+                model.del_component(model.replay_cost_ceiling)
     if model.recovery.optimize is not None:
         return model.recovery.optimize(model, solve_system)
     for var in model.operating_controls.values():

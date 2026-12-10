@@ -6,6 +6,8 @@
 #####################################################################################################
 """Tests for the mother-liquor return from carbonation to the extraction feed."""
 
+from dataclasses import replace
+
 import pyomo.environ as pe
 
 from idaes.models.unit_models import Mixer, Separator, Translator
@@ -189,6 +191,14 @@ def test_live_square_baseline(monkeypatch):
     assert round(row["Na_ppm"], 1) == 26.3
     assert round(row["overall_pct"], 2) == 92.01
     assert row["dryer_costing_basis"] == "historical_finished_lce"
+    assert row["crude_gate_costing_basis"] == "historical_crude_dryer"
+    dryer = model.plant_inputs["crude_dryer"]
+    assert pe.value(dryer["evaporation_kg_h"] / model.fs.crude_kg_h) == pytest.approx(
+        1 / 0.895 - 1 / 0.995
+    )
+    assert all(
+        pe.value(dryer[k]) > 0 for k in ("power_kw", "heat_mj_h", "installed_cost")
+    )
     assert row["dryer_costing_water_kg_h"] == pytest.approx(
         row["dry_product_kg_h"] * 0.105 / 0.895
     )
@@ -209,11 +219,55 @@ def test_live_optimum(bleed_return, optimum, monkeypatch):
     assert solve_square(model)["dof"] == 0
     check_closure(model, bleed_return)
     plant.add_costing(model)
+    if bleed_return == "none":
+        recovery, objective = model.recovery, model.obj.expr
+        initial_cost = pe.value(objective)
+        grade = model.fs.product_handling.max_Na_mg_kg
+        initial_grade = pe.value(grade)
+
+        def inspect_ceiling(plant_model, _solve):
+            ceiling = plant_model.component("replay_cost_ceiling")
+            return None if ceiling is None else pe.value(ceiling.upper)
+
+        model.recovery = replace(recovery, optimize=inspect_ceiling)
+        try:
+            model.obj.set_value(objective + 0.5)
+            assert plant.optimize_model(model) == pytest.approx(initial_cost + 0.5)
+            assert pe.value(model.fs.product_handling.grade_mg_kg_lce["Na"]) > 27
+            grade.set_value(27)
+            assert plant.optimize_model(model) is None
+        finally:
+            grade.set_value(initial_grade)
+            model.obj.set_value(objective)
+            model.recovery = recovery
+    else:
+        fs = model.fs
+        loop = fs.finishing_return
+        loop.fraction.set_value(0.25)
+        ledger = model.finishing_bleed
+        carbon_returned = pe.value(ledger["returned"].components["C"])
+        carbon_purged = pe.value(ledger["purged"].components["C"])
+        carbon_after_conditioning = (
+            pe.value(loop.stream["C"]) * model.recovery.liquor.raw_l_h
+        )
+        carbon_released = pe.value(
+            ledger["conditioning"]["co2_released"].components["C"]
+        )
+        assert carbon_released > 0
+        assert carbon_returned == pytest.approx(
+            carbon_after_conditioning + carbon_released
+        )
+        assert carbon_purged == pytest.approx(3 * carbon_returned)
+        assert pe.value(fs.decarbonation.effluent_bleed_m3_h) == pytest.approx(
+            pe.value(fs.decarbonation.bleed_volume_m3_h)
+        )
     row = plant.optimize_model(
         model, bleed_return_fraction=0 if bleed_return == "none" else 1
     )
     assert row["dof"] == 10
     assert round(row["total_usd_t"], 2) == optimum
+    assert row["crude_gate_costing_basis"] == "historical_crude_dryer"
+    assert row["effluent_costing_basis"] == "historical_gross_bleed"
     if bleed_return == "none":
         assert round(row["purity_pct"], 3) == 99.975
         assert round(row["Na_ppm"], 1) == 100.0

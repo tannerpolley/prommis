@@ -146,11 +146,7 @@ def _qualify_cake(cake, settings):
 
     retained_water = (1 - settings.displacement) * V(cake.entrained_water_kg_h)
     retained_na = retained_water * V(cake.mother_mol_kg.get("Na", 0))
-    ix_na = (
-        2
-        * (1 - settings.ix_slip)
-        * sum(1000 * V(n) / MOLAR_MASS[e] for e, n in cake.solid_impurity_kg_h.items())
-    )
+    ix_na = _cake_ix_sodium(cake, settings.ix_slip)
     # Each batch can export at most the Li entering the cold flash.
     washed_lce = V(cake.dry_lce_kg_h) * (
         1 - settings.wash_ratio * SolidWasherData.CONFIG.wash_solubility_g_kg / 1000
@@ -160,6 +156,14 @@ def _qualify_cake(cake, settings):
         cake.source, retained_na, ix_na, settings.bleed_fraction * minimum_batches
     )
     return retained_water
+
+
+def _cake_ix_sodium(cake, slip):
+    return (
+        2
+        * (1 - slip)
+        * sum(1000 * V(n) / MOLAR_MASS[e] for e, n in cake.solid_impurity_kg_h.items())
+    )
 
 
 def _check_sodium(source, retained_na, ix_na, bleed_batches):
@@ -806,8 +810,6 @@ def _build_finishing(
             dryer.impurity_eq[t, j].deactivate()
     for e, ion in (("K", K), ("Cl", CL)):
         if ion not in cold.feed_mol_comp:
-            wash.impurity_kg_h[0, e].fix(0)
-            wash.impurity_eq[0, e].deactivate()
             dryer.impurity_kg_h[0, e].fix(0)
             dryer.impurity_eq[0, e].deactivate()
     ix.removed_kg_h = pe.Expression(
@@ -890,6 +892,9 @@ def _build_finishing(
     view(hot, "cake", lce_kg_h=dry)
     hot.bleed_volume_m3_h = pe.Expression(expr=purge_m3_h)
     bleed_litres = 1000 * hot.bleed_volume_m3_h
+    hot.bleed_excess_co2_mol_h = pe.Expression(
+        expr=bleed_litres * hot_conc["excess_co2"]
+    )
     hot.bleed_mol_h = pe.Expression(
         ("H2O", "Li", "Na", "Cl", "K", "C"),
         initialize={
@@ -899,19 +904,18 @@ def _build_finishing(
                 e: bleed_litres * hot_conc[e] if ion in hot.liquid_mol_comp else 0
                 for e, ion in (("Li", LI), ("Na", NA), ("Cl", CL), ("K", K))
             },
-            "C": bleed_litres
-            * (hot_conc["Li"] + hot_conc["Na"] + hot_conc["K"] - hot_conc["Cl"])
-            / 2,
+            "C": bleed_litres * sum(concentration(i) for i in (B, C, GAS)),
         },
-    )
-    hot.bleed_excess_co2_mol_h = pe.Expression(
-        expr=bleed_litres * hot_conc["excess_co2"]
     )
     m.finishing_bleed = split_return(
         fs, "finishing_bleed_link", hot.bleed_mol_h, bleed_return, bleed_return_fraction
     )
-    m.finishing_bleed["excess_carbon"] = SideStream(
-        "aqueous", {"CO2_equivalent": hot.bleed_excess_co2_mol_h}, u.mol / u.hr
+    hot.effluent_bleed_m3_h = pe.Expression(
+        expr=(
+            hot.bleed_volume_m3_h
+            if replay
+            else (1 - fs.finishing_bleed_link.fraction) * hot.bleed_volume_m3_h
+        )
     )
     hot.uncaptured_co2_kg_h = pe.Expression(expr=gross - co2_return)
     hot.gross_co2_kg_h = pe.Expression(expr=gross)
@@ -945,6 +949,7 @@ def _build_finishing(
         ph,
         retained_cake_water_kg_h=0 if replay else wash.retained_water_kg_h[0] / KG_H,
         unit_prices=unit_prices,
+        effluent_bleed=hot.effluent_bleed_m3_h,
     )
     train = fs.finishing_costing.train_usd_t
     total = gate * feed_lce / dry + train
@@ -1039,6 +1044,9 @@ def _build_finishing(
                 "historical_finished_lce" if replay else "entrained_water"
             ),
             physical_crude_cake_closure=not replay,
+            effluent_costing_basis=(
+                "historical_gross_bleed" if replay else "purged_bleed"
+            ),
             grade_mg_kg_lce={k: V(n) for k, n in dryer.grade_mg_kg_lce.items()},
             grade_margin_mg_kg_lce={
                 k: V(n) for k, n in dryer.grade_margin_mg_kg_lce.items()
@@ -1049,7 +1057,9 @@ def _build_finishing(
             ),
             finishing_bleed_mol_h={
                 name: {e: V(n) for e, n in stream.components.items()}
-                for name, stream in m.finishing_bleed.items()
+                for name, stream in (
+                    m.finishing_bleed | (m.finishing_bleed.get("conditioning") or {})
+                ).items()
                 if isinstance(stream, SideStream)
             },
         )
@@ -1111,7 +1121,12 @@ def _build_finishing(
             {k: V(v) for k, v in row.items()}
             | {
                 k: diag[k]
-                for k in ("cake_source", "dryer_costing_basis", "grade_compliant")
+                for k in (
+                    "cake_source",
+                    "dryer_costing_basis",
+                    "effluent_costing_basis",
+                    "grade_compliant",
+                )
             },
             {k: V(v) for k, v in costs.items()},
             diag,
@@ -1126,8 +1141,32 @@ def optimize(feed_y, gate, mother, hot_pco2=None):
     return solve_model(m)
 
 
+def check_finishing_salts(model):
+    """Check the flash species against the live cake before initialization or solve."""
+    from epcsaft.examples.li_bicarbonate.model import CL, K
+
+    fs = model.fs
+    cake = model.finishing_cake
+    retained = (1 - V(fs.hot_wash.displacement)) * V(cake.entrained_water_kg_h)
+    species = fs.bicarbonation.feed_mol_comp
+    changed = [
+        e
+        for e, ion in (("K", K), ("Cl", CL))
+        if (retained * V(cake.mother_mol_kg.get(e, 0)) > 0) != (ion in species)
+    ]
+    if changed:
+        raise ValueError(
+            f"Live post-wash salt inventory changed for {', '.join(changed)}. "
+            "Rebuild finishing with the current cake assay and displacement."
+        )
+    # Sodium is always present and also enters from the polishing bed.
+    ix_na = _cake_ix_sodium(cake, V(fs.ix_polishing.divalent_slip))
+    _check_sodium(cake.source, retained * V(cake.mother_mol_kg.get("Na", 0)), ix_na, 0)
+
+
 def solve_model(m, *, solver=None, solver_options=None):
     """Solve finishing with Hessian settings compatible with its flash callbacks."""
+    check_finishing_salts(m)
     mode = m.finishing_derivatives
     options = dict(
         tol=1e-10,

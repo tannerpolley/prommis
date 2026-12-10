@@ -251,7 +251,6 @@ def partition_cake(fs, liquor, moisture, reference, destination, return_fraction
         carbon.net_mother_mol_h,
         destination,
         return_fraction,
-        raw_l_h=raw_l_h,
     )
     fs.model().carbonation_discharge["cake_liquor"] = SideStream(
         "aqueous", carbon.cake_liquor_mol_h, units.mol / units.hr

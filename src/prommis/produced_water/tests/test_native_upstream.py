@@ -68,7 +68,7 @@ def test_westmoreland_square_and_optimized():
     assert len(pw.unit_inventory(model)) == 24
     assert len(list(model.component_data_objects(Arc))) == 28
     assert model.case.plant_inputs["mvr_configuration"] == (1, 1)
-    assert model.case.plant_inputs["dryer_configuration"] == (1, 2)
+    assert model.case.plant_inputs["dryer_configuration"] is None
     assert model.case.plant_inputs["product_thickener_count"] == 2
     assert set(model.operating_controls) == {
         "O_A",
@@ -90,7 +90,8 @@ def test_westmoreland_square_and_optimized():
     pw.add_costing(model)
     optimum = pw.optimize_model(model)
     assert (square["dof"], optimum["dof"]) == (0, 10)
-    assert optimum["total_usd_t"] == pytest.approx(38947.82, abs=0.05)
+    assert optimum["crude_gate_costing_basis"] == "wet_cake_separation"
+    assert optimum["total_usd_t"] == pytest.approx(38904.21, abs=0.05)
     assert not optimum["internal_organic_recycle_assumed"]
     for row in (square, optimum):
         assert abs(row["li_closure_kg_h"]) < 1e-6
@@ -381,7 +382,20 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
     assert isinstance(model.fs.decarbonation, ReactiveElectrolyteFlash)
     assert isinstance(model.fs.economizer, SensibleEconomizer)
     assert model.fs.bicarbonation.config.derivatives == "exact"
+    solver_class = type(pe.SolverFactory("ipopt"))
+    solve = solver_class.solve
+    hessian_options = []
+
+    def record_options(solver, flowsheet, *args, **kwargs):
+        if hasattr(flowsheet, "finishing_derivatives"):
+            hessian_options.append(
+                (flowsheet is model, kwargs["options"]["hessian_approximation"])
+            )
+        return solve(solver, flowsheet, *args, **kwargs)
+
+    monkeypatch.setattr(solver_class, "solve", record_options)
     row = solve_square(model)
+    assert hessian_options == [(False, "limited-memory"), (True, "exact")]
     assert row["dof"] == 0
     assert abs(row["whole_cake_li_closure_kg_h"]) < 1e-6
 
