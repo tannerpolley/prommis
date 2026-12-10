@@ -608,16 +608,21 @@ def softening_masses(feed):
     }
 
 
-def softening_prices():
-    """Screening prices for pure reagents, 31% HCl and post-wash wet waste."""
+def softening_prices(unit_prices=None):
+    """Resolve purchase prices for pure reagents, 31% HCl and post-wash wet waste."""
     from prommis.produced_water.process.costing import load_screening_cost_assumptions
 
     prices = load_screening_cost_assumptions()
-    return {
+    defaults = {
         "softening_NaOH": prices.naoh_price,
         "softening_Na2CO3": 0.35,
         "softening_HCl31": prices.hcl_31pct_solution_price,
         "sludge": 0.05,
+    }
+    overrides = unit_prices or {}
+    return {
+        key: overrides.get("softening_sludge" if key == "sludge" else key, price)
+        for key, price in defaults.items()
     }
 
 
@@ -707,6 +712,7 @@ def water_service_accounts(
     unit_value_usd_m3=0.0,
     qualification=None,
     host_paid=False,
+    unit_prices=None,
 ):
     """Treatment is booked once. Reuse is a separate receiving-use account."""
     if any(not math.isfinite(x) or x <= 0 for x in (raw_l_h, period_h)) or any(
@@ -782,10 +788,11 @@ def water_service_accounts(
     )
     qualified_volume = volume if qualified else 0.0
     credited_volume = min(requested_offtake_m3, qualified_volume)
-    prices = softening_prices()
+    prices = softening_prices(unit_prices)
     return {
         "period_h": period_h,
         "gross_treatment_kg": duties,
+        "treatment_prices_usd_kg": prices,
         "wash_water_mol": washed["wash_water_mol"] * raw_l,
         "gross_treatment_usd": math.fsum(n * prices[k] for k, n in duties.items()),
         "treatment_payer": "host" if host_paid else "project",

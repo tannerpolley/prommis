@@ -31,7 +31,6 @@ from prommis.produced_water.process.routes import (
 )
 from prommis.produced_water.process.softening import (
     soften_water,
-    softening_prices,
     split_washed,
     water_service_accounts,
 )
@@ -385,6 +384,7 @@ class HBTATOPORoute:
             unit_value_usd_m3=unit_value_usd_m3,
             qualification=qualification,
             host_paid=host_paid,
+            unit_prices=unit_prices,
         )
         contacts = chemistry.build_cascade(model, _aqueous_state(sx), self.recipe)
         model.fs.washed_feed_l_per_raw_l.set_value(sx["feed_l"])
@@ -570,10 +570,12 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
     add_object_reference(fs, "strip_liquid", translator)
     translator.feed = Arc(source=acid_split.liquor, destination=translator.inlet)
     output = translator.properties_out[0].flow_mol_comp
+    # The acid split remains on the replay basis (mol/raw L). Export mol/h.
     translator.mapping = Constraint(
         tuple(output),
         rule=lambda b, e: output[e]
-        == (
+        == raw_l_h
+        * (
             b.properties_in[0].flow_mol_comp[STRIP_LABELS[e]]
             if e in STRIP_LABELS
             else recovery.strip_water_kg / brines.WATER_MOLAR_MASS_KG
@@ -622,8 +624,8 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
         return SideStream("aqueous", hourly(amounts), units.mol / units.hr)
 
     liquor = LiquorState(
-        output["H2O"] * raw_l_h,
-        hourly({e: output[e] for e in STRIP_LABELS}),
+        output["H2O"],
+        {e: output[e] for e in STRIP_LABELS},
         recovery.strip_water_kg * raw_l_h / 1000,
         recipe.temperature_k,
         recipe.pressure_pa,
@@ -696,21 +698,21 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
         "strip_HCl31": liquor.species_mol_h["Cl"] * MASS_KG_PER_MOL["HCl31"],
         "saponification_NaOH": saponification * raw_l_h * MASS_KG_PER_MOL["NaOH"],
     }
-    treatment_prices = softening_prices()
+    treatment_prices = service["treatment_prices_usd_kg"]
     if project_treatment:
         rates.update(
             {k: n for k, n in treatment_kg_h.items() if k != "sludge"},
             softening_sludge=treatment_kg_h["sludge"],
         )
     prices = (
-        treatment_prices
-        | {
-            "softening_sludge": treatment_prices["sludge"],
+        {
             "scrub_HCl31": screening.hcl_31pct_solution_price,
             "strip_HCl31": screening.hcl_31pct_solution_price,
             "saponification_NaOH": screening.naoh_price,
         }
         | unit_prices
+        | treatment_prices
+        | {"softening_sludge": treatment_prices["sludge"]}
     )
     recovery.unquantified_water_transfers = (
         "recovered_acid_water",

@@ -19,6 +19,7 @@ from pyomo.environ import (
     value,
 )
 from pyomo.network import Arc
+from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from pyomo.util.check_units import assert_units_consistent
 
 from idaes.models.unit_models import Translator
@@ -147,7 +148,7 @@ def test_live_cascade_and_public_handoff(fraction):
         model,
         BrineFeed.from_site("MS2"),
         raw_l_h=raw_l_h,
-        unit_prices={"TOPO": 200.0},
+        unit_prices={"TOPO": 200.0, "softening_sludge": 0.10},
         **(
             dict(
                 qualification=qualification,
@@ -163,7 +164,7 @@ def test_live_cascade_and_public_handoff(fraction):
     if fraction:
         _assert_qualified_host_reuse(model.water_service, qualification)
     else:
-        _assert_plant_accounts(recovery)
+        _assert_plant_accounts(recovery, model.water_service)
     assert_units_consistent(model)
     fs = model.fs.hbta_recovery
     assert value(fs.li_extraction_fraction) == pytest.approx(
@@ -239,8 +240,7 @@ def test_live_cascade_and_public_handoff(fraction):
         assert value(recovery.duties["fresh_water"].quantity) == pytest.approx(
             0.075198, rel=1e-5
         )
-    else:
-        _assert_strip_boundary(model.fs, recovery)
+    _assert_strip_boundary(model.fs, recovery)
 
 
 def _assert_qualified_host_reuse(service, qualification):
@@ -258,7 +258,7 @@ def _assert_qualified_host_reuse(service, qualification):
     )
 
 
-def _assert_plant_accounts(recovery):
+def _assert_plant_accounts(recovery, service):
     purchases = recovery.costing.purchases
     assert purchases.keys() == {
         "HBTA",
@@ -280,6 +280,15 @@ def _assert_plant_accounts(recovery):
     assert value(
         units.convert(sludge.rate, to_units=units.kg / units.hr)
     ) == pytest.approx(373.522, rel=1e-5)
+    assert value(sludge.price) == 0.10
+    assert (
+        math.fsum(
+            value(p.rate * p.price)
+            for k, p in purchases.items()
+            if k.startswith("softening_")
+        )
+        == service["gross_treatment_usd"]
+    )
     assert purchases["HBTA"].price is None
     assert value(purchases["TOPO"].price) == 200.0
     fill = recovery.costing.first_fill
@@ -316,4 +325,11 @@ def _assert_strip_boundary(fs, recovery):
     )
     fs.strip_handoff = Arc(source=outlet, destination=fs.receiver.inlet)
     TransformationFactory("network.expand_arcs").apply_to(fs)
-    assert fs.strip_handoff.expanded_block.flow_mol_comp_equality[0, "Li"].equality
+    equalities = fs.strip_handoff.expanded_block.flow_mol_comp_equality
+    liquor = recovery.liquor
+    expected = dict(liquor.species_mol_h, H2O=liquor.water_mol_h)
+    assert set(properties.component_list) == expected.keys()
+    for species, hourly in expected.items():
+        received = fs.receiver.inlet.flow_mol_comp[0, species]
+        calculate_variable_from_constraint(received, equalities[0, species])
+        assert value(received) == value(hourly)
