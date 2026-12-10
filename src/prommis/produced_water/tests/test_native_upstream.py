@@ -181,14 +181,32 @@ def test_hardness_free_feed_has_no_sludge_duty_or_cake_hardness():
     )
 
 
+def _record_hessian_options(monkeypatch, model):
+    solver_class = type(pe.SolverFactory("ipopt"))
+    solve = solver_class.solve
+    hessian_options = []
+
+    def record_options(solver, flowsheet, *args, **kwargs):
+        if hasattr(flowsheet, "finishing_derivatives"):
+            hessian_options.append(
+                (flowsheet is model, kwargs["options"]["hessian_approximation"])
+            )
+        return solve(solver, flowsheet, *args, **kwargs)
+
+    monkeypatch.setattr(solver_class, "solve", record_options)
+    return hessian_options
+
+
 @pytest.mark.component
 @requires_native_flash
 @pytest.mark.parametrize("mother_assay", [None, {"K": 0.01}])
-def test_potassium_in_crude_cake_on_potassium_free_brine(mother_assay):
+def test_potassium_in_crude_cake_on_potassium_free_brine(mother_assay, monkeypatch):
     model = pw.build(site="Westmoreland", crude_cake_mother_mol_kg=mother_assay)
+    hessian_options = _record_hessian_options(monkeypatch, model)
     pw.set_scaling(model)
     pw.initialize_system(model)
     row = pw.solve_system(model)
+    assert hessian_options == [(False, "limited-memory"), (True, "exact")]
     if mother_assay is None:
         assert row["K_ppm"] == pytest.approx(0, abs=1e-12)
     else:
@@ -382,18 +400,7 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
     assert isinstance(model.fs.decarbonation, ReactiveElectrolyteFlash)
     assert isinstance(model.fs.economizer, SensibleEconomizer)
     assert model.fs.bicarbonation.config.derivatives == "exact"
-    solver_class = type(pe.SolverFactory("ipopt"))
-    solve = solver_class.solve
-    hessian_options = []
-
-    def record_options(solver, flowsheet, *args, **kwargs):
-        if hasattr(flowsheet, "finishing_derivatives"):
-            hessian_options.append(
-                (flowsheet is model, kwargs["options"]["hessian_approximation"])
-            )
-        return solve(solver, flowsheet, *args, **kwargs)
-
-    monkeypatch.setattr(solver_class, "solve", record_options)
+    hessian_options = _record_hessian_options(monkeypatch, model)
     row = solve_square(model)
     assert hessian_options == [(False, "limited-memory"), (True, "exact")]
     assert row["dof"] == 0

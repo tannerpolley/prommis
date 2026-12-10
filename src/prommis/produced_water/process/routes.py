@@ -205,12 +205,14 @@ def split_return(parent, name, amounts, destination, fraction):
     raw_l_h = destination.raw_l_h
     if destination.basis == "mol/h":
         normalization = 1
+        basis_unit = mol_h
     elif (
         destination.basis == "mol/raw L" and raw_l_h is not None and value(raw_l_h) > 0
     ):
         normalization = raw_l_h
         if units.get_units(raw_l_h) == units.dimensionless:
             normalization *= units.L / units.hr
+        basis_unit = units.mol / units.L
     else:
         raise ValueError(
             f"Unsupported return basis for {destination.name}: {destination.basis}"
@@ -233,9 +235,8 @@ def split_return(parent, name, amounts, destination, fraction):
         if units.get_units(amount) == units.dimensionless:
             amount *= mol_h
         normalized = amount / normalization
-        sent_unit = units.get_units(normalized)
         links[e] = (
-            normalized / sent_unit
+            units.convert(normalized, to_units=basis_unit) / basis_unit
             if target_unit == units.dimensionless
             else units.convert(normalized, to_units=target_unit)
         )

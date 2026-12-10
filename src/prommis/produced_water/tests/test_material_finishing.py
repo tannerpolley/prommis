@@ -141,13 +141,24 @@ def test_nonsx_liquor_to_cake(engine, target):
 
 
 @pytest.mark.unit
-def test_normalized_return_links_hourly_moles_to_receiver_units():
+@pytest.mark.parametrize(
+    ("receiver_units", "raw_l_h"),
+    [
+        (pe.units.mol / pe.units.L, 50_000),
+        (pe.units.dimensionless, 50_000 * pe.units.L / pe.units.hr),
+        (pe.units.dimensionless, 50 * pe.units.m**3 / pe.units.hr),
+        (pe.units.mol / pe.units.L, 50 * pe.units.m**3 / pe.units.hr),
+    ],
+)
+def test_normalized_return_links_hourly_moles_to_receiver_units(
+    receiver_units, raw_l_h
+):
     m = _model()
-    fs, u = m.fs, pe.units
-    fs.receiver_flow = pe.Var(fs.time, ("Li",), units=u.mol / u.L)
+    fs = m.fs
+    fs.receiver_flow = pe.Var(fs.time, ("Li",), units=receiver_units)
     fs.receiver = Port(initialize={"flow_mol_comp": fs.receiver_flow})
     return_to = ReturnDestination(
-        "50 m3/h receiver", fs.receiver, ("Li",), "mol/raw L", raw_l_h=50_000
+        "50 m3/h receiver", fs.receiver, ("Li",), "mol/raw L", raw_l_h=raw_l_h
     )
     split_return(fs, "mother_liquor_link", {"Li": 5000}, return_to, 1)
     assert V(fs.receiver_flow[0, "Li"]) == pytest.approx(0.10)
