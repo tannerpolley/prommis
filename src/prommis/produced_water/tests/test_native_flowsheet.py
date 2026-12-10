@@ -189,7 +189,7 @@ def check_flash_balances(unit):
         ("square", (26638.94, 99.993, 26.3, 92.01)),
         ("optimum", (16052.79, 99.975, 100.0, 89.34)),
         ("return", (15873.10, 99.975, 100.0, 90.69)),
-        ("custom", (8270.83, 99.975, 100.0, 96.28)),
+        ("custom", (8224.96, 99.976, 100.0, 96.64)),
     ],
 )
 def test_full_plant(scenario, expected):
@@ -204,6 +204,8 @@ def test_full_plant(scenario, expected):
         )
     model = native.build(**options)
     if scenario == "custom":
+        assert model.finishing_cake.mother_mol_kg.get("K", 0) == 0
+        assert not model.finishing_cake.solid_impurity_kg_h
         # Its attained sludge rate calls for one cleanup thickener.
         assert model.plant_inputs["thickener_ratings"]["cleanup"]["count"] == 1
     if scenario == "square":

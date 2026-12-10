@@ -17,6 +17,7 @@ from prommis.produced_water.process.waters import BrineFeed, ChargeClosure
 if TYPE_CHECKING:
     from pyomo.core.expr.numeric_expr import NumericValue
     from pyomo.environ import ConcreteModel, Var
+    from pyomo.network import Port
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,143 @@ class SideStream:
     phase: str
     components: Mapping[str, NumericValue | float]
     units: NumericValue
+
+
+CAKE_GATE_BASIS = "USD_2023/t dry LCE entering finishing"
+MARS_HILL_CAKE_REPLAY = "Mars Hill D2 example cake replay"
+
+
+class MaterialApplicabilityError(ValueError):
+    """A material feed cannot enter a unit on the supplied basis."""
+
+    def __init__(self, applicability):
+        self.applicability = applicability
+        super().__init__(f"{applicability.route}: {', '.join(applicability.reasons)}")
+
+
+@dataclass(frozen=True)
+class CrudeCakeState:
+    """Complete cake assay on a crystalline Li2CO3, solvent water and elemental basis.
+
+    Omitted Li/Na/K/Cl and Ca/Mg entries certify zero flow. The gate basis
+    includes dissolved LCE in the entering mother liquor.
+    """
+
+    dry_lce_kg_h: NumericValue | float
+    entrained_water_kg_h: NumericValue | float
+    mother_mol_kg: Mapping[str, NumericValue | float]
+    solid_impurity_kg_h: Mapping[str, NumericValue | float]
+    gate_usd_t: NumericValue | float | None = None
+    gate_cost_basis: str = CAKE_GATE_BASIS
+    source: str = "supplied cake"
+
+
+@dataclass(frozen=True)
+class CarbonationReference:
+    """Named replay and its retained carbonation start."""
+
+    name: str
+    start: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ReturnDestination:
+    """Receiving port and its declared inventory basis for an external return."""
+
+    name: str
+    inlet: Port
+    components: tuple[str, ...]
+    basis: str = "mol/h"
+    connect: Callable[[SideStream, Port], Any] | None = None
+    raw_l_h: NumericValue | float | None = None
+
+
+def split_return(parent, name, amounts, destination, fraction, *, raw_l_h=None):
+    """Split hourly aqueous material and optionally connect a free receiving Port."""
+    from pyomo.environ import (
+        Block,
+        Constraint,
+        Expression,
+        Param,
+        UnitInterval,
+        is_fixed,
+        units,
+        value,
+    )
+
+    validate_return(destination, fraction)
+    mol_h = units.mol / units.hr
+    block = Block()
+    parent.add_component(name, block)
+    block.fraction = Param(
+        initialize=fraction, within=UnitInterval, mutable=destination is not None
+    )
+    block.returned = Expression(
+        tuple(amounts), rule=lambda b, e: b.fraction * amounts[e]
+    )
+    block.purged = Expression(
+        tuple(amounts), rule=lambda b, e: (1 - b.fraction) * amounts[e]
+    )
+    sent = SideStream("aqueous", block.returned, mol_h)
+    streams = {"returned": sent, "purged": SideStream("aqueous", block.purged, mol_h)}
+    if destination is None:
+        return streams
+    if destination.inlet.model() is not parent.model():
+        raise ValueError(f"{destination.name} must be on the same model as the return")
+    omitted = set(amounts) - set(destination.components)
+    if any(not is_fixed(amounts[e]) or value(amounts[e]) != 0 for e in omitted):
+        raise ValueError(
+            f"{destination.name} cannot receive components {sorted(omitted)}"
+        )
+    if destination.connect is not None:
+        streams["conditioning"] = destination.connect(sent, destination.inlet)
+        return streams
+
+    if raw_l_h is None:
+        raw_l_h = destination.raw_l_h
+    if destination.basis == "mol/h":
+        scale, sent_unit = 1, mol_h
+    elif (
+        destination.basis == "mol/raw L" and raw_l_h is not None and value(raw_l_h) > 0
+    ):
+        scale, sent_unit = raw_l_h, units.mol / units.L
+    else:
+        raise ValueError(
+            f"Unsupported return basis for {destination.name}: {destination.basis}"
+        )
+    receiver = destination.inlet.vars.get("flow_mol_comp")
+    if receiver is None:
+        raise ValueError(f"{destination.name} requires a flow_mol_comp inlet")
+    time = parent.time.first()
+    keys = {e for t, e in receiver if t == time}
+    if keys != set(destination.components) or any(
+        receiver[time, e].fixed for e in keys
+    ):
+        raise ValueError(
+            f"{destination.name} needs a free inlet with the declared components"
+        )
+    links = {}
+    for e in keys:
+        target_unit = units.get_units(receiver[time, e])
+        factor = (
+            1
+            if str(target_unit) == "dimensionless"
+            else units.convert_value(1, from_units=sent_unit, to_units=target_unit)
+        )
+        links[e] = factor * (block.returned[e] if e in amounts else 0) / scale
+        receiver[time, e].set_value(value(links[e]))
+    block.link = Constraint(
+        sorted(keys), rule=lambda b, e: receiver[time, e] == links[e]
+    )
+    return streams
+
+
+def validate_return(destination, fraction):
+    """Check the split and require an explicit destination for positive return."""
+    if not 0 <= fraction <= 1:
+        raise ValueError("A return fraction must lie in [0, 1]")
+    if fraction and destination is None:
+        raise ValueError("A positive return fraction requires a destination")
 
 
 @dataclass(frozen=True)

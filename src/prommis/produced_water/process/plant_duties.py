@@ -11,6 +11,7 @@ masses kg/h, heat MJ/h and power kW. All equipment sees the hourly nameplate dut
 """
 
 import math
+from dataclasses import replace
 from functools import cache
 
 from pyomo.environ import Block, Constraint, ConstraintList, Param, Var
@@ -21,7 +22,11 @@ from prommis.produced_water.process import cleanup_and_evaporation, costing
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import load_screening_cost_assumptions
-from prommis.produced_water.process.routes import Purchase
+from prommis.produced_water.process.routes import (
+    DomainCheck,
+    MaterialApplicabilityError,
+    Purchase,
+)
 
 SETTLER_LOADING_M3_H_M2 = 1.83
 THICKENER_WORKING_FT3 = 1000.0
@@ -375,6 +380,59 @@ def mvr_configuration(feed_mgd):
     trains = math.ceil(feed_mgd / MVR_PACKAGES[-1][0])
     flow = feed_mgd / trains
     return trains, 0 if flow < 0.2 else 1 if flow <= 1 else 2
+
+
+def check_mvr_rating(fs, assumptions, raw_l_h, applicability):
+    """Check an explicitly rated MVR at the current liquid and vapor flow."""
+    if not ({"mvr_configuration", "mvr_vapor_rating_kg_h"} & assumptions.keys()):
+        return
+    volumetric_feed = (
+        raw_l_h
+        / 1000
+        * (
+            fs.cleanup.water["combined_filtrate_water_kg"]
+            + liquor_kg(fs.cleanup.liquor)
+        )
+    )
+    feed_mgd = (
+        value(volumetric_feed)
+        * u.convert_value(1, from_units=u.m**3 / u.hr, to_units=u.gallon / u.day)
+        / 1e6
+    )
+    trains, size = assumptions.get("mvr_configuration") or mvr_configuration(feed_mgd)
+    lo = MVR_PACKAGES[size - 1][0] if size else 0
+    hi = MVR_PACKAGES[size][0]
+    checks = [
+        DomainCheck(
+            "mvr_liquid_feed",
+            feed_mgd,
+            trains * lo,
+            trains * hi,
+            "US Mgal/day",
+            "installed MVR train rating",
+        )
+    ]
+    if "mvr_vapor_rating_kg_h" in assumptions:
+        vapor = raw_l_h * value(fs.cleanup.water["concentrator_vapor_kg"])
+        checks.append(
+            DomainCheck(
+                "mvr_vapor",
+                vapor,
+                0,
+                trains * assumptions["mvr_vapor_rating_kg_h"],
+                "kg/h",
+                "installed MVR vapor rating",
+            )
+        )
+    if not all(check.inside for check in checks):
+        raise MaterialApplicabilityError(
+            replace(
+                applicability,
+                disposition="outside_domain",
+                reasons=(*applicability.reasons, "mvr_equipment_rating"),
+                checks=(*applicability.checks, *checks),
+            )
+        )
 
 
 def mvr_quote(trains, segment):

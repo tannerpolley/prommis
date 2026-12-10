@@ -95,6 +95,7 @@ from prommis.produced_water.plotting import (
     plot_flowsheet,
     plot_purge_tradeoff,
 )
+from prommis.produced_water.process.routes import MARS_HILL_CAKE_REPLAY
 from prommis.produced_water.process.waters import BrineFeed as BrineFeed
 
 
@@ -530,10 +531,18 @@ def solve_system(model):
             model, options=options | model.ipopt_scaling, logfile=str(log)
         )
         pe.assert_optimal_termination(result)
+        from prommis.produced_water.process.strip_and_carbonation import (
+            check_carbonation_domain,
+        )
+
+        check_carbonation_domain(model.fs)
         row, costs, diagnostics = model.report_solution(log.read_text())
     errors = failed_checks(row, diagnostics)
     if errors:
         raise ValueError(", ".join(errors))
+    dof = degrees_of_freedom(model)
+    if model.finishing_cake.source == MARS_HILL_CAKE_REPLAY and dof == 0:
+        model.replay_start_cost_usd_kg = pe.value(model.obj.expr)
     return row | {
         "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
         "dof": degrees_of_freedom(model),
@@ -572,6 +581,20 @@ def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fractio
         loop.fraction.set_value(bleed_return_fraction)
     elif bleed_return_fraction:
         raise ValueError("Build with a bleed return destination first")
+    if (
+        loop is None
+        and hasattr(model, "replay_start_cost_usd_kg")
+        and model.fs.bicarbonation.k.is_variable_type()
+    ):
+        # The coupled D2 problem can move into a more expensive local solution.
+        # The feasible replay start supplies an upper bound on its minimum cost.
+        model.replay_cost_ceiling = pe.Constraint(
+            expr=model.obj.expr <= model.replay_start_cost_usd_kg
+        )
+        try:
+            return model.recovery.optimize(model, solve_system)
+        finally:
+            model.del_component(model.replay_cost_ceiling)
     if model.recovery.optimize is not None:
         return model.recovery.optimize(model, solve_system)
     for var in model.operating_controls.values():
@@ -743,7 +766,7 @@ def input_register(model):
     add(
         "Feed & scale",
         "Fresh-feed lithium",
-        f"{model._upstream_context['raw']['mol']['Li'] * waters.MOLAR_MASS['Li'] * 1000:.4g}",
+        f"{model.raw_feed['mol']['Li'] * waters.MOLAR_MASS['Li'] * 1000:.4g}",
         "mg/L",
         "Fixed input",
         "Fresh produced-water assay before recycle",

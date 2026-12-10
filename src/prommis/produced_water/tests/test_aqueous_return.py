@@ -43,6 +43,14 @@ def check_closure(model, bleed_return):
         returned = pe.value(splitter.returned_state[0].flow_mol_comp[e])
         waste = pe.value(splitter.waste_state[0].flow_mol_comp[e])
         assert returned + waste == pytest.approx(pe.value(inlet[e]), abs=1e-9 * scale)
+        raw_l_h = model.recovery.liquor.raw_l_h
+        ledger = model.carbonation_discharge
+        assert pe.value(ledger["returned"].components[e]) == pytest.approx(
+            returned * raw_l_h
+        )
+        assert pe.value(ledger["purged"].components[e]) == pytest.approx(
+            waste * raw_l_h
+        )
         assert returned == pytest.approx(
             fraction * pe.value(inlet[e]), abs=1e-9 * scale
         )
@@ -180,6 +188,13 @@ def test_live_square_baseline(monkeypatch):
     assert round(row["purity_pct"], 3) == 99.993
     assert round(row["Na_ppm"], 1) == 26.3
     assert round(row["overall_pct"], 2) == 92.01
+    assert row["dryer_costing_basis"] == "historical_finished_lce"
+    assert row["dryer_costing_water_kg_h"] == pytest.approx(
+        row["dry_product_kg_h"] * 0.105 / 0.895
+    )
+    assert row["dryer_water_evaporated_kg_h"] != pytest.approx(
+        row["dryer_costing_water_kg_h"]
+    )
     check_closure(model, "none")
 
 
@@ -203,6 +218,9 @@ def test_live_optimum(bleed_return, optimum, monkeypatch):
         assert round(row["purity_pct"], 3) == 99.975
         assert round(row["Na_ppm"], 1) == 100.0
         assert round(row["overall_pct"], 2) == 89.34
+        assert row["dryer_costing_water_kg_h"] == pytest.approx(
+            row["dry_product_kg_h"] * 0.105 / 0.895
+        )
     else:
         port = {
             "extraction": model.fs.feed_mixer,

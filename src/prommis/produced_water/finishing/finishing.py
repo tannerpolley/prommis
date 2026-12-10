@@ -8,7 +8,7 @@
 
 import math
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,12 +27,29 @@ from prommis.produced_water.finishing.connections import (
     port,
     view,
 )
+from prommis.produced_water.process.costing import CARBONATE_KG_MOL
+from prommis.produced_water.process.routes import (
+    CAKE_GATE_BASIS,
+    MARS_HILL_CAKE_REPLAY,
+    CrudeCakeState,
+    MaterialApplicabilityError,
+    RouteApplicability,
+    SideStream,
+    split_return,
+    validate_return,
+)
 from prommis.produced_water.unit_models import (
     IonExchangePolisher,
     ReactiveElectrolyteFlash,
     SensibleEconomizer,
     SolidDryer,
     SolidWasher,
+)
+from prommis.produced_water.unit_models.carbonate_finishing_units import (
+    MOLAR_MASS,
+    IonExchangePolisherData,
+    SolidDryerData,
+    SolidWasherData,
 )
 
 K_FIT = 0.2872902673678629
@@ -48,6 +65,133 @@ LOOP_ELEMENT_TOL_MOL_H = 0.01
 LOOP_MASS_TOL_G_H = 0.01
 
 
+NA_MIN_MOL_BATCH = 1e-9
+LI_MOL_BATCH = 4.0
+LCE_PER_LI = CARBONATE_KG_MOL / 2
+
+
+@dataclass(frozen=True)
+class FinishingSettings:
+    """Fixed operating conditions and live design parameters for finishing."""
+
+    cold_C: float = 25.0
+    hot_C: float = 90.0
+    cold_total_bar: float = 2.0
+    hot_excess_bar: float = 0.20
+    bleed_fraction: float = 0.16
+    sensible_recovery: float = 0.85
+    wash_ratio: float = SolidWasherData.CONFIG.wash_ratio
+    displacement: float = SolidWasherData.CONFIG.displacement
+    ix_slip: float = IonExchangePolisherData.CONFIG.divalent_slip
+    co2_capture: float = 0.95
+    hot_cake_moisture: float = SolidDryerData.CONFIG.cake_moisture
+    min_purity: float = SolidDryerData.CONFIG.min_purity
+    max_Na_mg_kg: float = SolidDryerData.CONFIG.max_Na_mg_kg
+    max_K_mg_kg: float = SolidDryerData.CONFIG.max_K_mg_kg
+    max_Cl_mg_kg: float = SolidDryerData.CONFIG.max_Cl_mg_kg
+
+
+def finishing_controls(fs):
+    """Return the six existing controls for square solves and optimization."""
+    return dict(
+        cold_C=fs.bicarbonation.tc,
+        hot_C=fs.decarbonation.th,
+        cold_total_bar=fs.bicarbonation.pc,
+        hot_excess_bar=fs.decarbonation.excess,
+        bleed_fraction=fs.decarbonation.bleed,
+        sensible_recovery=fs.economizer.hx,
+    )
+
+
+FINISH = (
+    "cold_C",
+    "hot_C",
+    "cold_total_bar",
+    "hot_excess_bar",
+    "bleed_fraction",
+    "sensible_recovery",
+)
+SQUARE_FINISH = tuple(getattr(FinishingSettings(), key) for key in FINISH)
+
+
+def _qualify_cake(cake, settings):
+    """Check the declared cake inventory and the positive sodium branch."""
+    if cake.mother_mol_kg.keys() - {"Li", "Na", "K", "Cl"}:
+        raise ValueError("Cake mother liquor accepts Li, Na, K and Cl")
+    if cake.solid_impurity_kg_h.keys() - HARDNESS.keys():
+        raise ValueError("Cake solid impurities accept Ca and Mg")
+    if cake.gate_usd_t is None or cake.gate_cost_basis != CAKE_GATE_BASIS:
+        raise ValueError(f"Finishing requires a gate price in {CAKE_GATE_BASIS}")
+    values = (
+        cake.dry_lce_kg_h,
+        cake.entrained_water_kg_h,
+        cake.gate_usd_t,
+        *cake.mother_mol_kg.values(),
+        *cake.solid_impurity_kg_h.values(),
+    )
+    if (
+        any(not math.isfinite(V(n)) or V(n) < 0 for n in values)
+        or V(cake.dry_lce_kg_h) <= 0
+    ):
+        raise ValueError(
+            "Cake requires positive crystals and finite nonnegative water, assays and price"
+        )
+    for name in ("displacement", "ix_slip", "co2_capture"):
+        if not 0 <= getattr(settings, name) <= 1:
+            raise ValueError(f"{name} must lie in [0, 1]")
+    if not 0 <= settings.hot_cake_moisture < 1:
+        raise ValueError("hot_cake_moisture must lie in [0, 1)")
+    if not 1e-6 <= settings.bleed_fraction <= 0.8:
+        raise ValueError("bleed_fraction must lie in [1e-6, 0.8]")
+
+    retained_water = (1 - settings.displacement) * V(cake.entrained_water_kg_h)
+    retained_na = retained_water * V(cake.mother_mol_kg.get("Na", 0))
+    ix_na = (
+        2
+        * (1 - settings.ix_slip)
+        * sum(1000 * V(n) / MOLAR_MASS[e] for e, n in cake.solid_impurity_kg_h.items())
+    )
+    # Each batch can export at most the Li entering the cold flash.
+    washed_lce = V(cake.dry_lce_kg_h) * (
+        1 - settings.wash_ratio * SolidWasherData.CONFIG.wash_solubility_g_kg / 1000
+    ) + LCE_PER_LI * retained_water * V(cake.mother_mol_kg.get("Li", 0))
+    minimum_batches = washed_lce / (LI_MOL_BATCH * LCE_PER_LI)
+    _check_sodium(
+        cake.source, retained_na, ix_na, settings.bleed_fraction * minimum_batches
+    )
+    return retained_water
+
+
+def _check_sodium(source, retained_na, ix_na, bleed_batches):
+    floor = NA_MIN_MOL_BATCH * bleed_batches
+    available = retained_na + ix_na
+    if available == 0 or available < floor:
+        reason = (
+            "zero_finishing_sodium_feed"
+            if available == 0
+            else "sodium_lower_bound_conflict"
+        )
+        raise MaterialApplicabilityError(
+            RouteApplicability(
+                "finishing",
+                source,
+                "outside_domain",
+                (reason,),
+                (),
+                (),
+                (),
+                {},
+                None,
+                None,
+                {
+                    "retained_post_wash_Na_mol_h": retained_na,
+                    "ix_released_Na_mol_h": ix_na,
+                    "minimum_Na_mol_h": floor,
+                },
+            )
+        )
+
+
 def water_saturation_bar(temperature_c):
     return 10 ** (8.07131 - 1730.63 / (233.426 + temperature_c)) * 0.00133322368
 
@@ -61,7 +205,7 @@ def _add_reactive_flash(fs, name, model, problem, derivatives):
     try:
         from epcsaft.examples.li_bicarbonate.model import GAS, LI, W
     except ModuleNotFoundError as exc:
-        if exc.name != "epcsaft":
+        if (exc.name or "").partition(".")[0] != "epcsaft":
             raise
         raise ModuleNotFoundError(
             "Install the lithium tutorial environment (lithium_setup.md)."
@@ -149,7 +293,7 @@ def flashes(
         from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, C, K, W
         from epcsaft.examples.li_bicarbonate.model import case as bicarbonate_case
     except ModuleNotFoundError as exc:
-        if exc.name != "epcsaft":
+        if (exc.name or "").partition(".")[0] != "epcsaft":
             raise
         raise ModuleNotFoundError(
             "Install the lithium tutorial environment (lithium_setup.md)."
@@ -180,6 +324,9 @@ def flashes(
         _, hp = _chloride_free(model, hp)
         model, cp = _chloride_free(model, cp)
     ids = model.component_ids
+    fs.finishing_water_molar_mass_kg = pe.Param(
+        initialize=model.parameters.molar_masses[ids.index(W)]
+    )
     cold = flash_builder(fs, "bicarbonation", model, cp, derivatives)
     fs.ix_polishing = ix = IonExchangePolisher(liquor_species=ids)
     native = isinstance(cold, FlashData)
@@ -206,10 +353,10 @@ def flashes(
     feed = cold.feed_mol_comp
     feed.fix(0)
     feed[W].fix(1 / model.parameters.molar_masses[0])
-    feed[LI].fix(4.0)
+    feed[LI].fix(LI_MOL_BATCH)
     feed[GAS].fix(3.0)
     for name, i, upper, lower, start in (
-        ("na", NA, 0.15, 1e-9, 0.025),
+        ("na", NA, 0.15, NA_MIN_MOL_BATCH, 0.025),
         ("cl", CL, 0.15, 1e-9, 0.015),
         ("k", K, 0.1, 1e-12, 0.0002),
     ):
@@ -302,7 +449,7 @@ def initialize_liquor(fs):
     try:
         from epcsaft.examples.li_bicarbonate.model import C
     except ModuleNotFoundError as exc:
-        if exc.name != "epcsaft":
+        if (exc.name or "").partition(".")[0] != "epcsaft":
             raise
         raise ModuleNotFoundError(
             "Install the lithium tutorial environment (lithium_setup.md)."
@@ -385,6 +532,82 @@ def build_model(
     unit_prices=None,
     flash_start=None,
 ):
+    """Build the tutorial example from its annual dry LCE rate with free controls."""
+    feed = feed_y * 1000 / HOURS
+    cake = CrudeCakeState(
+        feed,
+        feed * (0.105 / 0.895) * cake_load,
+        mother,
+        {e: feed * n for e, n in (HARDNESS | (hardness_kg_kg or {})).items()},
+        gate,
+        source=MARS_HILL_CAKE_REPLAY,
+    )
+    settings = FinishingSettings(
+        wash_ratio=wash_ratio, displacement=displacement, ix_slip=ix_slip
+    )
+    return _build_finishing(
+        model,
+        cake,
+        settings,
+        derivatives,
+        flash_builder,
+        unit_prices,
+        interaction=interaction,
+        hot_pco2=hot_pco2,
+        flash_start=flash_start,
+        fix_controls=False,
+    )
+
+
+def attach_finishing(
+    model=None,
+    *,
+    cake,
+    settings=None,
+    bleed_return=None,
+    bleed_return_fraction=0.0,
+    unit_prices=None,
+    flash_builder=None,
+    derivatives="first_order",
+):
+    """Attach finishing to an hourly cake inventory and fix its operating controls."""
+    settings = settings or FinishingSettings()
+    return _build_finishing(
+        model,
+        cake,
+        settings,
+        derivatives,
+        flash_builder,
+        unit_prices,
+        bleed_return=bleed_return,
+        bleed_return_fraction=bleed_return_fraction,
+    )
+
+
+def _build_finishing(
+    model,
+    cake_state,
+    settings,
+    derivatives,
+    flash_builder,
+    unit_prices,
+    *,
+    interaction=K_FIT,
+    hot_pco2=None,
+    flash_start=None,
+    fix_controls=True,
+    bleed_return=None,
+    bleed_return_fraction=0.0,
+):
+    retained_water = _qualify_cake(cake_state, settings)
+    if derivatives not in ("first_order", "exact"):
+        raise ValueError(f"Unsupported finishing derivative mode {derivatives!r}")
+    validate_return(bleed_return, bleed_return_fraction)
+    replay = cake_state.source == MARS_HILL_CAKE_REPLAY
+    mother = {e: cake_state.mother_mol_kg.get(e, 0) for e in ("Li", "Na", "K", "Cl")}
+    hardness = {e: cake_state.solid_impurity_kg_h.get(e, 0) for e in HARDNESS}
+    if flash_start is None and fix_controls and not replay:
+        flash_start = {key: getattr(settings, key) for key in FINISH[:4]}
     try:
         from epcsaft.examples.li_bicarbonate.model import (
             CL,
@@ -399,18 +622,15 @@ def build_model(
             W,
         )
     except ModuleNotFoundError as exc:
-        if exc.name != "epcsaft":
+        if (exc.name or "").partition(".")[0] != "epcsaft":
             raise
         raise ModuleNotFoundError(
             "Install the lithium tutorial environment (lithium_setup.md)."
         ) from exc
 
-    hardness = HARDNESS | (hardness_kg_kg or {})
-    if hardness.keys() != HARDNESS.keys() or any(
-        not math.isfinite(n) or n < 0 for n in hardness.values()
-    ):
-        raise ValueError("Crude-cake hardness accepts finite nonnegative Ca and Mg")
     m = finishing_flowsheet(model)
+    m.finishing_cake = cake_state
+    m.finishing_derivatives = derivatives
     fs = m.fs
     c, r, vc, vh, gas, water, ph, pp = flashes(
         fs,
@@ -418,8 +638,8 @@ def build_model(
         derivatives,
         interaction,
         flash_builder,
-        potassium=V(mother["K"]) > 0,
-        chloride=V(mother["Cl"]) > 0,
+        potassium=retained_water * V(mother["K"]) > 0,
+        chloride=retained_water * V(mother["Cl"]) > 0,
         flash_start=flash_start,
     )
     cold, ix, hx, hot = (
@@ -431,29 +651,65 @@ def build_model(
     if hot_pco2 is not None:
         hot.fixed_headspace = pe.Constraint(expr=pp == hot_pco2)
     _alias(hx, "hx", hx.effectiveness[0])
-    hot.bleed = pe.Var(bounds=(1e-6, 0.8), initialize=0.05)
-    ix.divalent_slip.set_value(ix_slip)
-    # Each hot-flash batch supplies aqueous mother liquor and dry crystals.
-    # Equal cake wetness at wash inlet and product centrifuge.
-    feed = feed_y * 1000 / HOURS
-    held = 0.105 / 0.895
-    fs.hot_wash = wash = SolidWasher(
-        wash_ratio=wash_ratio, displacement=displacement, cake_load=cake_load
+    if not replay:
+        hx.hx.set_value(settings.sensible_recovery)
+    hot.bleed = pe.Var(
+        bounds=(1e-6, 0.8), initialize=0.05 if replay else settings.bleed_fraction
     )
-    fs.product_handling = dryer = SolidDryer()
+    ix.divalent_slip.set_value(settings.ix_slip)
+    feed = cake_state.dry_lce_kg_h
+    gate = cake_state.gate_usd_t
+    fs.hot_wash = wash = SolidWasher(
+        wash_ratio=settings.wash_ratio,
+        displacement=settings.displacement,
+        specified_entrainment=True,
+    )
+    fs.product_handling = dryer = SolidDryer(
+        specified_entrainment=not replay,
+        cake_moisture=settings.hot_cake_moisture,
+        min_purity=settings.min_purity,
+        max_Na_mg_kg=settings.max_Na_mg_kg,
+        max_K_mg_kg=settings.max_K_mg_kg,
+        max_Cl_mg_kg=settings.max_Cl_mg_kg,
+    )
     outlet(
         fs,
         "crude_cake",
         lce_kg_h=feed * KG_H,
-        mother_mol_kg={k: mother[k] * u.mol / u.kg for k in wash.ions},
+        entrained_water_kg_h=cake_state.entrained_water_kg_h * KG_H,
+        mother_mol_kg={k: mother[k] * u.mol / u.kg for k in wash.mother_species},
     )
     fs.crude_feed = Arc(source=fs.crude_cake, destination=wash.inlet)
     propagate_state(fs.crude_feed)
     wash.initialize()
+    wash.reject_li_mol_h = pe.Expression(
+        expr=wash.wash_loss_kg_h[0] / KG_H / LCE_PER_LI
+    )
+    wash.reject_salt_mol_h = pe.Expression(
+        wash.ions,
+        rule=lambda b, e: b.displacement
+        * b.entrained_water_kg_h[0]
+        / KG_H
+        * b.mother_mol_kg[0, e]
+        / (u.mol / u.kg),
+    )
     washed = connect(fs, "washed_cake", wash.outlet, cold, "cake_feed")
     fresh = washed.lce_kg_h[0] / KG_H
-    crystal = hot.solid_mol_comp["Li2CO3"] * 0.07389 / u.mol
-    cake = crystal * held / 1000
+    feed_lce = feed + wash.incoming_dissolved_lce_kg_h[0] / KG_H
+    feed_y = feed_lce * HOURS / 1000
+    crystal = hot.solid_mol_comp["Li2CO3"] * CARBONATE_KG_MOL / u.mol
+    held = dryer.cake_moisture / (1 - dryer.cake_moisture)
+    water_molar_mass = fs.finishing_water_molar_mass_kg
+    liquid_water = hot.liquid_mol_comp[W] / u.mol * water_molar_mass
+    cake = crystal * held / 1000 if replay else vh * crystal * held / liquid_water
+    hot.cake_liquor_fraction = pe.Expression(expr=cake / vh)
+    if not replay:
+        if V(hot.cake_liquor_fraction) >= 1:
+            raise ValueError("Hot cake draw exhausts the available flash solvent water")
+        hot.available_liquid = pe.Constraint(
+            expr=hot.cake_liquor_fraction <= 1 - hot.bleed.lb
+        )
+
     purge = (vh - cake) * hot.bleed
     dry_per_batch = crystal + cake * r
     # Express the circulation in thousands of flash batches/h for the NLP.
@@ -463,9 +719,13 @@ def build_model(
     )
     batches = 1000 * cold.circulation
     gross = batches * gas * 0.04401
-    hot.co2_capture = pe.Param(initialize=0.95, mutable=True, within=pe.UnitInterval)
+    hot.co2_capture = pe.Param(
+        initialize=settings.co2_capture, mutable=True, within=pe.UnitInterval
+    )
     outlet(hot, "gas_out", co2_kg_h=hot.co2_capture * gross * KG_H)
     gas_recycle = connect(fs, "co2_recycle", hot.gas_out, cold, "gas_feed")
+    # The link and capture parameter impose a nonnegative rate, including exact zero.
+    gas_recycle.co2_kg_h[0].domain = pe.Reals
     co2_return = gas_recycle.co2_kg_h[0] / KG_H
 
     # Cooling changes the temperature, without separation or reaction. Carry
@@ -522,6 +782,10 @@ def build_model(
     cold.water_makeup_mol_h = pe.Expression(
         expr=batches * vh * 1000 * hot_conc["water_equiv"] - returned["water_equiv"]
     )
+    cold.net_di_water_mol_h = pe.Expression(
+        expr=cold.water_makeup_mol_h
+        - (0 if replay else wash.retained_water_kg_h[0] / KG_H / water_molar_mass)
+    )
     # All overhead water is refluxed. The TEA prices replacement liquor at
     # its water-like volume and the dryer moisture at the retained cake basis.
     purge_m3_h = batches * (vh - cake) - recycle.liquid_m3_h
@@ -531,20 +795,59 @@ def build_model(
     fs.hardness_feed = pe.Constraint(
         fs.time,
         ix.divalents,
-        rule=lambda b, t, j: ix.hardness_load_kg_h[t, j] == feed * hardness[j] * KG_H,
+        rule=lambda b, t, j: ix.hardness_load_kg_h[t, j] == hardness[j] * KG_H,
     )
     for t, j in ix.hardness_load_kg_h:
-        ix.hardness_load_kg_h[t, j].set_value(V(feed) * hardness[j])
+        ix.hardness_load_kg_h[t, j].set_value(V(hardness[j]))
+        if pe.is_fixed(hardness[j]) and V(hardness[j]) == 0:
+            ix.hardness_slip_kg_h[t, j].fix(0)
+            ix.slip_eq[t, j].deactivate()
+            dryer.impurity_kg_h[t, j].fix(0)
+            dryer.impurity_eq[t, j].deactivate()
+    for e, ion in (("K", K), ("Cl", CL)):
+        if ion not in cold.feed_mol_comp:
+            wash.impurity_kg_h[0, e].fix(0)
+            wash.impurity_eq[0, e].deactivate()
+            dryer.impurity_kg_h[0, e].fix(0)
+            dryer.impurity_eq[0, e].deactivate()
+    ix.removed_kg_h = pe.Expression(
+        fs.time,
+        ix.divalents,
+        rule=lambda b, t, e: b.hardness_load_kg_h[t, e] - b.hardness_slip_kg_h[t, e],
+    )
     ix.initialize()
     # Washed-cake salt from the mother liquor (mol/kg water) plus the Na
     # released during sodium-form chelation enters the recycle inventory.
     impurity = {k: washed.impurity_kg_h[0, k] / KG_H for k in wash.ions}
+    ix_na_mol_h = ix.sodium_release_kg_h[0] / KG_H * 1000 / MOLAR_MASS["Na"]
+    if not replay:
+        _check_sodium(
+            cake_state.source,
+            V(impurity["Na"]) * 1000 / MOLAR_MASS["Na"],
+            V(ix_na_mol_h),
+            settings.bleed_fraction * V(batches),
+        )
     impurity["Na"] += ix.sodium_release_kg_h[0] / KG_H
-    for elem, ion, count, aw in [
-        ("Na", NA, cold.na, 22.99),
-        ("Cl", CL, cold.cl, 35.453),
-        ("K", K, cold.k, 39.098),
-    ]:
+    salts = (
+        ("Na", NA, cold.na),
+        ("Cl", CL, cold.cl),
+        ("K", K, cold.k),
+    )
+    if not replay:
+        # Spectator ions leave only in the cake draw and liquid bleed. Seed
+        # their flash inventory from that loss at the initialized circulation.
+        drained_batches = V(batches * (cake + purge) / vh)
+        for elem, ion, count in salts:
+            if ion in cold.feed_mol_comp:
+                amount = V(impurity[elem]) * 1000 / MOLAR_MASS[elem] / drained_batches
+                count.set_value(max(count.lb, min(amount, count.ub)))
+        initialize_liquor(fs)
+        propagate_state(fs.mother_liquor)
+        propagate_state(fs.cooled_mother)
+        cold.circulation.set_value(V(fresh / (dry_per_batch + purge * r)) / 1000)
+    for elem, ion, count in salts:
+        aw = MOLAR_MASS[elem]
+
         if ion not in cold.feed_mol_comp:
             continue
         returned_ion = returned[elem]
@@ -557,11 +860,23 @@ def build_model(
         )
     # Salt carried into the dryer is the hot mother-liquor concentration
     # times entrained volume, including when the liquor return is throttled.
+    hot.cake_water_kg_h = pe.Expression(
+        expr=batches * hot.cake_liquor_fraction * liquid_water
+    )
+    entrainment = (
+        {}
+        if replay
+        else {
+            "entrained_liquor_m3_h": batches * cake * M3_H,
+            "water_evaporated_kg_h": hot.cake_water_kg_h * KG_H,
+        }
+    )
     outlet(
         hot,
         "cake_outlet",
         crystal_kg_h=batches * crystal * KG_H,
         conc_mol_l={k: hot_conc[k] * MOL_L for k in dryer.liquor_ions},
+        **entrainment,
     )
     fs.crystal_cake = Arc(source=hot.cake_outlet, destination=dryer.feed)
     fs.hardness_slip = Arc(source=ix.slip_outlet, destination=dryer.hardness_inlet)
@@ -569,14 +884,52 @@ def build_model(
     propagate_state(fs.hardness_slip)
     dryer.initialize()
     dry = dryer.product_lce_kg_h[0] / KG_H
+    dryer.costing_water_kg_h = pe.Expression(
+        expr=dry * held if replay else dryer.water_evaporated_kg_h[0] / KG_H
+    )
     view(hot, "cake", lce_kg_h=dry)
+    hot.bleed_volume_m3_h = pe.Expression(expr=purge_m3_h)
+    bleed_litres = 1000 * hot.bleed_volume_m3_h
+    hot.bleed_mol_h = pe.Expression(
+        ("H2O", "Li", "Na", "Cl", "K", "C"),
+        initialize={
+            "H2O": bleed_litres
+            * (hot_conc["water_equiv"] if replay else concentration(W)),
+            **{
+                e: bleed_litres * hot_conc[e] if ion in hot.liquid_mol_comp else 0
+                for e, ion in (("Li", LI), ("Na", NA), ("Cl", CL), ("K", K))
+            },
+            "C": bleed_litres
+            * (hot_conc["Li"] + hot_conc["Na"] + hot_conc["K"] - hot_conc["Cl"])
+            / 2,
+        },
+    )
+    hot.bleed_excess_co2_mol_h = pe.Expression(
+        expr=bleed_litres * hot_conc["excess_co2"]
+    )
+    m.finishing_bleed = split_return(
+        fs, "finishing_bleed_link", hot.bleed_mol_h, bleed_return, bleed_return_fraction
+    )
+    m.finishing_bleed["excess_carbon"] = SideStream(
+        "aqueous", {"CO2_equivalent": hot.bleed_excess_co2_mol_h}, u.mol / u.hr
+    )
+    hot.uncaptured_co2_kg_h = pe.Expression(expr=gross - co2_return)
+    hot.gross_co2_kg_h = pe.Expression(expr=gross)
+    dryer.grade_mg_kg_lce = pe.Expression(
+        dryer.liquor_ions - ("Li",),
+        rule=lambda b, e: b.impurity_kg_h[0, e] * 1e6 / b.product_lce_kg_h[0],
+    )
+    dryer.grade_margin_mg_kg_lce = pe.Expression(
+        dryer.grade_mg_kg_lce.index_set(),
+        rule=lambda b, e: b.component(f"max_{e}_mg_kg") - b.grade_mg_kg_lce[e],
+    )
     _alias(dryer, "purity", dryer.purity_constraint[0])
     for k in ("Na", "K", "Cl"):
         _alias(dryer, "limit_" + k, dryer.grade_constraint[0, k])
     pe.TransformationFactory("network.expand_arcs").apply_to(m)
     costs, installed, steam = costing(
         fs,
-        feed_y,
+        feed,
         dry,
         batches * hot.feed_volume_m3 / u.m**3,
         purge_m3_h,
@@ -590,29 +943,71 @@ def build_model(
         hot.th,
         cold.pc,
         ph,
-        wash_ratio=wash_ratio,
+        retained_cake_water_kg_h=0 if replay else wash.retained_water_kg_h[0] / KG_H,
         unit_prices=unit_prices,
     )
     train = fs.finishing_costing.train_usd_t
-    total = gate * feed / dry + train
+    total = gate * feed_lce / dry + train
+    if fix_controls:
+        for key, var in finishing_controls(fs).items():
+            var.fix(getattr(settings, key))
     m.obj = pe.Objective(expr=total / 1000)
+
+    hot.whole_cake_li_closure_kg_h = pe.Expression(
+        expr=dry
+        + hot.bleed_mol_h["Li"] * LCE_PER_LI
+        + wash.wash_loss_kg_h[0] / KG_H
+        - feed_lce
+    )
+
+    formulas = {
+        W: (0, 0, 2, 1, 0, 0, 0, 0),
+        LI: (1, 0, 0, 0, 0, 0, 0, 1),
+        C: (0, 1, 0, 3, 0, 0, 0, -2),
+        GAS: (0, 1, 0, 2, 0, 0, 0, 0),
+        B: (0, 1, 1, 3, 0, 0, 0, -1),
+        H: (0, 0, 3, 1, 0, 0, 0, 1),
+        OH: (0, 0, 1, 1, 0, 0, 0, -1),
+        NA: (0, 0, 0, 0, 1, 0, 0, 1),
+        K: (0, 0, 0, 0, 0, 1, 0, 1),
+        CL: (0, 0, 0, 0, 0, 0, 1, -1),
+    }
+
+    drain = (purge_m3_h + batches * cake) / vh
+    net = {
+        i: drain * hot.liquid_mol_comp[i] / u.mol
+        for i in formulas
+        if i in hot.liquid_mol_comp
+    }
+    n_solid = batches * crystal / CARBONATE_KG_MOL
+    for i, count in ((LI, 2), (C, 1)):
+        net[i] += count * (n_solid - fresh / CARBONATE_KG_MOL)
+    for ion, elem in ((NA, "Na"), (K, "K"), (CL, "Cl")):
+        salt_in = impurity[elem] * 1000 / MOLAR_MASS[elem]
+        net[ion] = (
+            hot.bleed_mol_h[elem]
+            + dryer.impurity_kg_h[0, elem] / KG_H * 1000 / MOLAR_MASS[elem]
+            - salt_in
+        )
+        net[C] -= formulas[ion][-1] * salt_in / 2
+    net[GAS] += (gross - co2_return - makeup) / 0.04401
+    net[W] -= cold.water_makeup_mol_h
+    elements = ("Li", "C", "H", "O", "Na", "K", "Cl", "charge")
+    residuals = {
+        e: sum(net[i] * formulas[i][j] for i in net) for j, e in enumerate(elements)
+    }
+    fs.finishing_loop_mol_h = pe.Expression(elements, initialize=residuals)
+    masses = {"Li": 6.94, "C": 12.011, "H": 1.008, "O": 15.999} | {
+        e: MOLAR_MASS[e] for e in ("Na", "K", "Cl")
+    }
+    fs.finishing_loop_mass_g_h = pe.Expression(
+        expr=sum(fs.finishing_loop_mol_h[e] * aw for e, aw in masses.items())
+    )
 
     def report(log):
         diag = {
             k: float(re.search("^" + k + r"\.*:\s+\S+\s+(\S+)", log, re.M)[1])
             for k in ["Dual infeasibility", "Constraint violation", "Complementarity"]
-        }
-        formulas = {
-            W: (0, 0, 2, 1, 0, 0, 0, 0),
-            LI: (1, 0, 0, 0, 0, 0, 0, 1),
-            C: (0, 1, 0, 3, 0, 0, 0, -2),
-            GAS: (0, 1, 0, 2, 0, 0, 0, 0),
-            B: (0, 1, 1, 3, 0, 0, 0, -1),
-            H: (0, 0, 3, 1, 0, 0, 0, 1),
-            OH: (0, 0, 1, 1, 0, 0, 0, -1),
-            NA: (0, 0, 0, 0, 1, 0, 0, 1),
-            K: (0, 0, 0, 0, 0, 1, 0, 1),
-            CL: (0, 0, 0, 0, 0, 0, 1, -1),
         }
         for side, stage in (("cold", cold), ("hot", hot)):
             net = {
@@ -634,43 +1029,29 @@ def build_model(
                     ("Li", "C", "H", "O", "Na", "K", "Cl", "charge")
                 )
             }
-        # Net species crossing the recycle-loop boundary in mol/h. Vented CO2
-        # and entrained hot liquor leave before filtrate drying. Decompose the
-        # measured salt load into neutral formal carbonate and chloride salts.
-        drain = V((purge_m3_h + batches * cake) / vh)
-        net = {
-            i: drain * V(hot.liquid_mol_comp[i])
-            for i in formulas
-            if i in hot.liquid_mol_comp
+        diag["finishing_loop_mol_h"] = {
+            e: V(n) for e, n in fs.finishing_loop_mol_h.items()
         }
-        n_solid = V(batches * crystal / 0.07389)
-        net[LI] += 2 * (n_solid - V(fresh) / 0.07389)
-        net[C] += n_solid - V(fresh) / 0.07389
-        alk = 0.0
-        for ion, name, aw in [(NA, "Na", 22.99), (K, "K", 39.098), (CL, "Cl", 35.453)]:
-            n = V(impurity[name]) * 1000 / aw
-            net[ion] = net.get(ion, 0.0) - n
-            alk += formulas[ion][-1] * n
-        net[C] -= alk / 2
-        net[GAS] += V((gross - co2_return - makeup) / 0.04401)
-        # DI makeup replaces the total H equivalents lost in the liquid drain.
-        net[W] -= V(cold.water_makeup_mol_h)
-        residuals = {
-            name: sum(net[i] * f[j] for i, f in formulas.items())
-            for j, name in enumerate(("Li", "C", "H", "O", "Na", "K", "Cl", "charge"))
-        }
-        diag["finishing_loop_mol_h"] = residuals
-        diag["finishing_loop_mass_g_h"] = sum(
-            residuals[k] * aw
-            for k, aw in [
-                ("Li", 6.94),
-                ("C", 12.011),
-                ("H", 1.008),
-                ("O", 15.999),
-                ("Na", 22.99),
-                ("K", 39.098),
-                ("Cl", 35.453),
-            ]
+        diag["finishing_loop_mass_g_h"] = V(fs.finishing_loop_mass_g_h)
+        diag.update(
+            cake_source=cake_state.source,
+            dryer_costing_basis=(
+                "historical_finished_lce" if replay else "entrained_water"
+            ),
+            physical_crude_cake_closure=not replay,
+            grade_mg_kg_lce={k: V(n) for k, n in dryer.grade_mg_kg_lce.items()},
+            grade_margin_mg_kg_lce={
+                k: V(n) for k, n in dryer.grade_margin_mg_kg_lce.items()
+            },
+            grade_compliant=(
+                V(dryer.product_purity[0]) >= V(dryer.min_purity)
+                and all(V(n) >= 0 for n in dryer.grade_margin_mg_kg_lce.values())
+            ),
+            finishing_bleed_mol_h={
+                name: {e: V(n) for e, n in stream.components.items()}
+                for name, stream in m.finishing_bleed.items()
+                if isinstance(stream, SideStream)
+            },
         )
         diag["ipopt_iterations"] = int(
             re.search(r"Number of Iterations....:\s+(\d+)", log)[1]
@@ -695,7 +1076,7 @@ def build_model(
             cold_g_L=c,
             hot_g_L=r,
             single_pass_pct=100 * crystal / (vc * c),
-            recovery_pct=100 * dry / feed,
+            recovery_pct=100 * dry / feed_lce,
             circulation_m3_h=batches * vc,
             steam_t_h=steam,
             steam_GJ_t=steam * LATENT * 1000 / dry,
@@ -705,21 +1086,33 @@ def build_model(
             capex_M=installed / 1e6,
             train_usd_t=train,
             purge_loss_usd_t=gate * purge_m3_h * r / dry,
-            wash_loss_usd_t=gate * (feed - fresh) / dry,
+            wash_loss_usd_t=gate * wash.wash_loss_kg_h[0] / KG_H / dry,
             total_usd_t=total,
             purity_pct=100 * dryer.product_purity[0],
             sensible_recovery=hx.hx,
             bleed_fraction=hot.bleed,
             dry_product_kg_h=dry,
-            wash_loss_kg_h=feed - fresh,
+            wash_loss_kg_h=wash.wash_loss_kg_h[0] / KG_H,
             purge_loss_kg_h=purge_m3_h * r,
             hot_recycle_m3_h=recycle.liquid_m3_h,
             hx_approach_K=(1 - hx.hx) * (hot.th - cold.tc),
             li_closure_kg_h=fresh - dry - purge_m3_h * r,
+            whole_cake_li_closure_kg_h=hot.whole_cake_li_closure_kg_h,
+            dryer_water_evaporated_kg_h=(
+                hot.cake_water_kg_h if replay else dryer.water_evaporated_kg_h[0]
+            ),
+            dryer_costing_water_kg_h=dryer.costing_water_kg_h,
+            net_di_water_mol_h=cold.net_di_water_mol_h,
+            wash_crystal_dissolution_kg_h=wash.crystal_dissolution_kg_h[0],
+            wash_displaced_lce_kg_h=wash.displaced_lce_kg_h[0],
             **{k + "_ppm": dryer.impurity_ppm[0, k] for k in dryer.impurities},
         )
         return (
-            {k: V(v) for k, v in row.items()},
+            {k: V(v) for k, v in row.items()}
+            | {
+                k: diag[k]
+                for k in ("cake_source", "dryer_costing_basis", "grade_compliant")
+            },
             {k: V(v) for k, v in costs.items()},
             diag,
         )
@@ -733,7 +1126,29 @@ def optimize(feed_y, gate, mother, hot_pco2=None):
     return solve_model(m)
 
 
-def solve_model(m):
+def solve_model(m, *, solver=None, solver_options=None):
+    """Solve finishing with Hessian settings compatible with its flash callbacks."""
+    mode = m.finishing_derivatives
+    options = dict(
+        tol=1e-10,
+        OF_acceptable_iter=0,
+        dual_inf_tol=1e-9,
+        constr_viol_tol=1e-10,
+        compl_inf_tol=1e-10,
+        linear_solver="mumps",
+        bound_relax_factor=0,
+        max_iter=300,
+        hessian_approximation="limited-memory" if mode == "first_order" else "exact",
+    ) | (solver_options or {})
+    if mode == "first_order" and options["hessian_approximation"] != "limited-memory":
+        raise ValueError(
+            "First-order finishing callbacks require a limited-memory Hessian"
+        )
+    solver = (
+        pe.SolverFactory(solver or "ipopt")
+        if solver is None or isinstance(solver, str)
+        else solver
+    )
     # Presolve fixed payroll, zero revenue and other constant accounts. Leaving
     # equalities on their active zero bounds makes their multipliers nonunique.
     pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
@@ -741,22 +1156,7 @@ def solve_model(m):
     )
     with TemporaryDirectory() as scratch:
         logfile = Path(scratch) / "ipopt.log"
-        solver = pe.SolverFactory("ipopt")
-        result = solver.solve(
-            m,
-            logfile=str(logfile),
-            options=dict(
-                tol=1e-10,
-                OF_acceptable_iter=0,
-                dual_inf_tol=1e-9,
-                constr_viol_tol=1e-10,
-                compl_inf_tol=1e-10,
-                linear_solver="mumps",
-                hessian_approximation="limited-memory",
-                bound_relax_factor=0,
-                max_iter=300,
-            ),
-        )
+        result = solver.solve(m, logfile=str(logfile), options=options)
         log = logfile.read_text()
         if not pe.check_optimal_termination(result):
             raise RuntimeError(log[-5000:])
@@ -783,7 +1183,11 @@ def failed_checks(row, d):
             for v in d[side + "_mol_residuals"].values()
         )
         <= 1e-8,
-        "lithium closure": abs(row["li_closure_kg_h"]) <= 1e-6,
+        "lithium closure": max(
+            abs(row["li_closure_kg_h"]),
+            abs(row.get("whole_cake_li_closure_kg_h", 0)),
+        )
+        <= 1e-6,
         "product purity": row["purity_pct"] >= 99.5,
         "cost reconstruction": abs(row["total_usd_t"] - costs) < 1e-6,
     }

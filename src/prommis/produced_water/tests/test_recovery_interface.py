@@ -189,7 +189,16 @@ def test_route_composition_and_costs(builder, capacity):
     production = dry_rate * hours
     if builder is plant.build:
         assert V(fs.finishing_feed_t_y) == pytest.approx(production / 1000)
-        assert V(fs.finishing_gate_usd_t) == pytest.approx(gate * 1000)
+        # Normalize gate dollars by total incoming LCE, including dissolved Li.
+        cake = model.finishing_cake
+        gate_lce = (
+            dry_rate
+            + V(cake.entrained_water_kg_h * cake.mother_mol_kg["Li"])
+            * costing.CARBONATE_KG_MOL
+            / 2
+        )
+        gate_ratio = dry_rate / gate_lce
+        assert V(fs.finishing_gate_usd_t) == pytest.approx(gate * 1000 * gate_ratio)
         delivered = V(model.obj)
     model.fixture_hcl_kg_h.set_value(25)
     costing._initialize_plant_om(pc)
@@ -199,12 +208,64 @@ def test_route_composition_and_costs(builder, capacity):
     delta_gate = (25 - 20) * 0.10 * hours * 1.20 / production
     assert V(pc.cost_of_production) - gate == pytest.approx(delta_gate)
     if builder is plant.build:
-        assert V(fs.finishing_gate_usd_t) - gate * 1000 == pytest.approx(
-            delta_gate * 1000
+        assert V(fs.finishing_gate_usd_t) - gate * 1000 * gate_ratio == pytest.approx(
+            delta_gate * 1000 * gate_ratio
         )
         assert V(model.obj) - delivered == pytest.approx(
             delta_gate * V(fs.crude_kg_h / fs.decarbonation.cake.lce_kg_h)
         )
+
+
+@pytest.mark.component
+def test_finishing_residual_normalizes_only_at_integrated_report():
+    pytest.importorskip("epcsaft")
+    from idaes.models.unit_models.flash import FlashData
+
+    from prommis.produced_water.finishing.finishing import failed_checks
+
+    if "phase_outlet_map" not in FlashData.CONFIG:
+        pytest.importorskip("epcsaft_pse")
+    changes = {}
+    for capacity in (100, 1000):
+        model = plant.build(route=SyntheticRecovery(), capacity_m3_h=capacity)
+        report = model.report_solution
+        captured = []
+
+        def capture(log):
+            captured.append(log)
+            return report(log)
+
+        model.report_solution = capture
+        plant.set_operating_conditions(model)
+        plant.set_scaling(model)
+        plant.initialize_system(model)
+        plant.solve_system(model)
+        (log,) = captured
+        _, _, before = report(log)
+        sodium = model.fs.product_handling.impurity_kg_h[0, "Na"]
+        sodium.set_value(V(sodium) + 0.02299)
+        row, _, after = report(log)
+        assert after["finishing_loop_mol_h"]["Na"] - before["finishing_loop_mol_h"][
+            "Na"
+        ] == pytest.approx(1)
+        assert after["finishing_loop_mass_g_h"] - before[
+            "finishing_loop_mass_g_h"
+        ] == pytest.approx(22.99)
+        changes[capacity] = (
+            after["finishing_loop_mol_per_raw_l"]["Na"]
+            - before["finishing_loop_mol_per_raw_l"]["Na"],
+            after["finishing_loop_mass_g_per_raw_l"]
+            - before["finishing_loop_mass_g_per_raw_l"],
+        )
+        assert changes[capacity] == pytest.approx(
+            (1 / (1000 * capacity), 22.99 / (1000 * capacity))
+        )
+        assert set(failed_checks(row, after)) >= {
+            "finishing loop element balance",
+            "finishing loop mass balance",
+        }
+    assert changes[100][0] == pytest.approx(10 * changes[1000][0])
+    assert changes[100][1] == pytest.approx(10 * changes[1000][1])
 
 
 @pytest.mark.component

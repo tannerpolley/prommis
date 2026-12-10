@@ -90,7 +90,7 @@ def test_westmoreland_square_and_optimized():
     pw.add_costing(model)
     optimum = pw.optimize_model(model)
     assert (square["dof"], optimum["dof"]) == (0, 10)
-    assert optimum["total_usd_t"] == pytest.approx(39089.11, abs=0.05)
+    assert optimum["total_usd_t"] == pytest.approx(38947.82, abs=0.05)
     assert not optimum["internal_organic_recycle_assumed"]
     for row in (square, optimum):
         assert abs(row["li_closure_kg_h"]) < 1e-6
@@ -370,8 +370,20 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
     )
     assert_no_legacy_blocks(model)
     pytest.importorskip("epcsaft_pse")
+    from prommis.produced_water.unit_models import (
+        ReactiveElectrolyteFlash,
+        SensibleEconomizer,
+    )
+
     pw.add_finishing_package(model, square_start=True)
-    solve_square(model)
+    assert model.finishing_derivatives == "exact"
+    assert isinstance(model.fs.bicarbonation, ReactiveElectrolyteFlash)
+    assert isinstance(model.fs.decarbonation, ReactiveElectrolyteFlash)
+    assert isinstance(model.fs.economizer, SensibleEconomizer)
+    assert model.fs.bicarbonation.config.derivatives == "exact"
+    row = solve_square(model)
+    assert row["dof"] == 0
+    assert abs(row["whole_cake_li_closure_kg_h"]) < 1e-6
 
 
 @pytest.mark.component

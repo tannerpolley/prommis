@@ -250,3 +250,19 @@ def connect_cleanup_and_evaporation(fs, strip_liquor, assumptions):
     fs.cleanup.strip_liquor = Constraint(
         SPECIES, rule=lambda b, e: inlet[e] == strip_liquor[e]
     )
+
+
+def connect_hourly_liquor(fs, liquor, assumptions):
+    """Normalize the qualified feed once and retain its supplied sizing basis."""
+    flows = {e: liquor.species_mol_h.get(e, 0) / liquor.raw_l_h for e in SPECIES[1:]}
+    flows["H2O"] = liquor.water_mol_h / liquor.raw_l_h
+    connect_cleanup_and_evaporation(fs, flows, assumptions)
+    fs.cleanup.supplied_volume_m3_h = Expression(expr=liquor.volume_m3_h)
+    fs.cleanup.supplied_temperature_k = Expression(expr=liquor.temperature_k)
+    fs.cleanup.supplied_pressure_pa = Expression(expr=liquor.pressure_pa)
+    fs.cleanup.supplied_H_mol = Expression(
+        expr=liquor.species_mol_h["H"] / liquor.raw_l_h
+    )
+    fs.cleanup.charge_residual_mol = Expression(
+        expr=fs.cleanup.unconsumed_hcl_mol - fs.cleanup.supplied_H_mol
+    )
