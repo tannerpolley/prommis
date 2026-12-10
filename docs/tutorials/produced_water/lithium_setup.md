@@ -47,7 +47,7 @@ On the native path, IDAES units use property and reaction packages for the 24-un
 | Decarbonation (three-phase) | IDAES `Flash` | `ConservedEquilibriumParameterBlock` (VLSE) |
 | Economizer | IDAES `HeatExchanger` | `ConservedEquilibriumParameterBlock` (liquid states with sensible enthalpy) |
 
-The three flashes route their phases to separate outlets with the `Flash` option `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. To use it, put a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH` and start Jupyter from the same shell:
+The three flashes route their phases to separate outlets with the `Flash` option `phase_outlet_map`. Put the IDAES checkout first on `PYTHONPATH` and start Jupyter from the same shell. [IDAES branch with phase outlet routing](https://github.com/tannerpolley/idaes-pse/tree/flash_phase_outlet_map)
 
 ```sh
 export PYTHONPATH=/path/to/idaes-pse   # PowerShell: $env:PYTHONPATH="C:\path\to\idaes-pse"
