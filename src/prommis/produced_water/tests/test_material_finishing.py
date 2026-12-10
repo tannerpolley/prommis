@@ -6,6 +6,8 @@
 #####################################################################################################
 """Material-boundary checks on independent hourly cake and liquor inventories."""
 
+import subprocess
+import sys
 from dataclasses import replace
 
 import pyomo.environ as pe
@@ -15,7 +17,6 @@ from pyomo.util.check_units import assert_units_consistent
 
 from idaes.core import FlowsheetBlock
 from idaes.core.util.model_statistics import degrees_of_freedom
-from idaes.models.unit_models.flash import FlashData
 
 import pytest
 
@@ -42,8 +43,7 @@ LCE = 0.07389
 @pytest.fixture
 def engine():
     pytest.importorskip("epcsaft")
-    if "phase_outlet_map" not in FlashData.CONFIG:
-        pytest.importorskip("epcsaft_pse")
+    pytest.importorskip("epcsaft_pse")
     if not pe.SolverFactory("ipopt").available():
         pytest.skip("requires IPOPT")
 
@@ -73,6 +73,42 @@ def _cake():
     )
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("block_engine", [True, False])
+def test_missing_equilibrium_dependencies_fail_at_build(block_engine):
+    if not block_engine:
+        pytest.importorskip("epcsaft")
+    script = """
+import runpy
+import sys
+
+sys.modules["epcsaft_pse"] = None
+if sys.argv[2] == "True":
+    sys.modules["epcsaft"] = None
+
+from prommis.produced_water import attach_finishing
+
+fixtures = runpy.run_path(sys.argv[1])
+for build in (
+    lambda: fixtures["_attach"](fixtures["_liquor"](), 0.8),
+    lambda: attach_finishing(cake=fixtures["_cake"]()),
+):
+    try:
+        build()
+    except ModuleNotFoundError as error:
+        assert "lithium tutorial environment" in str(error) or "epcsaft-pse" in str(error)
+    else:
+        raise AssertionError("The model accepted an unavailable equilibrium backend")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, __file__, str(block_engine)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def _attach(liquor, target, *, model=None, equipment=None, **kwargs):
     if model is None:
         model = _model()
@@ -84,8 +120,10 @@ def _attach(liquor, target, *, model=None, equipment=None, **kwargs):
 
 
 @pytest.mark.component
-@pytest.mark.parametrize("target", [0.8, 1.0])
-def test_nonsx_liquor_to_cake(engine, target):
+@pytest.mark.parametrize(
+    ("target", "expected_crystals"), [(0.8, 2361.381870453), (1.0, 2522.128941467)]
+)
+def test_nonsx_liquor_to_cake(engine, target, expected_crystals):
     liquor = _liquor()
     m = _model()
     elements = ("H2O", "Li", "Na", "C", "Cl")
@@ -105,10 +143,11 @@ def test_nonsx_liquor_to_cake(engine, target):
     fs, raw = m.fs, liquor.raw_l_h
     c = fs.carbonation
     assert fs.component("strip") is None
-    assert c.nacl_mol_kg.bounds == (0, 6)
     kg_water = 6000 / target
     assert V(fs.cleanup.water["concentrate_water_kg"]) * raw == pytest.approx(kg_water)
-    assert V(c.nacl_mol_kg) == pytest.approx(16000 / kg_water)
+    assert V(c.water_molar_mass_kg) == pytest.approx(0.0180153, rel=1e-12)
+    carbon_water_kg = kg_water * V(c.water_molar_mass_kg) / WATER
+    assert V(c.nacl_mol_kg) == pytest.approx(16000 / carbon_water_kg)
     assert V(fs.cleanup.naoh_mol) * raw == pytest.approx(1000)
     assert V(
         fs.cleanup.water["neutralization_reaction_water_kg"]
@@ -117,6 +156,7 @@ def test_nonsx_liquor_to_cake(engine, target):
         9000 + 1000 * WATER - kg_water
     )
     crystals = V(cake.dry_lce_kg_h) / LCE
+    assert crystals == pytest.approx(expected_crystals, rel=1e-8)
     soda = V(c.carbonate_mol) * raw
     gross = {e: V(n) for e, n in c.gross_mother_mol_h.items()}
     assert gross["Li"] + 2 * crystals == pytest.approx(6000)
@@ -138,6 +178,43 @@ def test_nonsx_liquor_to_cake(engine, target):
             0.75 * (1 - draw) * gross[e]
         )
     assert_units_consistent(fs.carbonation_mother_link)
+
+
+@pytest.mark.component
+def test_carbonation_seed_and_post_solve_branch_check(engine):
+    from epcsaft_pse import SaturationBranchError
+
+    from prommis.produced_water.process import strip_and_carbonation as carbonation
+
+    m, _ = _attach(_liquor(), 0.8)
+    carbon = m.fs.carbonation
+    if carbonation.FLASH:
+        cv = carbon.reactor.control_volume
+        states = (cv.properties_in[0], cv.properties_out[0])
+    else:
+        states = (carbon.equilibrium[0],)
+    basis = V(states[0].flow_mol_comp["H2O"] * carbon.water_molar_mass_kg)
+
+    def set_lithium(molality):
+        for state in states:
+            flows = state.flow_mol_comp
+            flows["Li"].set_value(molality * basis)
+            flows["C"].set_value((0.5 + molality / 2) * basis)
+
+    set_lithium(0.10)
+    carbonation.seed_equilibrium(m.fs)
+    for state in states:
+        assert not state.precipitating
+        assert V(state.flow_mol_phase_comp["Sol", "C"]) == 0
+        assert not state.equilibrium.active
+    carbonation.check_carbonation_solution(m.fs)
+
+    set_lithium(0.8)
+    with pytest.raises(SaturationBranchError, match="Re-initialize"):
+        carbonation.check_carbonation_solution(m.fs)
+    carbonation.seed_equilibrium(m.fs)
+    assert all(state.precipitating for state in states)
+    carbonation.check_carbonation_solution(m.fs)
 
 
 @pytest.mark.unit
@@ -168,12 +245,16 @@ def test_normalized_return_links_hourly_moles_to_receiver_units(
 @pytest.mark.component
 def test_domain_check_is_independent_of_lithium_target(engine):
     m, _ = _attach(_liquor(36000), 0.8)
-    assert V(m.fs.carbonation.nacl_mol_kg) == pytest.approx(43000 / 7500)
+    assert V(m.fs.carbonation.nacl_mol_kg) == pytest.approx(
+        43000 / (7500 * V(m.fs.carbonation.water_molar_mass_kg) / WATER)
+    )
     with pytest.raises(MaterialApplicabilityError) as caught:
         _attach(_liquor(36000), 1.0)
     assert caught.value.applicability.reasons == ("carbonation_nacl_outside_domain",)
     check = caught.value.applicability.checks[-1]
-    assert check.value == pytest.approx(43000 / 6000)
+    assert check.value == pytest.approx(
+        43000 / (6000 * V(m.fs.carbonation.water_molar_mass_kg) / WATER)
+    )
     assert check.upper == 6.0
     with pytest.raises(MaterialApplicabilityError) as limited:
         _attach(_liquor(36000), 0.8, equipment={"mvr_vapor_rating_kg_h": 1000})

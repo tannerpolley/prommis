@@ -387,6 +387,7 @@ assert "prommis.produced_water.finishing.unified_flowsheet" not in sys.modules
 @pytest.mark.component
 def test_integrated_six_stage_and_explicit_packet_handoff(monkeypatch):
     pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
     from prommis.produced_water.extraction import d2ehdtpa_buphen_stage
 
     assay = plant.BrineFeed.from_site("MarsHill")

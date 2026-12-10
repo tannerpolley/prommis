@@ -54,8 +54,7 @@ Target product purity                                         >= 99.5    :math:`
 Target product sodium impurity                                < 100      :math:`\text{ppm}`
 ============================================================= ========== ====================
 
-Live solves require ``epcsaft >= 0.2.1``. The finishing fallback for released IDAES
-2.13 also requires ``epcsaft-pse``. See
+The integrated plant requires ``epcsaft 0.2.2`` and ``epcsaft-pse 0.3.0``. See
 ``docs/tutorials/produced_water/lithium_setup.md``.
 """
 
@@ -507,7 +506,7 @@ def initialize_system(model):
     from prommis.produced_water.process import strip_and_carbonation as carbonation
 
     with costing_output(), equilibrium_output():
-        # Start the carbonation Li2CO3 solid amount at the Engine value for the current NaCl molality.
+        # Select the carbonation branch and seed its equilibrium for the current feed.
         carbonation.seed_equilibrium(model.fs)
         model.initialize_finishing()
 
@@ -527,6 +526,8 @@ def solve_system(model):
         bound_frac=1e-11,
         mu_init=1e-8,
         hessian_approximation="exact",
+        # Apply the balance tolerance to acceptable-level exits too.
+        OF_acceptable_constr_viol_tol=1e-10,
     )
     if degrees_of_freedom(model) == 0:
         # The closure report converts the flash residual to kg/h at plant scale.
@@ -538,10 +539,10 @@ def solve_system(model):
         )
         pe.assert_optimal_termination(result)
         from prommis.produced_water.process.strip_and_carbonation import (
-            check_carbonation_domain,
+            check_carbonation_solution,
         )
 
-        check_carbonation_domain(model.fs)
+        check_carbonation_solution(model.fs)
         row, costs, diagnostics = model.report_solution(log.read_text())
     errors = failed_checks(row, diagnostics)
     if errors:
@@ -747,6 +748,9 @@ def input_register(model):
     from prommis.produced_water.finishing import accounts as fin_acc
     from prommis.produced_water.finishing.finishing import K_FIT
     from prommis.produced_water.process import carbonation, waters
+    from prommis.produced_water.thermodynamics.li2co3_solubility import (
+        EXCESS_CARBONATE_MOL_KG,
+    )
 
     fs = model.fs
     job = model.unified_candidate
@@ -928,7 +932,7 @@ def input_register(model):
     add(
         "2.4 Carbonate (ePC-SAFT)",
         "Carbonation T / P / excess CO3",
-        f"{assumptions['carbonation_temperature_k'] - 273.15:.0f} C / {carbonation.PRESSURE_PA / 1e5:.1f} bar / {carbonation.EXCESS_CARBONATE_MOL_KG:.2f} mol/kg",
+        f"{assumptions['carbonation_temperature_k'] - 273.15:.0f} C / {carbonation.PRESSURE_PA / 1e5:.1f} bar / {EXCESS_CARBONATE_MOL_KG:.2f} mol/kg",
         "—",
         "Fixed thermodynamic",
         "70 C Li2CO3 precipitation SLE (Wang/Zhou ePC-SAFT fit)",

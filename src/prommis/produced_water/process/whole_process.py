@@ -168,7 +168,7 @@ def connect_liquor_to_carbonation(
     concentrate = fs.concentration.concentrate_state[0].flow_mol_comp
     for e, n in fs.carbonation.mixer.concentrate_state[0].flow_mol_comp.items():
         n.set_value(value(concentrate[e]))
-    downstream.initialize(fs, retained, recycle)
+    downstream.initialize(fs, recycle)
     return downstream.partition_cake(
         fs, liquor, cake_moisture, reference_case, mother_return, mother_return_fraction
     )

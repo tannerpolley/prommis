@@ -16,16 +16,17 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 from idaes.models.unit_models import Flash, HeatExchanger
 from idaes.models.unit_models.flash import FlashData
 from idaes.models.unit_models.heat_exchanger import HeatExchangerData
+from idaes.models.unit_models.separator import EnergySplittingType
 
 import pytest
 
 from prommis.produced_water import native_flowsheet as native
 from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.finishing.finishing import K_FIT
-from prommis.produced_water.native_properties import EpcsaftElectrolyteParameterBlock
+from prommis.produced_water.native_properties import electrolyte_properties
 
 pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
-pytest.importorskip("epcsaft")
+pytest.importorskip("epcsaft_pse")
 pytestmark = pytest.mark.skipif(
     "phase_outlet_map" not in FlashData.CONFIG,
     reason="requires configurable IDAES Flash outlets",
@@ -47,11 +48,12 @@ def test_flash_initialize_and_report(capsys):
         kcl=0.0002,
         extended_temperature=True,
     )
-    m.fs.params = EpcsaftElectrolyteParameterBlock(engine=engine, problem=problem)
+    m.fs.params = electrolyte_properties(engine, problem)
     m.fs.flash = f = Flash(
         property_package=m.fs.params,
         phase_outlet_map=native.PHASE_OUTLETS,
         energy_balance_type=EnergyBalanceType.none,
+        energy_split_basis=EnergySplittingType.none,
         has_heat_transfer=False,
         has_pressure_change=False,
     )
@@ -60,7 +62,7 @@ def test_flash_initialize_and_report(capsys):
     state.flow_mol_comp["chloride"].fix(0.015)
     state.flow_mol_comp["carbon"].fix(5.0051)
     state.temperature.fix(293.15)
-    state.pressure.fix(5)
+    state.pressure.fix(5e5)
     f.control_volume.properties_out[0].temperature.fix(293.15)
     assert_units_consistent(m)
     assert degrees_of_freedom(m) == 0
@@ -85,6 +87,42 @@ def test_flash_initialize_and_report(capsys):
 
 
 @pytest.mark.component
+@pytest.mark.parametrize(
+    ("temperature", "pressure", "reference"),
+    [
+        (293.15, 5e5, (0.9838110060030155, 56256.07978180148, 17.475538413446245)),
+        (
+            363.15,
+            102029.76465494183,
+            (1.7277746445825275, 53909.71434056247, 18.45587079463081),
+        ),
+    ],
+)
+def test_conserved_finishing_flash_anchors(temperature, pressure, reference):
+    from epcsaft.examples.li_bicarbonate.model import case
+
+    engine, problem = case(
+        temperature,
+        pressure,
+        interaction=K_FIT,
+        nacl=0.025,
+        kcl=0.0002,
+        extended_temperature=True,
+    )
+    m = pe.ConcreteModel()
+    m.fs = FlowsheetBlock(dynamic=False)
+    m.fs.props = electrolyte_properties(engine, problem)
+    m.fs.states = m.fs.props.build_state_block([0], has_phase_equilibrium=True)
+    state = m.fs.states[0]
+    state.initialize_state()
+    volume = m.fs.props.set_volume_basis(state)
+    solid = pe.value(state.flow_mol_phase_comp_true["Sol", "Li2CO3"])
+    assert (solid, pe.value(state.dens_mol_liq), volume) == pytest.approx(
+        reference, rel=1e-8
+    )
+
+
+@pytest.mark.component
 def test_heat_exchanger_on_liquid_states():
     # pylint: disable-next=import-error
     from epcsaft.examples.li_bicarbonate.model import case
@@ -99,9 +137,7 @@ def test_heat_exchanger_on_liquid_states():
         kcl=0.0002,
         extended_temperature=True,
     )
-    m.fs.params = params = EpcsaftElectrolyteParameterBlock(
-        engine=engine, problem=problem
-    )
+    m.fs.params = params = electrolyte_properties(engine, problem)
     m.fs.hx = hx = HeatExchanger(
         hot_side={"property_package": params},
         cold_side={"property_package": params},
@@ -114,8 +150,8 @@ def test_heat_exchanger_on_liquid_states():
         for k, amount in params.anchor.items():
             port.flow_mol_comp[0, k].fix(scale * amount)
         port.temperature.fix(temperature)
-        port.pressure.fix(1)
-    hx.overall_heat_transfer_coefficient.fix(1)
+        port.pressure.fix(1e5)
+    hx.overall_heat_transfer_coefficient.fix(1000)
     hx.area.fix(0.5)
     assert_units_consistent(m)
     assert degrees_of_freedom(m) == 0
@@ -124,7 +160,7 @@ def test_heat_exchanger_on_liquid_states():
 
     # Liquid only, at 4.18 MJ/(m3 K) over the inventory volume of each side.
     cp = 4.18e-3 * pe.value(params.vol_mol_liq)  # kJ/(mol K)
-    duty = pe.value(hx.heat_duty[0])
+    duty = pe.value(pe.units.convert(hx.heat_duty[0], to_units=pe.units.kW))
     for side, sign in ((hx.hot_side, -1), (hx.cold_side, 1)):
         inlet, outlet = side.properties_in[0], side.properties_out[0]
         flow = sum(pe.value(x) for x in inlet.flow_mol_comp.values())
@@ -186,10 +222,10 @@ def check_flash_balances(unit):
 @pytest.mark.parametrize(
     "scenario,expected",
     [
-        ("square", (26638.94, 99.993, 26.3, 92.01)),
-        ("optimum", (16052.79, 99.975, 100.0, 89.34)),
-        ("return", (15873.10, 99.975, 100.0, 90.69)),
-        ("custom", (8194.16, 99.976, 100.0, 96.63)),
+        ("square", (26638.88, 99.993, 26.3, 92.01)),
+        ("optimum", (16052.72, 99.975, 100.0, 89.34)),
+        ("return", (15873.034883, 99.975, 100.0, 90.69)),
+        ("custom", (8194.109258, 99.976, 100.0, 96.63)),
     ],
 )
 def test_full_plant(scenario, expected):

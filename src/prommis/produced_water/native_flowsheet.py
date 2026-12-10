@@ -15,6 +15,8 @@ are per unit batch rate; the finishing accounts scale them by the batches per
 hour.
 """
 
+from contextlib import contextmanager
+
 import pyomo.environ as pe
 from pyomo.network import Arc
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
@@ -30,21 +32,48 @@ from idaes.core.util.initialization import (
 from idaes.core.util.misc import add_object_reference
 from idaes.models.unit_models import Flash, HeatExchanger
 from idaes.models.unit_models.flash import FlashData
+from idaes.models.unit_models.separator import EnergySplittingType
 
 from prommis.produced_water.finishing.connections import connect, outlet, view
 from prommis.produced_water.native_properties import (
-    EpcsaftElectrolyteParameterBlock,
+    RATE,
+    electrolyte_properties,
     inventories,
     neutral_species,
+    set_finishing_state_bounds,
 )
 
 u = pe.units
-RATE = u.mol / u.s
 PHASE_OUTLETS = {"Liq": "liq_outlet", "Vap": "vap_outlet", "Sol": "sol_outlet"}
 # True when the installed IDAES Flash can route each phase to its own outlet.
 SUPPORTED = "phase_outlet_map" in FlashData.CONFIG
 # Liquor-to-liquor plate exchanger, kW/(m2 K).
 HEAT_TRANSFER_COEFFICIENT = 1
+
+
+@contextmanager
+def finishing_warm_start(fs):
+    """Let the native flash equilibrium equalities set vapor and solid amounts."""
+    bounds = []
+    for flash in (fs.bicarbonation, fs.decarbonation):
+        if isinstance(flash, FlashData):
+            cv = flash.control_volume
+            bounds.extend(
+                (amount, amount.lower)
+                for state in (cv.properties_in[0], cv.properties_out[0])
+                for (phase, _), amount in state.flow_mol_phase_comp_true.items()
+                if phase in ("Vap", "Sol") and amount.lb == 0
+            )
+    # During the solvent-loading jump these redundant bounds can drive Ipopt
+    # into restoration and off the declared phase branch. Density still
+    # requires the liquid bounds at every trial point.
+    try:
+        for amount, _ in bounds:
+            amount.setlb(None)
+        yield
+    finally:
+        for amount, lower in bounds:
+            amount.setlb(lower)
 
 
 def add_native_flash(fs, name, engine, problem, derivatives):
@@ -57,24 +86,27 @@ def add_native_flash(fs, name, engine, problem, derivatives):
     try:
         from epcsaft.examples.li_bicarbonate.model import CL, GAS, LI, NA, K, W
     except ModuleNotFoundError as exc:
-        if exc.name != "epcsaft":
+        if (exc.name or "").partition(".")[0] != "epcsaft":
             raise
         raise ModuleNotFoundError(
             "Install the lithium tutorial environment (lithium_setup.md)."
         ) from exc
 
-    params = EpcsaftElectrolyteParameterBlock(engine=engine, problem=problem)
+    params = electrolyte_properties(engine, problem, derivatives)
     fs.add_component(name + "_properties", params)
     flash = Flash(
         property_package=params,
         phase_outlet_map=PHASE_OUTLETS,
         energy_balance_type=EnergyBalanceType.none,
+        energy_split_basis=EnergySplittingType.none,
         has_heat_transfer=False,
         has_pressure_change=False,
     )
     fs.add_component(name, flash)
     inlet = flash.control_volume.properties_in[0]
     outlet_state = flash.control_volume.properties_out[0]
+    for state in (inlet, outlet_state):
+        set_finishing_state_bounds(state)
     add_object_reference(flash, "temperature", inlet.temperature)
     add_object_reference(flash, "pressure", inlet.pressure)
     flash.isothermal = pe.Constraint(expr=outlet_state.temperature == inlet.temperature)
@@ -89,7 +121,7 @@ def add_native_flash(fs, name, engine, problem, derivatives):
     else:
         flash.feed_mol_comp = pe.Var(
             engine.component_ids,
-            initialize=params.feed_start,
+            initialize=params.species_amounts(params.anchor.values()),
             bounds=(0, None),
             units=u.mol,
         )
@@ -161,13 +193,24 @@ def add_native_economizer(fs, liquor_species):
         cold_side={"property_package": cold_props},
         delta_temperature_callback=delta_temperature_chen_callback,
     )
-    hx.overall_heat_transfer_coefficient.fix(HEAT_TRANSFER_COEFFICIENT)
+    hx.overall_heat_transfer_coefficient.fix(
+        pe.value(
+            u.convert(
+                HEAT_TRANSFER_COEFFICIENT * u.kW / u.m**2 / u.K,
+                to_units=u.get_units(hx.overall_heat_transfer_coefficient),
+            )
+        )
+    )
     # Countercurrent approaches stay positive; effectiveness <= 0.97 keeps them
     # above about 1.5 K, so the bound only guards the Chen cube root.
     for var in (hx.delta_temperature_in, hx.delta_temperature_out):
         var.setlb(1e-3)
     hot_in, hot_out = hx.hot_side.properties_in, hx.hot_side.properties_out
     cold_in = hx.cold_side.properties_in
+    for side in (hx.hot_side, hx.cold_side):
+        for states in (side.properties_in, side.properties_out):
+            for state in states.values():
+                set_finishing_state_bounds(state)
     hx.effectiveness = pe.Var(fs.time, initialize=0.7, bounds=(0.01, 0.97))
     hx.effectiveness_eq = pe.Constraint(
         fs.time,

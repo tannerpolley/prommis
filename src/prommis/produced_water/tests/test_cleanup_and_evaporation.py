@@ -178,6 +178,7 @@ def test_matches_closed_form(case):
 @pytest.mark.component
 def test_upstream_flowsheet_runs_on_unit_train(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
+    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
     from prommis.produced_water import produced_water_flowsheet as plant
 

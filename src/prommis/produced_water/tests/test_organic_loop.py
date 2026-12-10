@@ -25,10 +25,7 @@ from prommis.solvent_extraction.solvent_extraction import SolventExtractionData
 def _engine(monkeypatch):
     pytest.importorskip("epcsaft.examples.li_bicarbonate.model")
     pytest.importorskip("epcsaft")
-    from idaes.models.unit_models.flash import FlashData
-
-    if "phase_outlet_map" not in FlashData.CONFIG:
-        pytest.importorskip("epcsaft_pse")
+    pytest.importorskip("epcsaft_pse")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
 
 
@@ -99,14 +96,14 @@ def test_optimum_organic_loop():
     fs = model.fs
     check_structure(fs)
     assert row["dof"] == degrees_of_freedom(model) == 10
-    assert round(row["total_usd_t"], 2) == 16052.79
+    assert round(row["total_usd_t"], 2) == 16052.72
     assert round(row["purity_pct"], 3) == 99.975
     assert round(row["Na_ppm"], 1) == 100.0
     assert round(row["overall_pct"], 2) == 89.34
     naoh, entrained = check_closure(fs)
     # The feasible-cost replay start reaches the same solvent loading in both IDAES paths.
-    assert naoh == pytest.approx(0.1025609393, rel=1e-8)
-    assert entrained == pytest.approx(1.053463e-4, rel=1e-6)
+    assert naoh == pytest.approx(0.102559791554, rel=1e-8)
+    assert entrained == pytest.approx(1.053451641807e-4, rel=1e-6)
     check_solvent_purchases(model)
 
 
@@ -119,7 +116,7 @@ def test_square_baseline_organic_loop():
     assert degrees_of_freedom(model) == 0
     row = plant.solve_system(model)
     check_structure(model.fs)
-    assert round(row["total_usd_t"], 2) == 26638.94
+    assert round(row["total_usd_t"], 2) == 26638.88
     assert round(row["purity_pct"], 3) == 99.993
     assert round(row["Na_ppm"], 1) == 26.3
     assert round(row["overall_pct"], 2) == 92.01
