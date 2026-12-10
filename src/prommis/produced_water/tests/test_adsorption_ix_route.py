@@ -12,7 +12,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from importlib.resources import files
-from math import pi
+from math import nextafter, pi
 from pathlib import Path
 from textwrap import dedent
 
@@ -961,7 +961,16 @@ def test_lithium_target_and_tenfold_scaling(live):
 
 @pytest.mark.component
 def test_carbonation_salt_guard_at_both_states(engine):
-    model, _, _ = attach_case(hardness=False, collected_na=0.38)
+    baseline, _, _ = attach_case(hardness=False)
+    carbon_water = value(baseline.fs.carbonation.water_molar_mass_kg)
+    concentrate_water_kg = (
+        value(baseline.fs.concentration.concentrate_state[0].flow_mol_comp["H2O"])
+        * carbon_water
+    )
+    model, _, _ = attach_case(
+        hardness=False,
+        collected_na=nextafter(6.0 * concentrate_water_kg - 0.07, 0.0),
+    )
     checks = [
         c
         for c in model.carbonation_applicability.checks
@@ -971,13 +980,13 @@ def test_carbonation_salt_guard_at_both_states(engine):
         "evaporator concentrate",
         "reactor mixed inlet",
     }
-    assert all(c.value == pytest.approx(6.0) and c.inside for c in checks)
+    assert all(c.value == 6.0 and c.inside for c in checks)
     with pytest.raises(MaterialApplicabilityError) as error:
-        attach_case(hardness=False, collected_na=0.3875)
+        attach_case(hardness=False, collected_na=6.1 * concentrate_water_kg - 0.07)
     assert error.value.applicability.checks[-1].basis == "evaporator concentrate"
     assert error.value.applicability.checks[-1].value == pytest.approx(6.1)
     mixed = model.fs.carbonation.mixer.mixed_state[0].flow_mol_comp
-    mixed["Cl"].set_value(6.1 * value(mixed["H2O"]) * WATER)
+    mixed["Cl"].set_value(6.1 * value(mixed["H2O"]) * carbon_water)
     with pytest.raises(MaterialApplicabilityError) as error:
         check_carbonation_domain(model.fs)
     assert error.value.applicability.checks[-1].basis == "reactor mixed inlet"
