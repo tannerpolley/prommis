@@ -11,12 +11,22 @@ import subprocess
 import sys
 from dataclasses import replace
 
-from pyomo.environ import ConcreteModel, SolverFactory, value
+from pyomo.environ import (
+    ConcreteModel,
+    SolverFactory,
+    TransformationFactory,
+    units,
+    value,
+)
+from pyomo.network import Arc
 from pyomo.util.check_units import assert_units_consistent
+
+from idaes.models.unit_models import Translator
 
 import pytest
 
 from prommis.produced_water.extraction import hbta_topo_route as hbta
+from prommis.produced_water.process.plant_duties import UTILITY_UNITS, value_unit
 from prommis.produced_water.process.routes import MaterialApplicabilityError
 from prommis.produced_water.process.waters import WATER_MOLAR_MASS_KG, BrineFeed
 from prommis.produced_water.process.whole_process import qualify_liquor
@@ -128,7 +138,32 @@ def test_live_cascade_and_public_handoff(fraction):
     raw_l_h = 1234.5
     model = ConcreteModel()
     route = hbta.HBTATOPORoute(replay=hbta.REPLAY, service_fraction=fraction)
-    recovery = route.build(model, BrineFeed.from_site("MS2"), raw_l_h=raw_l_h)
+    qualification = {
+        "passed": True,
+        "receiving_use": "industrial reuse",
+        "quality_evidence": "receiving-use assay",
+    }
+    recovery = route.build(
+        model,
+        BrineFeed.from_site("MS2"),
+        raw_l_h=raw_l_h,
+        unit_prices={"TOPO": 200.0},
+        **(
+            dict(
+                qualification=qualification,
+                period_h=8.0,
+                requested_offtake_m3=5.0,
+                unit_value_usd_m3=2.50,
+                host_paid=True,
+            )
+            if fraction
+            else {}
+        ),
+    )
+    if fraction:
+        _assert_qualified_host_reuse(model.water_service, qualification)
+    else:
+        _assert_plant_accounts(recovery)
     assert_units_consistent(model)
     fs = model.fs.hbta_recovery
     assert value(fs.li_extraction_fraction) == pytest.approx(
@@ -196,3 +231,89 @@ def test_live_cascade_and_public_handoff(fraction):
         ) / raw_l_h == pytest.approx(
             model.water_allocation["sx"]["aqueous_mol"][e], rel=1e-15, abs=0
         )
+    if fraction:
+        assert not any(k.startswith("softening_") for k in recovery.costing.purchases)
+        assert value(recovery.duties["sludge"].quantity) == pytest.approx(
+            373.522, rel=1e-5
+        )
+        assert value(recovery.duties["fresh_water"].quantity) == pytest.approx(
+            0.075198, rel=1e-5
+        )
+    else:
+        _assert_strip_boundary(model.fs, recovery)
+
+
+def _assert_qualified_host_reuse(service, qualification):
+    # The retained washed volume is 1.01523 L/raw L, of which 40% goes to reuse.
+    available_m3 = 1.01523 * 0.40 * 1234.5 * 8 / 1000
+    assert service["period_h"] == 8
+    assert service["receiving_use_qualification"] == qualification
+    assert service["treatment_payer"] == "host"
+    assert service["qualified_m3"] == pytest.approx(available_m3, abs=2e-5)
+    assert service["requested_eligible_offtake_m3"] == 5
+    assert service["credited_m3"] == pytest.approx(available_m3, abs=2e-5)
+    assert service["credit_usd"] == pytest.approx(available_m3 * 2.50, abs=5e-5)
+    assert service["gross_treatment_kg"]["sludge"] == pytest.approx(
+        373.522 * 8, rel=1e-5
+    )
+
+
+def _assert_plant_accounts(recovery):
+    purchases = recovery.costing.purchases
+    assert purchases.keys() == {
+        "HBTA",
+        "TOPO",
+        "diluent",
+        "softening_NaOH",
+        "softening_Na2CO3",
+        "softening_HCl31",
+        "softening_sludge",
+        "scrub_HCl31",
+        "strip_HCl31",
+        "saponification_NaOH",
+    }
+    assert value(
+        units.convert(purchases["HBTA"].rate, to_units=units.kg / units.hr)
+    ) == pytest.approx(1.27951, rel=1e-5)
+    sludge = purchases["softening_sludge"]
+    assert sludge.classification == "waste"
+    assert value(
+        units.convert(sludge.rate, to_units=units.kg / units.hr)
+    ) == pytest.approx(373.522, rel=1e-5)
+    assert purchases["HBTA"].price is None
+    assert value(purchases["TOPO"].price) == 200.0
+    fill = recovery.costing.first_fill
+    assert fill.keys() == {"HBTA", "TOPO", "diluent"}
+    assert value(fill["HBTA"].mass_kg) == pytest.approx(59.6149, rel=1e-5)
+    assert fill["HBTA"].price_usd_kg is None
+    assert fill["TOPO"].price_usd_kg == 200.0
+    utilities = {
+        k: value(value_unit(recovery.duties[k], unit))
+        for k, unit in UTILITY_UNITS.items()
+    }
+    assert utilities["power"] == pytest.approx(
+        sum(
+            value(duty.quantity)
+            for k, duty in recovery.duties.items()
+            if k.endswith("_contact_power")
+        )
+    )
+    assert utilities["power"] > 0
+    assert utilities["heat"] == 0
+    assert utilities["fresh_water"] == pytest.approx(
+        1234.5 * (0.101523 + 10.748955329131519 * WATER_MOLAR_MASS_KG) / 1000,
+        rel=1e-5,
+    )
+
+
+def _assert_strip_boundary(fs, recovery):
+    outlet = fs.strip_liquid.outlet
+    assert outlet is recovery.liquor_port
+    assert outlet is fs.hbta_recovery.strip_liquid.outlet
+    properties = fs.hbta_recovery.handoff_properties
+    fs.receiver = Translator(
+        inlet_property_package=properties, outlet_property_package=properties
+    )
+    fs.strip_handoff = Arc(source=outlet, destination=fs.receiver.inlet)
+    TransformationFactory("network.expand_arcs").apply_to(fs)
+    assert fs.strip_handoff.expanded_block.flow_mol_comp_equality[0, "Li"].equality

@@ -278,19 +278,19 @@ class Equipment:
 
 @dataclass(frozen=True)
 class Purchase:
-    """Unit-bearing hourly rate and purchase price, classified for plant overhead."""
+    """Unit-bearing hourly rate and optional price, classified for plant overhead."""
 
     rate: NumericValue
-    price: NumericValue
+    price: NumericValue | None
     classification: Literal["chemical", "waste"] = "chemical"
 
 
 @dataclass(frozen=True)
 class FirstFill:
-    """Initial stock in kg and price in USD_2023/kg."""
+    """Initial stock in kg and optional price in USD_2023/kg."""
 
     mass_kg: NumericValue | float
-    price_usd_kg: NumericValue | float
+    price_usd_kg: NumericValue | float | None
 
 
 @dataclass(frozen=True)
@@ -320,6 +320,7 @@ class RecoveryBuild:
     initialize: Callable[[], None] | None = None
     initialize_costing: Callable[[], None] | None = None
     optimize: Callable[[ConcreteModel, Callable], dict] | None = None
+    liquor_port: Port | None = None
 
 
 class RecoveryRoute(Protocol):

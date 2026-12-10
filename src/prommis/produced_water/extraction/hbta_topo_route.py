@@ -18,8 +18,10 @@ from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.routes import (
     DomainCheck,
+    FirstFill,
     LiquorState,
     MaterialApplicabilityError,
+    Purchase,
     RecoveryBuild,
     RecoveryCosting,
     RouteApplicability,
@@ -29,6 +31,7 @@ from prommis.produced_water.process.routes import (
 )
 from prommis.produced_water.process.softening import (
     soften_water,
+    softening_prices,
     split_washed,
     water_service_accounts,
 )
@@ -327,8 +330,26 @@ class HBTATOPORoute:
             soda_multiple=recipe.soda_multiple,
         )
 
-    def build(self, model, feed, *, raw_l_h, square=False, square_solver=None):
-        """Build the fixed-control recovery and return its public strip-liquor state."""
+    def build(
+        self,
+        model,
+        feed,
+        *,
+        raw_l_h,
+        square=False,
+        square_solver=None,
+        period_h=1.0,
+        requested_offtake_m3=0.0,
+        unit_value_usd_m3=0.0,
+        qualification=None,
+        host_paid=False,
+        unit_prices=None,
+    ):
+        """Build recovery and book reuse over the requested accounting period.
+
+        Purchase and utility rates remain hourly. Plant purchase prices override
+        screening defaults in USD_2023/kg and supply solvent prices by name.
+        """
         assessment = self.screen(feed)
         if assessment.projection is None:
             raise MaterialApplicabilityError(assessment)
@@ -356,7 +377,14 @@ class HBTATOPORoute:
         model.softening = washed
         model.water_allocation = allocation
         model.water_service = water_service_accounts(
-            washed, allocation["water_service"], raw_l_h=raw_l_h
+            washed,
+            allocation["water_service"],
+            raw_l_h=raw_l_h,
+            period_h=period_h,
+            requested_offtake_m3=requested_offtake_m3,
+            unit_value_usd_m3=unit_value_usd_m3,
+            qualification=qualification,
+            host_paid=host_paid,
         )
         contacts = chemistry.build_cascade(model, _aqueous_state(sx), self.recipe)
         model.fs.washed_feed_l_per_raw_l.set_value(sx["feed_l"])
@@ -370,7 +398,9 @@ class HBTATOPORoute:
         model.hbta_stage_errors_mol_l = chemistry.certify_cascade(
             model, self.recipe, contacts
         )
-        return _connect_recovery(model.fs, self.recipe, assessment, raw_l_h)
+        return _connect_recovery(
+            model.fs, self.recipe, assessment, raw_l_h, unit_prices or {}
+        )
 
 
 AQUEOUS_LABELS = {
@@ -416,7 +446,7 @@ def _check_washed(washed, reference):
         raise ValueError(f"Live conditioning differs from the MS-2 replay: {failures}")
 
 
-def _connect_recovery(fs, recipe, assessment, raw_l_h):
+def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
     """Attach fixed-fraction scrub and strip, acid split, and the public liquor translator."""
     from pyomo.contrib.incidence_analysis import solve_strongly_connected_components
     from pyomo.environ import (
@@ -432,6 +462,7 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h):
     from pyomo.util.subsystems import TemporarySubsystemManager
 
     from idaes.core import MomentumBalanceType
+    from idaes.core.util.misc import add_object_reference
     from idaes.models.unit_models import Separator, Translator
     from idaes.models.unit_models.separator import EnergySplittingType, SplittingType
 
@@ -441,7 +472,9 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h):
         hydraulics,
         load_screening_cost_assumptions,
         mixing_time_h,
+        usd_per,
     )
+    from prommis.produced_water.process.design import MASS_KG_PER_MOL
     from prommis.produced_water.process.strip_and_carbonation import (
         fixed_fraction_strip,
     )
@@ -534,6 +567,7 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h):
         inlet_property_package=recovery.acid_properties,
         outlet_property_package=recovery.handoff_properties,
     )
+    add_object_reference(fs, "strip_liquid", translator)
     translator.feed = Arc(source=acid_split.liquor, destination=translator.inlet)
     output = translator.properties_out[0].flow_mol_comp
     translator.mapping = Constraint(
@@ -643,6 +677,41 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h):
         "TOPO": recipe.extractant_mol_l,
         "diluent": fs.boundary["diluent"] / recipe.organic_to_aqueous_ratio,
     }
+    makeup_kg_h = {s: n * raw_l_h * mass[s] for s, n in makeup.items()}
+    fill_kg = {
+        s: 1000 * sum(volumes.values()) * n * mass[s] for s, n in initial.items()
+    }
+    service = fs.model().water_service
+    period = service["period_h"]
+    treatment_kg_h = {k: n / period for k, n in service["gross_treatment_kg"].items()}
+    wash_mol_h = service["wash_water_mol"] / period
+    project_treatment = service["treatment_payer"] == "project"
+    # Use nominal strip water and charge cake-wash water to the treatment payer.
+    fresh_water = liquor.volume_m3_h
+    if project_treatment:
+        fresh_water += wash_mol_h * brines.WATER_MOLAR_MASS_KG / 1000
+    # Strip neutralization belongs to the downstream liquor cleanup.
+    rates = makeup_kg_h | {
+        "scrub_HCl31": acid * raw_l_h * MASS_KG_PER_MOL["HCl31"],
+        "strip_HCl31": liquor.species_mol_h["Cl"] * MASS_KG_PER_MOL["HCl31"],
+        "saponification_NaOH": saponification * raw_l_h * MASS_KG_PER_MOL["NaOH"],
+    }
+    treatment_prices = softening_prices()
+    if project_treatment:
+        rates.update(
+            {k: n for k, n in treatment_kg_h.items() if k != "sludge"},
+            softening_sludge=treatment_kg_h["sludge"],
+        )
+    prices = (
+        treatment_prices
+        | {
+            "softening_sludge": treatment_prices["sludge"],
+            "scrub_HCl31": screening.hcl_31pct_solution_price,
+            "strip_HCl31": screening.hcl_31pct_solution_price,
+            "saponification_NaOH": screening.naoh_price,
+        }
+        | unit_prices
+    )
     recovery.unquantified_water_transfers = (
         "recovered_acid_water",
         "scrub_dilution",
@@ -651,7 +720,22 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h):
     return RecoveryBuild(
         applicability=assessment,
         liquor=liquor,
+        liquor_port=translator.outlet,
+        unit_prices=unit_prices,
         costing=RecoveryCosting(
+            purchases={
+                k: Purchase(
+                    n * units.kg / units.hr,
+                    (
+                        price * usd_per(units.kg)
+                        if (price := prices.get(k)) is not None
+                        else None
+                    ),
+                    "waste" if k == "softening_sludge" else "chemical",
+                )
+                for k, n in rates.items()
+            },
+            first_fill={k: FirstFill(n, prices.get(k)) for k, n in fill_kg.items()},
             working_volumes_m3=volumes,
             aqueous_dissolution_kg_h={"HBTA": dissolved * raw_l_h * mass["HBTA"]},
         ),
@@ -676,23 +760,19 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h):
         },
         duties={
             **power,
+            "power": UtilityDuty(sum(d.quantity for d in power.values()), units.kW),
+            "heat": UtilityDuty(0.0, units.MJ / units.hr),
+            "fresh_water": UtilityDuty(fresh_water, units.m**3 / units.hr),
             **{
-                f"{s}_makeup": UtilityDuty(n * raw_l_h * mass[s], units.kg / units.hr)
-                for s, n in makeup.items()
+                f"{s}_makeup": UtilityDuty(n, units.kg / units.hr)
+                for s, n in makeup_kg_h.items()
             },
-            **{
-                f"{s}_first_fill": UtilityDuty(
-                    1000 * sum(volumes.values()) * n * mass[s], units.kg
-                )
-                for s, n in initial.items()
-            },
+            **{f"{s}_first_fill": UtilityDuty(n, units.kg) for s, n in fill_kg.items()},
             **{
                 k: UtilityDuty(n, units.kg / units.hr)
-                for k, n in fs.model().water_service["gross_treatment_kg"].items()
+                for k, n in treatment_kg_h.items()
             },
-            "softening_wash_water": UtilityDuty(
-                fs.model().water_service["wash_water_mol"], units.mol / units.hr
-            ),
+            "softening_wash_water": UtilityDuty(wash_mol_h, units.mol / units.hr),
             "scrub_hcl": UtilityDuty(acid * raw_l_h, units.mol / units.hr),
             "strip_gross_hcl": UtilityDuty(
                 recovery.gross_hcl_mol * raw_l_h, units.mol / units.hr
