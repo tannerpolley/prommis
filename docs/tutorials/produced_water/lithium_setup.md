@@ -6,15 +6,15 @@ The staged API and visualization helpers live in `prommis.produced_water.produce
 
 ## Environment (64-bit Windows or Linux)
 
-Public `epcsaft` 0.2.1 packages ship for `linux-64` and `win-64`. On macOS, use an x86-64 Linux VM, Linux container (`linux/amd64`), or a remote Linux host, and follow the Linux steps there.
+Public `epcsaft` 0.2.2 packages ship for `linux-64` and `win-64`. On macOS, use an x86-64 Linux VM, Linux container (`linux/amd64`), or a remote Linux host, and follow the Linux steps there.
 
-Use Python 3.13. The native flowsheet needs only `epcsaft >= 0.2.1`, IDAES and PrOMMiS; `epcsaft-pse` is required only with released `idaes-pse` (see below). From a Miniforge prompt in the root of the PrOMMiS Git checkout, run:
+Use Python 3.13. Both IDAES paths use `epcsaft` 0.2.2 and `epcsaft-pse` 0.3.0. From a Miniforge prompt in the root of the PrOMMiS Git checkout, run:
 
 ```sh
-conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.1
+conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.2
 conda env config vars set -n prommis-lithium PYTHONUTF8=1
 conda activate prommis-lithium
-pip install -e . "watertap>=1.8,<1.9" jupyterlab
+pip install -e . "epcsaft-pse==0.3.0" "watertap>=1.8,<1.9" jupyterlab
 idaes get-extensions
 ```
 
@@ -37,15 +37,15 @@ jupyter nbconvert --to notebook --execute --inplace lithium_produced_water_solve
 
 ## Native IDAES unit models
 
-On the native path, the 24-unit flowsheet holds every ePC-SAFT equilibrium in a native IDAES property or reaction package, with no `EpcsaftBlock`:
+On the native path, IDAES units use property and reaction packages for the 24-unit flowsheet. The shared `epcsaft-pse` property package uses `EpcsaftBlock` internally to evaluate equilibrium and liquid density.
 
 | Unit | Unit model | ePC-SAFT package |
 | :--- | :--- | :--- |
 | Extraction | PrOMMiS `SolventExtraction` | heterogeneous reaction package `EpcsaftExtractionReactions` |
-| Carbonation (solid-liquid) | IDAES `Flash` | `EpcsaftCarbonationParameterBlock` |
-| Bicarbonation (three-phase) | IDAES `Flash` | `EpcsaftElectrolyteParameterBlock` |
-| Decarbonation (three-phase) | IDAES `Flash` | `EpcsaftElectrolyteParameterBlock` |
-| Economizer | IDAES `HeatExchanger` | `EpcsaftElectrolyteParameterBlock` (liquid only) |
+| Carbonation (solid-liquid) | IDAES `Flash` | `ConservedEquilibriumParameterBlock` (SLE) |
+| Bicarbonation (three-phase) | IDAES `Flash` | `ConservedEquilibriumParameterBlock` (VLSE) |
+| Decarbonation (three-phase) | IDAES `Flash` | `ConservedEquilibriumParameterBlock` (VLSE) |
+| Economizer | IDAES `HeatExchanger` | `ConservedEquilibriumParameterBlock` (liquid states with sensible enthalpy) |
 
 The three flashes route their phases to separate outlets with the `Flash` option `phase_outlet_map`, which released `idaes-pse` 2.13.0 does not provide. To use it, put a checkout of the `idaes-pse` branch `feat/multiphase-flash-routing` first on `PYTHONPATH` and start Jupyter from the same shell:
 
@@ -57,12 +57,12 @@ cd docs/tutorials/produced_water
 jupyter lab
 ```
 
-The check prints `True` when the branch is active, and `epcsaft >= 0.2.1` alone then runs the entire flowsheet.
+The check prints `True` when the branch is active.
 
 ### Released idaes-pse
 
-Without the branch, the flowsheet builds carbonation from the PrOMMiS `Precipitator`, and the finishing train from the PrOMMiS `ReactiveElectrolyteFlash` and `SensibleEconomizer` units, and reaches the same costs, product grade and recovery. `ReactiveElectrolyteFlash` also needs `epcsaft-pse`:
+With released IDAES 2.13.0, the PrOMMiS `Precipitator` takes its phase split from the conserved SLE property package. Finishing uses the PrOMMiS `ReactiveElectrolyteFlash` with the shared conserved VLSE property package and the `SensibleEconomizer`. Use the same Miniforge environment with `epcsaft=0.2.2`, leave the IDAES checkout off `PYTHONPATH`, and install the released IDAES and property packages.
 
 ```sh
-pip install "epcsaft-pse==0.2.0"
+pip install "idaes-pse==2.13.0" "epcsaft-pse==0.3.0"
 ```

@@ -33,6 +33,7 @@ from idaes.models.unit_models.separator import EnergySplittingType, SplittingTyp
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
 from prommis.produced_water.extraction import stage
+from prommis.produced_water.native_flowsheet import finishing_warm_start
 from prommis.produced_water.process import costing
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import strip_and_carbonation as downstream
@@ -458,7 +459,8 @@ def optimize(model, solve_system):
     ratio.fix(seed_ratio)
     cost_limit = None
     try:
-        solve_system(model)
+        with finishing_warm_start(model.fs):
+            solve_system(model)
         cost_limit = pe.value(model.obj)
     except (RuntimeError, ValueError) as exc:
         for var, value in start:

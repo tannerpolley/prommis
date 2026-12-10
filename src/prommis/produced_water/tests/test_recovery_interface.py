@@ -124,10 +124,7 @@ class SyntheticRecovery:
 )
 def test_route_composition_and_costs(builder, capacity):
     pytest.importorskip("epcsaft")
-    from idaes.models.unit_models.flash import FlashData
-
-    if builder is plant.build and "phase_outlet_map" not in FlashData.CONFIG:
-        pytest.importorskip("epcsaft_pse")
+    pytest.importorskip("epcsaft_pse")
     model, route = pe.ConcreteModel(), SyntheticRecovery()
     feed = plant.BrineFeed.from_site()
     assert builder(model, brine=feed, route=route, capacity_m3_h=capacity) is model
@@ -260,12 +257,9 @@ def test_recovery_adapter_requires_potassium_evidence():
 @pytest.mark.component
 def test_finishing_residual_normalizes_only_at_integrated_report():
     pytest.importorskip("epcsaft")
-    from idaes.models.unit_models.flash import FlashData
-
+    pytest.importorskip("epcsaft_pse")
     from prommis.produced_water.finishing.finishing import failed_checks
 
-    if "phase_outlet_map" not in FlashData.CONFIG:
-        pytest.importorskip("epcsaft_pse")
     changes = {}
     for capacity in (100, 1000):
         model = plant.build(route=SyntheticRecovery(), capacity_m3_h=capacity)
@@ -313,6 +307,7 @@ def test_finishing_residual_normalizes_only_at_integrated_report():
 @pytest.mark.parametrize("missing", [(), ("Mg",), ("Ca", "Sr")])
 def test_custom_liquor_and_supported_ions_without_replay(monkeypatch, missing):
     pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
     forbid_mars_hill_results(monkeypatch)
     site = plant.BrineFeed.from_site()
     feed = replace(
@@ -321,14 +316,7 @@ def test_custom_liquor_and_supported_ions_without_replay(monkeypatch, missing):
         water_kg_per_l=0.95,
         ions_mg_l=site.ions_mg_l | dict.fromkeys(missing, 0.0),
     )
-    if missing:
-        builder = plant.build_upstream
-    else:
-        from idaes.models.unit_models.flash import FlashData
-
-        if "phase_outlet_map" not in FlashData.CONFIG:
-            pytest.importorskip("epcsaft_pse")
-        builder = plant.build
+    builder = plant.build_upstream if missing else plant.build
     model = builder(brine=feed, route=feeds.D2Route(physical_water=True))
     fs = model.fs
     recovery = model.recovery
@@ -386,6 +374,7 @@ def forbid_mars_hill_results(monkeypatch):
 @pytest.mark.component
 def test_held_route_retains_strontium_without_figiel_packet(monkeypatch):
     pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
     # Held fig7_exchange_start0.json, Li/Mg/Ca fit with the tied Ca/Sr constants.
     fit = (6.134910346779055, 5.749823735306671, 4.821512259266022)
 
@@ -420,6 +409,7 @@ def test_held_route_retains_strontium_without_figiel_packet(monkeypatch):
 )
 def test_d2_operating_overrides_change_live_equations(options):
     pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
     model = plant.build_upstream(route=feeds.D2Route(**options))
     fs, recovery = model.fs, model.recovery
     strip = fs.strip
@@ -579,6 +569,7 @@ def check_solvent_purchases(model):
 @pytest.mark.component
 def test_explicit_d2_route_applies_plant_unit_price_overrides():
     pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
     from idaes.models.unit_models.flash import FlashData
 
     builders = [plant.build_upstream]

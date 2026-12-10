@@ -54,8 +54,7 @@ Target product purity                                         >= 99.5    :math:`
 Target product sodium impurity                                < 100      :math:`\text{ppm}`
 ============================================================= ========== ====================
 
-Live solves require ``epcsaft >= 0.2.1``. The finishing fallback for released IDAES
-2.13 also requires ``epcsaft-pse``. See
+The integrated plant requires ``epcsaft 0.2.2`` and ``epcsaft-pse 0.3.0``. See
 ``docs/tutorials/produced_water/lithium_setup.md``.
 """
 

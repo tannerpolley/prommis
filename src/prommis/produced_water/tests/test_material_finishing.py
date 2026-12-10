@@ -6,6 +6,8 @@
 #####################################################################################################
 """Material-boundary checks on independent hourly cake and liquor inventories."""
 
+import subprocess
+import sys
 from dataclasses import replace
 
 import pyomo.environ as pe
@@ -69,6 +71,42 @@ def _cake():
     return CrudeCakeState(
         100, 100 * 0.105 / 0.895, {"Na": 0.25, "Cl": 0.20, "Li": 0.5}, {}, 1200
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("block_engine", [True, False])
+def test_missing_equilibrium_dependencies_fail_at_build(block_engine):
+    if not block_engine:
+        pytest.importorskip("epcsaft")
+    script = """
+import runpy
+import sys
+
+sys.modules["epcsaft_pse"] = None
+if sys.argv[2] == "True":
+    sys.modules["epcsaft"] = None
+
+from prommis.produced_water import attach_finishing
+
+fixtures = runpy.run_path(sys.argv[1])
+for build in (
+    lambda: fixtures["_attach"](fixtures["_liquor"](), 0.8),
+    lambda: attach_finishing(cake=fixtures["_cake"]()),
+):
+    try:
+        build()
+    except ModuleNotFoundError as error:
+        assert "lithium tutorial environment" in str(error) or "epcsaft-pse" in str(error)
+    else:
+        raise AssertionError("The model accepted an unavailable equilibrium backend")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, __file__, str(block_engine)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def _attach(liquor, target, *, model=None, equipment=None, **kwargs):

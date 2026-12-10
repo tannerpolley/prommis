@@ -15,6 +15,8 @@ are per unit batch rate; the finishing accounts scale them by the batches per
 hour.
 """
 
+from contextlib import contextmanager
+
 import pyomo.environ as pe
 from pyomo.network import Arc
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
@@ -47,6 +49,31 @@ PHASE_OUTLETS = {"Liq": "liq_outlet", "Vap": "vap_outlet", "Sol": "sol_outlet"}
 SUPPORTED = "phase_outlet_map" in FlashData.CONFIG
 # Liquor-to-liquor plate exchanger, kW/(m2 K).
 HEAT_TRANSFER_COEFFICIENT = 1
+
+
+@contextmanager
+def finishing_warm_start(fs):
+    """Let the native flash equilibrium equalities set vapor and solid amounts."""
+    bounds = []
+    for flash in (fs.bicarbonation, fs.decarbonation):
+        if isinstance(flash, FlashData):
+            cv = flash.control_volume
+            bounds.extend(
+                (amount, amount.lower)
+                for state in (cv.properties_in[0], cv.properties_out[0])
+                for (phase, _), amount in state.flow_mol_phase_comp_true.items()
+                if phase in ("Vap", "Sol") and amount.lb == 0
+            )
+    # During the solvent-loading jump these redundant bounds can drive Ipopt
+    # into restoration and off the declared phase branch. Density still
+    # requires the liquid bounds at every trial point.
+    try:
+        for amount, _ in bounds:
+            amount.setlb(None)
+        yield
+    finally:
+        for amount, lower in bounds:
+            amount.setlb(lower)
 
 
 def add_native_flash(fs, name, engine, problem, derivatives):
