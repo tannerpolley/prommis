@@ -437,7 +437,7 @@ STAFF_PER_SHIFT = {
 }
 
 
-def attach_levelized(model, obj):
+def attach_levelized(model, obj, *, crude_dryer):
     from prommis.produced_water.process import plant_duties
 
     soda, sludge, *_ = SOURCED
@@ -459,7 +459,7 @@ def attach_levelized(model, obj):
     if frozen:
         for key in ("mvr_configuration", "dryer_configuration"):
             scenario[key] = frozen[key]
-    inputs = plant_duties.build(model, scenario)
+    inputs = plant_duties.build(model, scenario, crude_dryer=crude_dryer)
     if frozen:
         # Keep actual duties live for the overload report, and cost the charged
         # hardware. A limiting duty must not suppress a closed chemistry result.

@@ -24,6 +24,7 @@ def finishing_flowsheet(model=None):
     """Return ``model`` (a new one if omitted) with a steady-state ``fs``."""
     if model is None:
         model = pe.ConcreteModel()
+    if model.component("fs") is None:
         model.fs = FlowsheetBlock(dynamic=False)
     return model
 

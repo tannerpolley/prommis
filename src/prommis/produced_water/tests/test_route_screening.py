@@ -243,6 +243,42 @@ from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import OutsideDomain
 from prommis.produced_water.process.feeds import D2Route
 
+from idaes.core import FlowsheetBlock
+from prommis.produced_water import (
+    CrudeCakeState, LiquorState, attach_finishing, connect_liquor_to_carbonation,
+    FinishingSettings, MaterialApplicabilityError, ReturnDestination, qualify_liquor,
+)
+from prommis.produced_water.process.design import case_assumptions
+from dataclasses import replace
+
+liquor = LiquorState(
+    500_000, dict(Li=6000, Na=9000, H=1000, Cl=16000), 9, 298, 101325,
+    100_000, "synthetic chloride", ("Ca", "Mg", "Sr", "C", "K"),
+)
+settings = case_assumptions("base")
+assert qualify_liquor(liquor, settings).disposition == "inside_domain"
+rejected = replace(liquor, absent_species=())
+assessment = qualify_liquor(rejected, settings)
+assert assessment.disposition == "data_limited"
+m = pe.ConcreteModel()
+m.fs = FlowsheetBlock(dynamic=False)
+try:
+    connect_liquor_to_carbonation(m.fs, rejected, settings)
+except MaterialApplicabilityError as exc:
+    assert exc.applicability == assessment
+else:
+    raise AssertionError("Expected material preflight refusal")
+for construct in (
+    lambda: connect_liquor_to_carbonation(m.fs, liquor, settings),
+    lambda: attach_finishing(cake=CrudeCakeState(100, 11, {"Na": 0.25}, {}, 0)),
+):
+    try:
+        construct()
+    except ModuleNotFoundError as exc:
+        assert "lithium_setup.md" in str(exc)
+    else:
+        raise AssertionError("Expected actionable missing dependency at EOS construction")
+
 def fail_solver(*args, **kwargs):
     raise AssertionError("A rejected feed reached the solver")
 pe.SolverFactory = fail_solver

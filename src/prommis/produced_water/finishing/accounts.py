@@ -41,7 +41,7 @@ BASE_STEAM = 1000 * LATENT * 5.23 / (1.037 * 1055.05585262 * 0.80)
 
 def costing(
     fs,
-    feed_t_y,
+    feed,
     dry,
     liquid,
     purge,
@@ -55,8 +55,10 @@ def costing(
     th,
     pc,
     ph,
-    wash_ratio=0.25,
+    retained_cake_water_kg_h=0.0,
     unit_prices=None,
+    *,
+    effluent_bleed,
 ):
     """Size finishing equipment and register 2023 USD accounts with PrOMMiS."""
     fs.finishing_costing = REECosting(
@@ -70,7 +72,6 @@ def costing(
     for role in plant.operators_per_shift:
         plant.operators_per_shift[role].set_value(int(role == "operator"))
     steam = BASE_STEAM
-    feed = feed_t_y * 1000 / HOURS
     hx = fs.economizer
     exchanger = isinstance(hx, HeatExchangerData)
     if exchanger:
@@ -92,12 +93,15 @@ def costing(
     compressor_kw = (
         (recycle_co2 + makeup_co2) / 44.01 * 8.314 * 298 * log(pc / ph) / (0.70 * 3600)
     )
-    wash = wash_ratio * feed / 1000
-    wet_cake_water = dry * 0.105 / 0.895
+    wash = fs.hot_wash.wash_water_kg_h[0] / (u.kg / u.hr) / 1000
+    wet_cake_water = fs.product_handling.costing_water_kg_h
     sensible = liquid * 1000 * 0.00418 * (th - tc)
     decomposition = gross_co2 / 44.01 * 50  # MJ/kmol CO2 released
     stripper = sensible - recovered + decomposition
-    dryer = wet_cake_water * (317.5 / 136.1) * LATENT
+    plant.dryer_duty_MJ_h = pe.Expression(
+        expr=wet_cake_water * (317.5 / 136.1) * LATENT
+    )
+    dryer = plant.dryer_duty_MJ_h
     wash_heat = wash * 1000 * 0.00418 * (70 - 25)
     # Reflux condensed overhead; dryer evaporation is made up with DI water.
     hot_vapor = vapor_water
@@ -116,7 +120,12 @@ def costing(
     bed = liquid / 10  # m3, 10 bed volumes/h, duty + regenerating spare
     carbon = liquid / 12
     regen_m3_h = bed / 72  # one bed regenerated per 72 operating hours
-    di = wash + purge + wet_cake_water / 1000 + 5 * regen_m3_h
+    di = (
+        wash
+        + purge
+        + (wet_cake_water - retained_cake_water_kg_h) / 1000
+        + 5 * regen_m3_h
+    )
     # Small pressure drop pumps, three transfers, 2 bar each.
     pumps = liquid * 3 * 2e5 / (3600 * 0.70 * 1000)
     equipment = []
@@ -263,7 +272,7 @@ def costing(
             u.kg,
             prices.get("NaOH regeneration", purchase_price("NaOH", prices)),
         ),
-        "Aqueous effluent": (purge + wash + 5 * regen_m3_h, u.m**3, 2),
+        "Aqueous effluent": (effluent_bleed + wash + 5 * regen_m3_h, u.m**3, 2),
         "Filter media and bags": (dry / 1000, u.tonne, 12),
     }
     for name, (demand, basis, price) in purchases.items():

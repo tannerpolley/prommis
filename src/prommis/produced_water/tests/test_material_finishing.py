@@ -1,0 +1,442 @@
+#####################################################################################################
+# “PrOMMiS” was produced under the DOE Process Optimization and Modeling for Minerals Sustainability
+# (“PrOMMiS”) initiative, and is copyright (c) 2023-2026 by the software owners: The Regents of the
+# University of California, through Lawrence Berkeley National Laboratory, et al. All rights reserved.
+# Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
+#####################################################################################################
+"""Material-boundary checks on independent hourly cake and liquor inventories."""
+
+from dataclasses import replace
+
+import pyomo.environ as pe
+from pyomo.network import Port
+from pyomo.util.calc_var_value import calculate_variable_from_constraint
+from pyomo.util.check_units import assert_units_consistent
+
+from idaes.core import FlowsheetBlock
+from idaes.core.util.model_statistics import degrees_of_freedom
+from idaes.models.unit_models.flash import FlashData
+
+import pytest
+
+from prommis.produced_water import (
+    CrudeCakeState,
+    FinishingSettings,
+    LiquorState,
+    MaterialApplicabilityError,
+    ReturnDestination,
+    attach_finishing,
+    connect_liquor_to_carbonation,
+    qualify_liquor,
+)
+from prommis.produced_water.finishing.finishing import failed_checks, solve_model
+from prommis.produced_water.process.design import case_assumptions
+from prommis.produced_water.process.routes import split_return
+from prommis.produced_water.process.waters import WATER_MOLAR_MASS_KG
+
+V = pe.value
+WATER = WATER_MOLAR_MASS_KG
+LCE = 0.07389
+
+
+@pytest.fixture
+def engine():
+    pytest.importorskip("epcsaft")
+    if "phase_outlet_map" not in FlashData.CONFIG:
+        pytest.importorskip("epcsaft_pse")
+    if not pe.SolverFactory("ipopt").available():
+        pytest.skip("requires IPOPT")
+
+
+def _liquor(na=9000, *, raw_l_h=100_000):
+    return LiquorState(
+        9000 / WATER,
+        {"Li": 6000, "Na": na, "H": 1000, "Cl": 7000 + na},
+        9,
+        298.15,
+        101325,
+        raw_l_h,
+        "nominal synthetic chloride eluate",
+        ("Ca", "Mg", "Sr", "C", "K"),
+    )
+
+
+def _model():
+    model = pe.ConcreteModel()
+    model.fs = FlowsheetBlock(dynamic=False)
+    return model
+
+
+def _cake():
+    return CrudeCakeState(
+        100, 100 * 0.105 / 0.895, {"Na": 0.25, "Cl": 0.20, "Li": 0.5}, {}, 1200
+    )
+
+
+def _attach(liquor, target, *, model=None, equipment=None, **kwargs):
+    if model is None:
+        model = _model()
+    settings = (
+        case_assumptions("base") | {"concentrate_li_mol_kg": target} | (equipment or {})
+    )
+    cake = connect_liquor_to_carbonation(model.fs, liquor, settings, **kwargs)
+    return model, cake
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("target", [0.8, 1.0])
+def test_nonsx_liquor_to_cake(engine, target):
+    liquor = _liquor()
+    m = _model()
+    elements = ("H2O", "Li", "Na", "C", "Cl")
+    m.fs.receiver_flow = pe.Var(
+        m.fs.time, elements, initialize=0, units=pe.units.mol / pe.units.L
+    )
+    m.fs.receiver = Port(initialize={"flow_mol_comp": m.fs.receiver_flow})
+    receiver_l_h = 50_000
+    destination = ReturnDestination(
+        "qualified receiver", m.fs.receiver, elements, "mol/raw L", raw_l_h=receiver_l_h
+    )
+    m, cake = _attach(
+        liquor, target, model=m, mother_return=destination, mother_return_fraction=0.25
+    )
+    assert degrees_of_freedom(m) == 0
+    pe.assert_optimal_termination(pe.SolverFactory("ipopt").solve(m))
+    fs, raw = m.fs, liquor.raw_l_h
+    c = fs.carbonation
+    assert fs.component("strip") is None
+    assert c.nacl_mol_kg.bounds == (0, 6)
+    kg_water = 6000 / target
+    assert V(fs.cleanup.water["concentrate_water_kg"]) * raw == pytest.approx(kg_water)
+    assert V(c.nacl_mol_kg) == pytest.approx(16000 / kg_water)
+    assert V(fs.cleanup.naoh_mol) * raw == pytest.approx(1000)
+    assert V(
+        fs.cleanup.water["neutralization_reaction_water_kg"]
+    ) * raw == pytest.approx(1000 * WATER)
+    assert V(fs.cleanup.water["concentrator_vapor_kg"]) * raw == pytest.approx(
+        9000 + 1000 * WATER - kg_water
+    )
+    crystals = V(cake.dry_lce_kg_h) / LCE
+    soda = V(c.carbonate_mol) * raw
+    gross = {e: V(n) for e, n in c.gross_mother_mol_h.items()}
+    assert gross["Li"] + 2 * crystals == pytest.approx(6000)
+    assert gross["Na"] == pytest.approx(10000 + 2 * soda)
+    assert gross["C"] + crystals == pytest.approx(soda)
+    assert gross["Cl"] == pytest.approx(16000)
+    assert gross["H2O"] * WATER == pytest.approx(kg_water)
+    assert gross["Na"] + gross["Li"] - gross["Cl"] == pytest.approx(2 * gross["C"])
+    assert cake.solid_impurity_kg_h == {}
+    assert cake.mother_mol_kg.get("K", 0) == 0
+    assert V(cake.mother_mol_kg["Li"]) == pytest.approx(gross["Li"] / kg_water)
+    draw = V(cake.entrained_water_kg_h) / kg_water
+    for e in elements:
+        assert V(c.cake_liquor_mol_h[e]) == pytest.approx(draw * gross[e])
+        assert V(fs.receiver_flow[0, e]) * receiver_l_h == pytest.approx(
+            0.25 * (1 - draw) * gross[e]
+        )
+        assert V(m.carbonation_discharge["purged"].components[e]) == pytest.approx(
+            0.75 * (1 - draw) * gross[e]
+        )
+    assert_units_consistent(fs.carbonation_mother_link)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("receiver_units", "raw_l_h"),
+    [
+        (pe.units.mol / pe.units.L, 50_000),
+        (pe.units.dimensionless, 50_000 * pe.units.L / pe.units.hr),
+        (pe.units.dimensionless, 50 * pe.units.m**3 / pe.units.hr),
+        (pe.units.mol / pe.units.L, 50 * pe.units.m**3 / pe.units.hr),
+    ],
+)
+def test_normalized_return_links_hourly_moles_to_receiver_units(
+    receiver_units, raw_l_h
+):
+    m = _model()
+    fs = m.fs
+    fs.receiver_flow = pe.Var(fs.time, ("Li",), units=receiver_units)
+    fs.receiver = Port(initialize={"flow_mol_comp": fs.receiver_flow})
+    return_to = ReturnDestination(
+        "50 m3/h receiver", fs.receiver, ("Li",), "mol/raw L", raw_l_h=raw_l_h
+    )
+    split_return(fs, "mother_liquor_link", {"Li": 5000}, return_to, 1)
+    assert V(fs.receiver_flow[0, "Li"]) == pytest.approx(0.10)
+    assert_units_consistent(m)
+
+
+@pytest.mark.component
+def test_domain_check_is_independent_of_lithium_target(engine):
+    m, _ = _attach(_liquor(36000), 0.8)
+    assert V(m.fs.carbonation.nacl_mol_kg) == pytest.approx(43000 / 7500)
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        _attach(_liquor(36000), 1.0)
+    assert caught.value.applicability.reasons == ("carbonation_nacl_outside_domain",)
+    check = caught.value.applicability.checks[-1]
+    assert check.value == pytest.approx(43000 / 6000)
+    assert check.upper == 6.0
+    with pytest.raises(MaterialApplicabilityError) as limited:
+        _attach(_liquor(36000), 0.8, equipment={"mvr_vapor_rating_kg_h": 1000})
+    assert limited.value.applicability.reasons == ("mvr_equipment_rating",)
+    assert limited.value.applicability.checks[-1].value == pytest.approx(
+        1500 + 1000 * WATER
+    )
+    with pytest.raises(ValueError, match="positive return fraction"):
+        _attach(_liquor(), 0.8, mother_return_fraction=0.25)
+    incompatible = _model()
+    incompatible.fs.receiver = Port()
+    with pytest.raises(ValueError, match="cannot receive components"):
+        _attach(
+            _liquor(),
+            0.8,
+            model=incompatible,
+            mother_return_fraction=0.25,
+            mother_return=ReturnDestination(
+                "chloride-only", incompatible.fs.receiver, ("Cl",)
+            ),
+        )
+
+
+@pytest.mark.unit
+def test_liquor_qualification_evidence():
+    q = _liquor()
+    settings = case_assumptions("base")
+    assert qualify_liquor(q, settings).disposition == "inside_domain"
+    unknown = replace(q, absent_species=("Mg", "Sr", "C", "K"))
+    assert qualify_liquor(unknown, settings).missing_analytes == ("Ca",)
+    incompatible = replace(q, species_mol_h=dict(q.species_mol_h) | {"K": 1})
+    assert qualify_liquor(incompatible, settings).disposition == "outside_domain"
+    assert (
+        qualify_liquor(
+            q, settings, evidence={"unquantified": ("organics",)}
+        ).disposition
+        == "data_limited"
+    )
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("with_impurities", [False, True])
+def test_cake_finishes_without_sx(engine, with_impurities):
+    from epcsaft.examples.li_bicarbonate.model import CL, GAS, NA, B, C, K, W
+
+    cake = _cake()
+    if with_impurities:
+        cake = replace(
+            cake,
+            entrained_water_kg_h=cake.entrained_water_kg_h * 1.2,
+            mother_mol_kg=dict(cake.mother_mol_kg) | {"K": 0.01},
+            solid_impurity_kg_h={"Ca": 0.012, "Mg": 0.008},
+        )
+    settings = FinishingSettings(
+        hot_cake_moisture=0.15 if with_impurities else 0.105,
+        co2_capture=0 if with_impurities else 0.95,
+        wash_ratio=0.3 if with_impurities else 0.25,
+        ix_slip=0.02 if with_impurities else 0.01,
+        displacement=0.8 if with_impurities else 0.9,
+        bleed_fraction=0.2 if with_impurities else 0.16,
+    )
+    m = _model() if with_impurities else pe.ConcreteModel()
+    destination = None
+    fraction = 0.25 if with_impurities else 0
+    if with_impurities:
+        elements = ("H2O", "Li", "Na", "Cl", "K", "C")
+        m.fs.receiver_flow = pe.Var(
+            m.fs.time, elements, initialize=0, units=pe.units.mol / pe.units.hr
+        )
+        m.fs.receiver = Port(initialize={"flow_mol_comp": m.fs.receiver_flow})
+        destination = ReturnDestination("hot liquor receiver", m.fs.receiver, elements)
+    attach_finishing(
+        m,
+        cake=cake,
+        settings=settings,
+        bleed_return=destination,
+        bleed_return_fraction=fraction,
+    )
+    assert degrees_of_freedom(m) == 0
+    with pytest.raises(ValueError, match="limited-memory"):
+        solve_model(m, solver_options={"hessian_approximation": "exact"})
+    fs = m.fs
+    assert fs.component("strip") is None
+    report = m.report_solution
+    logs = []
+
+    def record_report(log):
+        logs.append(log)
+        return report(log)
+
+    m.report_solution = record_report
+    row, costs, diagnostics = solve_model(m, solver_options={"max_iter": 250})
+    assert not failed_checks(row, diagnostics)
+    wash, ix, dryer = fs.hot_wash, fs.ix_polishing, fs.product_handling
+    water = cake.entrained_water_kg_h
+    displacement = settings.displacement
+    wash_water = cake.dry_lce_kg_h * settings.wash_ratio
+    dissolution = wash_water * 0.00783
+    retained = water * (1 - displacement)
+    assert V(wash.wash_water_kg_h[0]) == pytest.approx(wash_water)
+    assert V(wash.reject_water_kg_h[0]) == pytest.approx(
+        wash_water + water * displacement
+    )
+    assert row["wash_crystal_dissolution_kg_h"] == pytest.approx(dissolution)
+    assert row["wash_displaced_lce_kg_h"] == pytest.approx(
+        water * displacement * 0.5 * LCE / 2
+    )
+    assert V(wash.washed_lce_kg_h[0]) == pytest.approx(
+        100 - dissolution + retained * 0.5 * LCE / 2
+    )
+    assert V(wash.impurity_kg_h[0, "Na"]) == pytest.approx(retained * 0.25 * 0.02299)
+    assert V(ix.sodium_release_kg_h[0]) == pytest.approx(
+        2
+        * (1 - settings.ix_slip)
+        * sum(
+            n / molar_mass
+            for e, molar_mass in (("Ca", 40.078), ("Mg", 24.305))
+            if (n := cake.solid_impurity_kg_h.get(e, 0))
+        )
+        * 22.99,
+        abs=1e-10,
+    )
+    for e in ("Ca", "Mg"):
+        assert V(dryer.impurity_kg_h[0, e]) == pytest.approx(
+            cake.solid_impurity_kg_h.get(e, 0) * settings.ix_slip, abs=1e-10
+        )
+    if with_impurities:
+        for e, gross in fs.decarbonation.bleed_mol_h.items():
+            assert V(fs.receiver_flow[0, e]) == pytest.approx(fraction * V(gross))
+            assert diagnostics["finishing_bleed_mol_h"]["purged"][e] == pytest.approx(
+                (1 - fraction) * V(gross)
+            )
+        assert row["K_ppm"] > 0
+        assert row["co2_return_kg_h"] == pytest.approx(0, abs=1e-10)
+        hot = fs.decarbonation
+        hot_liquid = hot.liquid_mol_comp
+        phase_carbon_mol = sum(V(hot_liquid[e]) for e in (B, C, GAS))
+        bleed_ratio = V(hot.bleed_volume_m3_h / hot.liquid_volume_m3)
+        gross_carbon = phase_carbon_mol * bleed_ratio
+        streams = diagnostics["finishing_bleed_mol_h"]
+        assert V(hot.bleed_excess_co2_mol_h) > 0
+        assert V(fs.receiver_flow[0, "C"]) == pytest.approx(0.25 * gross_carbon)
+        assert streams["purged"]["C"] == pytest.approx(0.75 * gross_carbon)
+        assert streams["returned"]["C"] + streams["purged"]["C"] == pytest.approx(
+            gross_carbon
+        )
+        assert row["effluent_costing_basis"] == "purged_bleed"
+        accounting = fs.finishing_costing
+        effluent = accounting.component("Aqueous effluent")
+        effluent_at_25pct = V(effluent[0])
+        fs.finishing_bleed_link.fraction.set_value(0)
+        assert V(effluent[0]) - effluent_at_25pct == pytest.approx(
+            0.25 * V(hot.bleed_volume_m3_h)
+        )
+        account = (0, "Aqueous effluent")
+        charge = accounting.variable_operating_costs[account]
+        equation = accounting.variable_cost_eq[account]
+        calculate_variable_from_constraint(charge, equation)
+        _, no_return_costs, _ = report(logs[0])
+        fs.finishing_bleed_link.fraction.set_value(0.25)
+        calculate_variable_from_constraint(charge, equation)
+        assert no_return_costs["Aqueous effluent"] - costs[
+            "Aqueous effluent"
+        ] == pytest.approx(
+            2 * 0.25 * V(hot.bleed_volume_m3_h) * 1000 / row["dry_product_kg_h"]
+        )
+    else:
+        assert all(row[f"{e}_ppm"] == 0 for e in ("K", "Ca", "Mg"))
+    evap = (
+        V(dryer.crystal_kg_h[0])
+        * settings.hot_cake_moisture
+        / (1 - settings.hot_cake_moisture)
+    )
+    assert row["dryer_water_evaporated_kg_h"] == pytest.approx(evap)
+    assert row["dryer_costing_water_kg_h"] == pytest.approx(evap)
+    assert diagnostics["dryer_costing_basis"] == "entrained_water"
+    assert V(fs.finishing_costing.dryer_duty_MJ_h) == pytest.approx(
+        evap * (317.5 / 136.1) * 2.2565407482377573
+    )
+    hot = fs.decarbonation
+    batches = 1000 * V(fs.bicarbonation.circulation)
+    hot_volume = batches * V(hot.liquid_volume_m3)
+    liquid_water = batches * V(hot.liquid_mol_comp[W])
+    cake_fraction = evap / (liquid_water * V(fs.finishing_water_molar_mass_kg))
+    leftover = 1 - cake_fraction
+    assert V(dryer.entrained_liquor_m3_h[0]) == pytest.approx(
+        cake_fraction * hot_volume
+    )
+    assert row["hot_recycle_m3_h"] == pytest.approx(
+        (1 - settings.bleed_fraction) * leftover * hot_volume
+    )
+    assert V(hot.bleed_mol_h["H2O"]) == pytest.approx(
+        settings.bleed_fraction * leftover * liquid_water
+    )
+    for element, ion, molar_mass in (
+        ("Na", NA, 0.02299),
+        ("K", K, 0.039098),
+        ("Cl", CL, 0.035453),
+    ):
+        total = (
+            batches * V(hot.liquid_mol_comp[ion]) if ion in hot.liquid_mol_comp else 0
+        )
+        deposited = V(dryer.impurity_kg_h[0, element]) / molar_mass
+        assert deposited == pytest.approx(total * cake_fraction)
+        recycle_mol_h = total / hot_volume * row["hot_recycle_m3_h"]
+        assert deposited + recycle_mol_h + V(hot.bleed_mol_h[element]) == pytest.approx(
+            total
+        )
+    assert abs(row["whole_cake_li_closure_kg_h"]) < 1e-6
+    assay = diagnostics["grade_mg_kg_lce"]["Na"]
+    assert row["grade_compliant"] is True
+    dryer.max_Na_mg_kg.set_value(assay / 2)
+    assert V(dryer.grade_constraint[0, "Na"].body) > V(
+        dryer.grade_constraint[0, "Na"].upper
+    )
+    assert V(dryer.grade_margin_mg_kg_lce["Na"]) == pytest.approx(-assay / 2)
+    assert report(logs[0])[0]["grade_compliant"] is False
+    dryer.max_Na_mg_kg.set_value(settings.max_Na_mg_kg)
+    assert report(logs[0])[0]["grade_compliant"] is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("na", "reason"),
+    [(0, "zero_finishing_sodium_feed"), (1e-12, "sodium_lower_bound_conflict")],
+)
+def test_sodium_floor_is_checked_before_building_flash(na, reason):
+    cake = replace(
+        _cake(),
+        dry_lce_kg_h=1000,
+        entrained_water_kg_h=1000 * 0.105 / 0.895,
+        mother_mol_kg={"Na": na},
+    )
+
+    def no_flash(*args):
+        pytest.fail("Rejected cake reached the flash builder")
+
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        attach_finishing(cake=cake, flash_builder=no_flash)
+    applicability = caught.value.applicability
+    assert applicability.disposition == "outside_domain"
+    assert applicability.reasons == (reason,)
+    assert applicability.details["retained_post_wash_Na_mol_h"] == pytest.approx(
+        0.1 * na * cake.entrained_water_kg_h
+    )
+
+
+@pytest.mark.component
+def test_full_displacement_removes_flash_k_and_cl(engine):
+    cake = replace(
+        _cake(),
+        mother_mol_kg={"K": 0.01, "Cl": 0.2},
+        solid_impurity_kg_h={"Ca": 0.012, "Mg": 0.008},
+    )
+    m = attach_finishing(cake=cake, settings=FinishingSettings(displacement=1))
+    row, _, diag = solve_model(m)
+    assert not failed_checks(row, diag)
+    assert set(m.fs.bicarbonation.feed_mol_comp).isdisjoint(
+        {"potassium-cation", "chloride-anion"}
+    )
+    assert row["K_ppm"] == row["Cl_ppm"] == 0
+    wash = m.fs.hot_wash
+    assert all(wash.impurity_eq[0, e].active for e in ("K", "Cl"))
+    wash.displacement.set_value(0.9)
+    with pytest.raises(ValueError, match=r"K, Cl.*Rebuild"):
+        solve_model(m)

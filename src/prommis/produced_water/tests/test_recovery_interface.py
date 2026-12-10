@@ -20,6 +20,7 @@ from prommis.produced_water.process.routes import (
     Equipment,
     FirstFill,
     LiquorState,
+    MaterialApplicabilityError,
     Purchase,
     RecoveryBuild,
     RecoveryCosting,
@@ -27,6 +28,7 @@ from prommis.produced_water.process.routes import (
     RouteProjection,
     UtilityDuty,
 )
+from prommis.produced_water.process.whole_process import connect_cleanup, qualify_liquor
 
 U = pe.units
 V = pe.value
@@ -96,7 +98,7 @@ class SyntheticRecovery:
             101325,
             raw_l_h,
             "chloride liquor",
-            ("Mg", "Ca", "Sr", "C"),
+            ("Mg", "Ca", "Sr", "C", "K"),
         )
         return RecoveryBuild(
             applicability=self.screen(feed),
@@ -151,6 +153,20 @@ def test_route_composition_and_costs(builder, capacity):
     assert V(model.recovery.liquor.water_mol_h) == pytest.approx(
         0.10 / WATER * capacity * 1000
     )
+    inputs = model.plant_inputs
+    assert inputs["crude_gate_costing_basis"] == "wet_cake_separation"
+    assert inputs["crude_dryer"] is inputs["dryer_configuration"] is None
+    assert "product_bin" not in inputs["equipment"]
+    assert V(fs.plant_rates.purchased_heat[0]) == pytest.approx(
+        V(fs.plant_carbonation_heater.size)
+    )
+    cake = model.upstream_cake
+    assert V(fs.plant_product_conveyor.size) == pytest.approx(
+        V(cake.dry_lce_kg_h + cake.entrained_water_kg_h)
+    )
+    assert V(cake.entrained_water_kg_h / cake.dry_lce_kg_h) == pytest.approx(
+        0.105 / 0.895
+    )
     assert V(fs.plant_fixture_conveyor.size) == 250
     # Account 8.5 rates each conveyor at 7,822 USD_2016 at 11 short ton/h.
     rated_ton_h = V(U.convert(250 * U.kg / U.hr, U.ton / U.hr))
@@ -188,8 +204,20 @@ def test_route_composition_and_costs(builder, capacity):
     assert V(fs.crude_kg_h) == pytest.approx(dry_rate)
     production = dry_rate * hours
     if builder is plant.build:
+        assert V(fs.hot_wash.entrained_water_kg_h[0]) == pytest.approx(
+            V(model.upstream_cake.entrained_water_kg_h)
+        )
         assert V(fs.finishing_feed_t_y) == pytest.approx(production / 1000)
-        assert V(fs.finishing_gate_usd_t) == pytest.approx(gate * 1000)
+        # Normalize gate dollars by total incoming LCE, including dissolved Li.
+        cake = model.finishing_cake
+        gate_lce = (
+            dry_rate
+            + V(cake.entrained_water_kg_h * cake.mother_mol_kg["Li"])
+            * costing.CARBONATE_KG_MOL
+            / 2
+        )
+        gate_ratio = dry_rate / gate_lce
+        assert V(fs.finishing_gate_usd_t) == pytest.approx(gate * 1000 * gate_ratio)
         delivered = V(model.obj)
     model.fixture_hcl_kg_h.set_value(25)
     costing._initialize_plant_om(pc)
@@ -199,12 +227,86 @@ def test_route_composition_and_costs(builder, capacity):
     delta_gate = (25 - 20) * 0.10 * hours * 1.20 / production
     assert V(pc.cost_of_production) - gate == pytest.approx(delta_gate)
     if builder is plant.build:
-        assert V(fs.finishing_gate_usd_t) - gate * 1000 == pytest.approx(
-            delta_gate * 1000
+        assert V(fs.finishing_gate_usd_t) - gate * 1000 * gate_ratio == pytest.approx(
+            delta_gate * 1000 * gate_ratio
         )
         assert V(model.obj) - delivered == pytest.approx(
             delta_gate * V(fs.crude_kg_h / fs.decarbonation.cake.lce_kg_h)
         )
+
+
+@pytest.mark.unit
+def test_recovery_adapter_requires_potassium_evidence():
+    model = pe.ConcreteModel()
+    model.fs = pe.Block()
+    route = SyntheticRecovery()
+    recovery = route.build(
+        model,
+        plant.BrineFeed.from_site(),
+        raw_l_h=100_000,
+        square=True,
+        square_solver=None,
+    )
+    liquor = replace(recovery.liquor, absent_species=("Mg", "Ca", "Sr", "C"))
+    assumptions = {"concentrate_li_mol_kg": 1}
+    assert qualify_liquor(liquor, assumptions).disposition == "data_limited"
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        connect_cleanup(model.fs, replace(recovery, liquor=liquor), assumptions)
+    assessment = caught.value.applicability
+    assert assessment.disposition == "data_limited"
+    assert assessment.missing_analytes == ("K",)
+
+
+@pytest.mark.component
+def test_finishing_residual_normalizes_only_at_integrated_report():
+    pytest.importorskip("epcsaft")
+    from idaes.models.unit_models.flash import FlashData
+
+    from prommis.produced_water.finishing.finishing import failed_checks
+
+    if "phase_outlet_map" not in FlashData.CONFIG:
+        pytest.importorskip("epcsaft_pse")
+    changes = {}
+    for capacity in (100, 1000):
+        model = plant.build(route=SyntheticRecovery(), capacity_m3_h=capacity)
+        report = model.report_solution
+        captured = []
+
+        def capture(log):
+            captured.append(log)
+            return report(log)
+
+        model.report_solution = capture
+        plant.set_operating_conditions(model)
+        plant.set_scaling(model)
+        plant.initialize_system(model)
+        plant.solve_system(model)
+        (log,) = captured
+        _, _, before = report(log)
+        sodium = model.fs.product_handling.impurity_kg_h[0, "Na"]
+        sodium.set_value(V(sodium) + 0.02299)
+        row, _, after = report(log)
+        assert after["finishing_loop_mol_h"]["Na"] - before["finishing_loop_mol_h"][
+            "Na"
+        ] == pytest.approx(1)
+        assert after["finishing_loop_mass_g_h"] - before[
+            "finishing_loop_mass_g_h"
+        ] == pytest.approx(22.99)
+        changes[capacity] = (
+            after["finishing_loop_mol_per_raw_l"]["Na"]
+            - before["finishing_loop_mol_per_raw_l"]["Na"],
+            after["finishing_loop_mass_g_per_raw_l"]
+            - before["finishing_loop_mass_g_per_raw_l"],
+        )
+        assert changes[capacity] == pytest.approx(
+            (1 / (1000 * capacity), 22.99 / (1000 * capacity))
+        )
+        assert set(failed_checks(row, after)) >= {
+            "finishing loop element balance",
+            "finishing loop mass balance",
+        }
+    assert changes[100][0] == pytest.approx(10 * changes[1000][0])
+    assert changes[100][1] == pytest.approx(10 * changes[1000][1])
 
 
 @pytest.mark.component

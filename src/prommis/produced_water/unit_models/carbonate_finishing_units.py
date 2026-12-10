@@ -190,12 +190,17 @@ class SolidWasherData(_FinishingUnitData):
     carries Na, K and Cl forward with the washed cake.
 
     Ports:
-        inlet: ``lce_kg_h`` (crude cake) and ``mother_mol_kg`` (Na, K, Cl in the
-            entrained mother liquor, mol per kg water)
+        inlet: ``lce_kg_h`` (crude crystals) and ``mother_mol_kg`` (mol/kg
+            water). With specified entrainment, the port also carries
+            ``entrained_water_kg_h`` and the mother assay includes Li.
         outlet: ``lce_kg_h`` (washed cake) and ``impurity_kg_h`` (Na, K, Cl)
     """
 
     CONFIG = _steady_state_config()
+    CONFIG.declare(
+        "specified_entrainment",
+        ConfigValue(default=False, domain=In([True, False])),
+    )
     _declare_number(
         CONFIG, "wash_ratio", 0.25, _non_negative, "kg wash water per kg crude LCE"
     )
@@ -231,51 +236,96 @@ class SolidWasherData(_FinishingUnitData):
             self._add_param(name)
         self._add_param("wash_solubility_g_kg", pyo.units.g / pyo.units.kg)
         self.ions = pyo.Set(initialize=SALT_IONS)
-
+        self.mother_species = pyo.Set(
+            initialize=(
+                [*SALT_IONS, "Li"] if self.config.specified_entrainment else SALT_IONS
+            )
+        )
         crude = self._add_var("crude_lce_kg_h", kg_h, "Crude cake rate")
         mother = self._add_var(
             "mother_mol_kg",
             pyo.units.mol / pyo.units.kg,
             "Mother liquor molality",
-            self.ions,
+            self.mother_species,
         )
+        if self.config.specified_entrainment:
+            self._add_var("entrained_water_kg_h", kg_h, "Water in the incoming cake")
+        else:
+            self.entrained_water_kg_h = pyo.Expression(
+                self.flowsheet().time,
+                rule=lambda b, t: crude[t]
+                * b.cake_moisture
+                / (1 - b.cake_moisture)
+                * b.cake_load,
+            )
         washed = self._add_var("washed_lce_kg_h", kg_h, "Washed cake rate")
         impurity = self._add_var(
             "impurity_kg_h", kg_h, "Salt carried with the washed cake", self.ions
         )
 
-        @self.Expression(doc="Mother liquor left in the cake, kg water per kg LCE")
-        def residual_liquor_fraction(b):
-            held = b.cake_moisture / (1 - b.cake_moisture)
-            return held * (1 - b.displacement) * b.cake_load
+        time = self.flowsheet().time
+        lce_per_li = MOLAR_MASS["Li2CO3_per_Li"] * pyo.units.g / pyo.units.mol
 
-        @self.Expression(self.flowsheet().time, doc="Wash water rate")
+        @self.Expression(time, doc="Retained mother liquor solvent water")
+        def retained_water_kg_h(b, t):
+            return b.entrained_water_kg_h[t] * (1 - b.displacement)
+
+        self.residual_liquor_fraction = pyo.Expression(
+            expr=self.retained_water_kg_h[time.first()] / crude[time.first()]
+        )
+
+        @self.Expression(time, doc="Wash water rate")
         def wash_water_kg_h(b, t):
             return b.wash_ratio * crude[t]
 
-        @self.Constraint(self.flowsheet().time, doc="Lithium carbonate balance")
-        def washed_lce_eq(b, t):
-            dissolved = pyo.units.convert(
-                b.wash_ratio * b.wash_solubility_g_kg, pyo.units.dimensionless
+        @self.Expression(time, doc="Crystal dissolution loss")
+        def crystal_dissolution_kg_h(b, t):
+            return pyo.units.convert(
+                b.wash_water_kg_h[t] * b.wash_solubility_g_kg, kg_h
             )
-            return washed[t] == crude[t] * (1 - dissolved)
 
-        @self.Expression(self.flowsheet().time, doc="LCE dissolved in the wash water")
+        @self.Expression(time, doc="Dissolved LCE entering with the crude cake")
+        def incoming_dissolved_lce_kg_h(b, t):
+            if "Li" not in b.mother_species:
+                return 0 * kg_h
+            return pyo.units.convert(
+                b.entrained_water_kg_h[t] * mother[t, "Li"] * lce_per_li, kg_h
+            )
+
+        @self.Expression(time, doc="Displaced dissolved LCE")
+        def displaced_lce_kg_h(b, t):
+            return b.displacement * b.incoming_dissolved_lce_kg_h[t]
+
+        @self.Expression(time, doc="Wash reject water")
+        def reject_water_kg_h(b, t):
+            return b.wash_water_kg_h[t] + b.displacement * b.entrained_water_kg_h[t]
+
+        @self.Constraint(time, doc="Lithium carbonate balance")
+        def washed_lce_eq(b, t):
+            return washed[t] == (
+                crude[t]
+                - b.crystal_dissolution_kg_h[t]
+                + (1 - b.displacement) * b.incoming_dissolved_lce_kg_h[t]
+            )
+
+        @self.Expression(time, doc="Total LCE in the wash reject")
         def wash_loss_kg_h(b, t):
-            return crude[t] - washed[t]
+            return b.crystal_dissolution_kg_h[t] + b.displaced_lce_kg_h[t]
 
-        @self.Constraint(self.flowsheet().time, self.ions, doc="Salt carryover")
+        @self.Constraint(time, self.ions, doc="Salt carryover")
         def impurity_eq(b, t, j):
             molar_mass = MOLAR_MASS[j] * pyo.units.g / pyo.units.mol
             return impurity[t, j] == pyo.units.convert(
-                crude[t] * b.residual_liquor_fraction * mother[t, j] * molar_mass, kg_h
+                b.retained_water_kg_h[t] * mother[t, j] * molar_mass, kg_h
             )
 
         self.inlet = Port(initialize={"lce_kg_h": crude, "mother_mol_kg": mother})
+        if self.config.specified_entrainment:
+            self.inlet.add(self.entrained_water_kg_h, "entrained_water_kg_h")
         self.outlet = Port(initialize={"lce_kg_h": washed, "impurity_kg_h": impurity})
 
     def _inputs(self):
-        return [self.crude_lce_kg_h, self.mother_mol_kg]
+        return list(self.inlet.vars.values())
 
 
 @declare_process_block_class("IonExchangePolisher")
@@ -515,9 +565,17 @@ class SolidDryerData(_FinishingUnitData):
         feed: ``crystal_kg_h`` and ``conc_mol_l`` (Li, Na, K, Cl in the entrained
             liquor)
         hardness_inlet: ``hardness_kg_h`` (Ca and Mg)
+
+    With specified entrainment, the feed port includes the entrained liquor
+    volume and its solvent water rate. The default unit preserves the legacy
+    crystal-based liquor volume and finished-LCE water calculation.
     """
 
     CONFIG = _steady_state_config()
+    CONFIG.declare(
+        "specified_entrainment",
+        ConfigValue(default=False, domain=In([True, False])),
+    )
     _declare_number(
         CONFIG,
         "cake_moisture",
@@ -575,12 +633,25 @@ class SolidDryerData(_FinishingUnitData):
             initialize=1e-3,
         )
 
-        @self.Expression(time, doc="Mother liquor entrained in the cake")
-        def entrained_liquor_m3_h(b, t):
-            water_density = 1000 * pyo.units.kg / pyo.units.m**3
-            return (
-                crystal[t] * (b.cake_moisture / (1 - b.cake_moisture)) / water_density
+        if self.config.specified_entrainment:
+            self._add_var(
+                "entrained_liquor_m3_h",
+                pyo.units.m**3 / pyo.units.hr,
+                "Entrained liquor volume rate",
             )
+            self._add_var("water_evaporated_kg_h", kg_h, "Water removed from cake")
+        else:
+
+            @self.Expression(time, doc="Mother liquor entrained in the cake")
+            def entrained_liquor_m3_h(b, t):
+                water_density = 1000 * pyo.units.kg / pyo.units.m**3
+                return (
+                    crystal[t] * b.cake_moisture / (1 - b.cake_moisture) / water_density
+                )
+
+            @self.Expression(time, doc="Water evaporated from the cake")
+            def water_evaporated_kg_h(b, t):
+                return product[t] * b.cake_moisture / (1 - b.cake_moisture)
 
         @self.Constraint(time, doc="Lithium carbonate balance")
         def product_eq(b, t):
@@ -615,10 +686,6 @@ class SolidDryerData(_FinishingUnitData):
         def impurity_ppm(b, t, j):
             return solids[t, j] * 1e6 / (product[t] / b.product_purity[t])
 
-        @self.Expression(time, doc="Water evaporated from the cake")
-        def water_evaporated_kg_h(b, t):
-            return product[t] * (b.cake_moisture / (1 - b.cake_moisture))
-
         @self.Constraint(time, doc="Minimum product purity")
         def purity_constraint(b, t):
             return b.product_purity[t] >= b.min_purity
@@ -628,7 +695,10 @@ class SolidDryerData(_FinishingUnitData):
             return solids[t, j] * 1e6 / product[t] <= b.component(f"max_{j}_mg_kg")
 
         self.feed = Port(initialize={"crystal_kg_h": crystal, "conc_mol_l": conc})
+        if self.config.specified_entrainment:
+            self.feed.add(self.entrained_liquor_m3_h, "entrained_liquor_m3_h")
+            self.feed.add(self.water_evaporated_kg_h, "water_evaporated_kg_h")
         self.hardness_inlet = Port(initialize={"hardness_kg_h": hardness})
 
     def _inputs(self):
-        return [self.crystal_kg_h, self.conc_mol_l, self.hardness_kg_h]
+        return [*self.feed.vars.values(), self.hardness_kg_h]

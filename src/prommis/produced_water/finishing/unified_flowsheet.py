@@ -8,17 +8,25 @@
 
 import csv
 import math
+from dataclasses import replace
 from typing import Literal
 
 import pyomo.environ as pe
 
-from idaes.models.unit_models.flash import FlashData
-
 import numpy as np
 
 from prommis.produced_water.finishing.finishing import (
+    FINISH,
+    HOURS,
     LATENT,
-    build_model,
+    LCE_PER_LI,
+)
+from prommis.produced_water.finishing.finishing import SQUARE_FINISH as SQUARE_FINISH
+from prommis.produced_water.finishing.finishing import (
+    FinishingSettings,
+    attach_finishing,
+    check_finishing_salts,
+    finishing_controls,
     solve_model,
     water_saturation_bar,
 )
@@ -27,6 +35,22 @@ from prommis.produced_water.process import design as candidate
 from prommis.produced_water.process import strip_and_carbonation as mother_liquor_return
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import attach_levelized as attach
+from prommis.produced_water.process.routes import (
+    MARS_HILL_CAKE_REPLAY,
+    ReturnDestination,
+    SideStream,
+    split_return,
+)
+
+__all__ = [
+    "FINISH",
+    "SQUARE_FINISH",
+    "add_finishing_package",
+    "build_unified",
+    "build_upstream",
+    "external_heat_terms",
+    "finishing_controls",
+]
 
 HERE = REPO_ROOT / "mars_hill"
 
@@ -43,7 +67,7 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
 
     fs = model.fs
     assumptions = candidate.case_assumptions(recovery.process_case)
-    whole_process.connect_cleanup(fs, recovery, assumptions)
+    cake = whole_process.connect_cleanup(fs, recovery, assumptions)
     if recovery.initialize is not None:
         recovery.initialize()
     obj = (
@@ -54,7 +78,8 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
     obj["unit_prices"] = obj.get("unit_prices", {}) | dict(recovery.unit_prices)
     job = {"site": recovery.applicability.feed, "objective": obj}
     model.unified_candidate = job
-    attach(model, obj | assumptions)
+    replay = cake.source == MARS_HILL_CAKE_REPLAY
+    attach(model, obj | assumptions, crude_dryer=replay)
     if recovery.initialize_costing is not None:
         recovery.initialize_costing()
     for objective in model.component_data_objects(pe.Objective, active=True):
@@ -65,14 +90,24 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
     fs.crude_mol_h = pe.Expression(expr=fs.carbonation.product_mol * raw_l_h)
     fs.crude_kg_h = pe.Expression(expr=model.plant_inputs["dry_kg_h"])
     fs.raw_to_crude = pe.Expression(
-        expr=2 * fs.carbonation.product_mol / raw["mol"]["Li"]
+        expr=(
+            2 * fs.carbonation.product_mol
+            + cake.entrained_water_kg_h * cake.mother_mol_kg.get("Li", 0) / raw_l_h
+        )
+        / raw["mol"]["Li"]
     )
-    model._upstream_context = {
-        "raw": raw,
-        "job": job,
-        "square": square,
-        "replay": recovery.carbonation_start is not None,
-    }
+    model.upstream_square = square
+    model.raw_feed = raw
+    dry_gate = (
+        cake.dry_lce_kg_h
+        + cake.entrained_water_kg_h * cake.mother_mol_kg.get("Li", 0) * LCE_PER_LI
+    )
+    fs.finishing_gate_usd_t = pe.Expression(
+        expr=fs.plant_costing.cost_of_production
+        * (1000 * pe.units.kg / pe.units.USD_2023)
+        * (1 if replay else fs.crude_kg_h / dry_gate)
+    )
+    model.upstream_cake = replace(cake, gate_usd_t=fs.finishing_gate_usd_t)
     model.route_applicability = recovery.applicability
     model.brine_window = recovery.applicability.details
     return model, dict(recovery.controls)
@@ -81,7 +116,9 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
 def add_finishing_package(
     model,
     *,
-    bleed_return: Literal["none", "extraction", "carbonation"] = "none",
+    bleed_return: (
+        Literal["none", "extraction", "carbonation"] | ReturnDestination
+    ) = "none",
     bleed_return_fraction: float = 0.0,
     square=None,
     flash_builder=None,
@@ -93,7 +130,12 @@ def add_finishing_package(
     Connects cake wash, cold CO2 bicarbonation, IX polishing, hot thermal decarbonation with
     economizer, and drying/milling to the crude Li2CO3 stream produced upstream.
     """
-    if bleed_return not in ("none", "extraction", "carbonation"):
+    destination = bleed_return if isinstance(bleed_return, ReturnDestination) else None
+    if destination is None and bleed_return not in (
+        "none",
+        "extraction",
+        "carbonation",
+    ):
         raise ValueError(f"Unknown finishing bleed destination: {bleed_return!r}")
     if not 0 <= bleed_return_fraction <= 1:
         raise ValueError("Finishing bleed return fraction must lie in [0, 1]")
@@ -101,43 +143,59 @@ def add_finishing_package(
         raise ValueError(
             "A positive finishing bleed return fraction requires a destination"
         )
-    ctx = getattr(model, "_upstream_context", None)
-    if ctx is None:
+    if not hasattr(model, "upstream_cake"):
         raise ValueError("Build the upstream flowsheet before attaching finishing")
-    use_square = ctx["square"] if square is None else square
+    use_square = model.upstream_square if square is None else square
     fs = model.fs
-    production = (
-        fs.plant_production
-        * fs.plant_costing.capacity_factor
-        / (1000 * pe.units.kg / pe.units.a)
-    )
-    fs.finishing_feed_t_y = pe.Var(
-        initialize=pe.value(production), domain=pe.PositiveReals
-    )
-    fs.crude_to_finishing = pe.Constraint(expr=fs.finishing_feed_t_y == production)
-    raw = ctx["raw"]["mol"]
+    cake = model.upstream_cake
+    replay = cake.source == MARS_HILL_CAKE_REPLAY
+    if replay:
+        production = (
+            fs.plant_production
+            * fs.plant_costing.capacity_factor
+            / (1000 * pe.units.kg / pe.units.a)
+        )
+        fs.finishing_feed_t_y = pe.Var(
+            initialize=pe.value(production), domain=pe.PositiveReals
+        )
+        fs.crude_to_finishing = pe.Constraint(expr=fs.finishing_feed_t_y == production)
+        dry_rate = fs.finishing_feed_t_y * 1000 / HOURS
+        cake = replace(
+            cake,
+            dry_lce_kg_h=dry_rate,
+            entrained_water_kg_h=dry_rate
+            * fs.carbonation.cake_moisture
+            / (1 - fs.carbonation.cake_moisture),
+        )
+    else:
+        fs.finishing_feed_t_y = pe.Expression(expr=cake.dry_lce_kg_h * HOURS / 1000)
     mother_assay = crude_cake_mother_mol_kg or {}
+    hardness_assay = crude_cake_hardness_kg_kg or {}
     if mother_assay.keys() - {"K", "Cl"} or any(
         not math.isfinite(v) or v < 0 for v in mother_assay.values()
     ):
         raise ValueError("Crude-cake mother liquor accepts finite nonnegative K and Cl")
-    potassium = mother_assay.get("K", 0.01 if raw.get("K", 0) > 0 else 0.0)
-    mother = {
-        "Na": fs.carbonation.mother["Na"] / fs.carbonation.water_kg,
-        "K": potassium,
-        "Cl": mother_assay.get("Cl", fs.carbonation.nacl_mol_kg + potassium),
-    }
-    hardness = {e: 0.0 for e in ("Ca", "Mg") if raw.get(e, 0) == 0} | (
-        crude_cake_hardness_kg_kg or {}
+    if hardness_assay.keys() - {"Ca", "Mg"} or any(
+        not math.isfinite(v) or v < 0 for v in hardness_assay.values()
+    ):
+        raise ValueError("Crude-cake solids accept finite nonnegative Ca and Mg")
+    if replay and "K" in mother_assay and "Cl" not in mother_assay:
+        mother_assay = {
+            "Cl": fs.carbonation.nacl_mol_kg + mother_assay["K"],
+            **mother_assay,
+        }
+    cake = replace(
+        cake,
+        mother_mol_kg=dict(cake.mother_mol_kg) | mother_assay,
+        solid_impurity_kg_h=dict(cake.solid_impurity_kg_h)
+        | {e: n * cake.dry_lce_kg_h for e, n in hardness_assay.items()},
     )
     finish_inputs = dict(
-        hardness_kg_kg=hardness,
-        unit_prices=ctx["job"]["objective"].get("unit_prices"),
+        unit_prices=model.unified_candidate["objective"].get("unit_prices"),
         flash_builder=flash_builder,
     )
-    if use_square or not ctx["replay"]:
-        settings = dict(zip(FINISH, SQUARE_FINISH, strict=True))
-    else:
+    settings = FinishingSettings()
+    if not use_square and replay:
         with (HERE / "results/five_water_battery_grade.csv").open() as stream:
             baseline = next(
                 row
@@ -147,17 +205,14 @@ def add_finishing_package(
         baseline["hot_excess_bar"] = float(
             baseline["hot_total_bar"]
         ) - water_saturation_bar(float(baseline["hot_C"]))
-        settings = {k: float(baseline[k]) for k in FINISH}
-    fs.finishing_gate_usd_t = pe.Expression(
-        expr=fs.plant_costing.cost_of_production
-        * (1000 * pe.units.kg / pe.units.USD_2023)
-    )
-    build_model(
-        fs.finishing_feed_t_y,
-        fs.finishing_gate_usd_t,
-        mother,
-        model=model,
+        settings = replace(settings, **{k: float(baseline[k]) for k in FINISH})
+    attach_finishing(
+        model,
+        cake=cake,
+        settings=settings,
         derivatives="exact",
+        bleed_return=destination,
+        bleed_return_fraction=bleed_return_fraction if destination is not None else 0,
         **finish_inputs,
     )
     pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
@@ -168,9 +223,7 @@ def add_finishing_package(
     if duplicates := controls.keys() & finish_controls.keys():
         raise ValueError(f"Duplicate operating controls: {sorted(duplicates)}")
     controls.update(finish_controls)
-    for key in FINISH:
-        controls[key].fix(settings[key])
-    raw_l_h = ctx["job"]["objective"]["capacity_m3_h"] * 1000
+    raw_l_h = model.recovery.liquor.raw_l_h
     report_finishing = model.report_solution
 
     def report(log):
@@ -181,39 +234,52 @@ def add_finishing_package(
         diagnostics["finishing_loop_mass_g_per_raw_l"] = (
             diagnostics["finishing_loop_mass_g_h"] / raw_l_h
         )
+        if mother_assay or hardness_assay:
+            diagnostics["crude_cake_assay_overrides"] = {
+                "mother_mol_kg": {e: pe.value(n) for e, n in mother_assay.items()},
+                "solids_kg_per_kg_crystal": hardness_assay,
+            }
+        row["crude_gate_costing_basis"] = model.plant_inputs["crude_gate_costing_basis"]
         return row, costs, diagnostics
 
     model.report_solution = report
     if bleed_return == "extraction" and fs.component("feed_mixer") is None:
         raise ValueError("The recovery route has no compatible finishing bleed inlet")
-    if bleed_return != "none":
+    if destination is None and bleed_return != "none":
         _connect_finishing_return(model, bleed_return, bleed_return_fraction)
 
     def initialize_finishing():
         """Seed the connected train from its fixed-control stand-alone solution."""
-        # With no cake hardness or potassium, seed the native flashes at their
-        # specified conditions before initializing the circulation.
-        native_without_potassium = (
-            isinstance(fs.bicarbonation, FlashData) and pe.value(mother["K"]) == 0
+        check_finishing_salts(model)
+        seed_settings = replace(
+            settings,
+            **{key: pe.value(var) for key, var in finish_controls.items()},
+            wash_ratio=pe.value(fs.hot_wash.wash_ratio),
+            displacement=pe.value(fs.hot_wash.displacement),
+            ix_slip=pe.value(fs.ix_polishing.divalent_slip),
+            co2_capture=pe.value(fs.decarbonation.co2_capture),
+            hot_cake_moisture=pe.value(fs.product_handling.cake_moisture),
+            min_purity=pe.value(fs.product_handling.min_purity),
+            **{
+                f"max_{e}_mg_kg": pe.value(
+                    fs.product_handling.component(f"max_{e}_mg_kg")
+                )
+                for e in ("Na", "K", "Cl")
+            },
         )
-        flash_start = (
-            {
-                key: pe.value(controls[key])
-                for key in ("cold_C", "cold_total_bar", "hot_C", "hot_excess_bar")
-            }
-            if native_without_potassium
-            and all(hardness.get(e) == 0 for e in ("Ca", "Mg"))
-            else None
+        seed_cake = replace(
+            cake,
+            dry_lce_kg_h=pe.value(cake.dry_lce_kg_h),
+            entrained_water_kg_h=pe.value(cake.entrained_water_kg_h),
+            mother_mol_kg={e: pe.value(n) for e, n in cake.mother_mol_kg.items()},
+            solid_impurity_kg_h={
+                e: pe.value(n) for e, n in cake.solid_impurity_kg_h.items()
+            },
+            gate_usd_t=pe.value(cake.gate_usd_t),
         )
-        finish_seed = build_model(
-            pe.value(production),
-            pe.value(fs.finishing_gate_usd_t),
-            {k: pe.value(v) for k, v in mother.items()},
-            flash_start=flash_start,
-            **finish_inputs,
+        finish_seed = attach_finishing(
+            cake=seed_cake, settings=seed_settings, **finish_inputs
         )
-        for key, var in finishing_controls(finish_seed.fs).items():
-            var.fix(pe.value(controls[key]))
         solve_model(finish_seed)
         for v in finish_seed.component_data_objects(pe.Var):
             target = model.find_component(v.name)
@@ -237,7 +303,9 @@ def build_unified(
     square=False,
     square_solver=None,
     objective_inputs=None,
-    bleed_return: Literal["none", "extraction", "carbonation"] = "none",
+    bleed_return: (
+        Literal["none", "extraction", "carbonation"] | ReturnDestination
+    ) = "none",
     bleed_return_fraction: float = 0.0,
     physical_water=False,
     crude_cake_mother_mol_kg=None,
@@ -270,48 +338,52 @@ def build_unified(
     )
 
 
-# A conservative bleed keeps the fixed finishing specification attainable as cake assay changes.
-FINISH = (
-    "cold_C",
-    "hot_C",
-    "cold_total_bar",
-    "hot_excess_bar",
-    "bleed_fraction",
-    "sensible_recovery",
-)
-SQUARE_FINISH = (25.0, 90.0, 2.0, 0.20, 0.16, 0.85)
-
-
-def finishing_controls(fs):
-    return dict(
-        cold_C=fs.bicarbonation.tc,
-        hot_C=fs.decarbonation.th,
-        cold_total_bar=fs.bicarbonation.pc,
-        hot_excess_bar=fs.decarbonation.excess,
-        bleed_fraction=fs.decarbonation.bleed,
-        sensible_recovery=fs.economizer.hx,
-    )
-
-
 def _connect_finishing_return(m, route, fraction):
     fs = m.fs
     fs.finishing_return = b = pe.Block()
-    b.fraction = pe.Param(mutable=True, within=pe.UnitInterval, initialize=fraction)
-    hot = fs.economizer.hot_feed
-    split = fs.decarbonation.bleed
-    q = 1000 * m.unified_candidate["objective"]["capacity_m3_h"]
-    b.volume = pe.Expression(expr=b.fraction * hot.liquid_m3_h * split / (1 - split))
-    liters = b.volume * 1000 / q
-    counts = {
-        e: liters * hot.vars[e.lower() + "_mol_l"] for e in ("Li", "Na", "Cl", "K")
-    }
-    # KCl is a passive salt on the upstream Li/Na/Cl basis.
-    counts["Cl"] -= counts["K"]
-    counts["C"] = (counts["Li"] + counts["Na"] - counts["Cl"]) / 2
-    counts["H2O"] = liters * hot.water_equiv_mol_l
-    b.stream = pe.Expression(counts, initialize=counts)
-    b.degassed_co2 = pe.Expression(expr=liters * hot.excess_co2_mol_l)
-    mother_liquor_return.return_bleed(fs, b, b.stream, route)
+    # D2's chloride-only adapter conditions the returned liquor and books the
+    # historical KCl projection explicitly on the named replay basis.
+    hot = fs.decarbonation
+    q = m.recovery.liquor.raw_l_h
+    replay = m.finishing_cake.source == MARS_HILL_CAKE_REPLAY
+    mixer = fs.feed_mixer if route == "extraction" else fs.carbonation.mixer
+    components = tuple(hot.bleed_mol_h)
+    if not replay and "potassium-cation" in hot.liquid_mol_comp:
+        raise ValueError("A material K return needs an adapter that accounts for K")
+
+    def connect_d2(sent, inlet):
+        if inlet is not mixer.bleed_return:
+            raise ValueError("Unexpected receiving port for finishing bleed")
+        counts = {e: sent.components[e] / q for e in components}
+        counts["Cl"] -= counts["K"]
+        counts["C"] = (counts["Li"] + counts["Na"] - counts["Cl"]) / 2
+        b.stream = pe.Expression(components, initialize=counts)
+        mother_liquor_return.return_bleed(fs, b, b.stream, route)
+        b.degassed_co2 = pe.Expression(
+            expr=fs.finishing_bleed_link.fraction * hot.bleed_excess_co2_mol_h / q
+        )
+        return {
+            "co2_released": SideStream(
+                "vapor", {"C": b.degassed_co2 * q}, pe.units.mol / pe.units.hr
+            ),
+            "kcl_disposal": SideStream(
+                "aqueous",
+                {e: sent.components["K"] for e in ("K", "Cl")},
+                pe.units.mol / pe.units.hr,
+            ),
+        }
+
+    destination = ReturnDestination(
+        route, mixer.bleed_return, components, connect=connect_d2
+    )
+    fs.del_component(fs.finishing_bleed_link)
+    m.finishing_bleed = split_return(
+        fs, "finishing_bleed_link", hot.bleed_mol_h, destination, fraction
+    )
+    object.__setattr__(b, "fraction", fs.finishing_bleed_link.fraction)
+    b.volume = pe.Expression(expr=b.fraction * hot.bleed_volume_m3_h)
+    if not replay:
+        hot.effluent_bleed_m3_h.set_value(hot.bleed_volume_m3_h - b.volume)
     # Cool the returned hot bleed to the upstream 25 C utility basis.
     b.cool_MJ_h = pe.Expression(expr=b.volume * 4.18 * (fs.decarbonation.th - 25))
     dry_kg_h = fs.decarbonation.cake.lce_kg_h
@@ -372,19 +444,16 @@ def external_heat_terms(m, row):
         + row["steam_t_h"] * 1000 * LATENT
         - 1000 * pe.value(f.component("Cooling water service")[0])
     )
-    primary = (
-        pe.value(fs.plant_carbonation_heater.size)
-        + pe.value(fs.crude_kg_h) * (1 / 0.895 - 1 / 0.995) * (317.5 / 136.1) * LATENT
-    )
+    primary = pe.value(fs.plant_carbonation_heater.size)
+    if dryer := m.plant_inputs["crude_dryer"]:
+        primary += pe.value(dryer["heat_mj_h"])
     delta_t = row["hot_C"] - row["cold_C"]
     net_sensible = (
         (row["circulation_m3_h"] - pe.value(hx.hot_feed.liquid_m3_h)) * 4.18 * delta_t
     )
-    decomposition = (
-        row["co2_return_kg_h"] / pe.value(fs.decarbonation.co2_capture) / 44.01 * 50
-    )
-    dry_heat = row["dry_product_kg_h"] * (0.105 / 0.895) * (317.5 / 136.1) * LATENT
-    wash_heat = pe.value(fs.crude_kg_h) * 0.25 * 0.00418 * (70 - 25)
+    decomposition = pe.value(fs.decarbonation.gross_co2_kg_h) / 44.01 * 50
+    dry_heat = pe.value(f.dryer_duty_MJ_h)
+    wash_heat = pe.value(fs.hot_wash.wash_water_kg_h[0]) * 0.00418 * (70 - 25)
     return supplied, sum((primary, net_sensible, decomposition, dry_heat, wash_heat))
 
 

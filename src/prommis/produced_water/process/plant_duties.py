@@ -11,6 +11,7 @@ masses kg/h, heat MJ/h and power kW. All equipment sees the hourly nameplate dut
 """
 
 import math
+from dataclasses import replace
 from functools import cache
 
 from pyomo.environ import Block, Constraint, ConstraintList, Param, Var
@@ -21,7 +22,11 @@ from prommis.produced_water.process import cleanup_and_evaporation, costing
 from prommis.produced_water.process import design as flowsheet
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import load_screening_cost_assumptions
-from prommis.produced_water.process.routes import Purchase
+from prommis.produced_water.process.routes import (
+    DomainCheck,
+    MaterialApplicabilityError,
+    Purchase,
+)
 
 SETTLER_LOADING_M3_H_M2 = 1.83
 THICKENER_WORKING_FT3 = 1000.0
@@ -75,7 +80,7 @@ def value_unit(duty, unit):
     return u.convert_value(1.0, from_units=duty.units, to_units=unit) * duty.quantity
 
 
-def build(model, scenario):
+def build(model, scenario, *, crude_dryer):
     fs, q = model.fs, scenario["capacity_m3_h"]
     carbon = fs.carbonation
     annual_hours = scenario["operating_hours"]
@@ -194,15 +199,16 @@ def build(model, scenario):
     )
 
     dry = duty("product_kg_h", 1000 * q * carbon.product_mol * costing.CARBONATE_KG_MOL)
-    wet, discharged = dry / 0.895, dry / 0.995
-    vapor = wet - discharged
+    wet = dry / 0.895 if crude_dryer else dry + carbon.cake_water_kg_h
     slurry = duty(
         "carbonation_m3_h",
         q * liquor_kg(carbon.mixer.mixed_state[0].flow_mol_comp),
     )
     mix("carbonation", slurry, 4.5, ("9.1", "9.3", "9.4"))
     separate("product", slurry, dry, wet, ("9.7", "9.5", "9.6"))
-    account("product_bin", "3.1", discharged * 3, u.kg)
+    if crude_dryer:
+        discharged = dry / 0.995
+        account("product_bin", "3.1", discharged * 3, u.kg)
     sensible = slurry * 1000 * sensible_heat_mj_kg()
     account("carbonation_heater", "4.8", sensible, u.MJ / u.hr)
     water += (wet - dry) / 1000
@@ -252,17 +258,30 @@ def build(model, scenario):
         quote_musd = b.mvr_reference_cost_musd
     installed = u.convert(quote_musd * 1e6 * u.USD_2009, u.USD_2023)
     power += costing.mvr_power_kw(vapor_kg_h)
-    trains, size = scenario.get("dryer_configuration") or dryer_configuration(
-        value(vapor), value(discharged)
-    )
-    vmax, dmax, fan, drive, purchase = DRYERS[size]
-    if not scenario.get("dryer_discharge_only"):
-        b.capacities.add(vapor <= trains * vmax)
-    b.dryer_discharge_limit_kg_h = Param(initialize=trains * dmax, mutable=True)
-    b.capacities.add(discharged <= b.dryer_discharge_limit_kg_h)
-    installed += u.convert(trains * purchase * 1.5 * 2.25 * u.USD_1994, u.USD_2023)
-    power += trains * (fan + drive)
-    heat = sensible + vapor * (317.5 / 136.1) * costing.WATER_LATENT_HEAT_MJ_KG
+    dryer = None
+    dryer_rating = None
+    heat = sensible
+    if crude_dryer:
+        vapor = wet - discharged
+        dryer_rating = trains, size = scenario.get(
+            "dryer_configuration"
+        ) or dryer_configuration(value(vapor), value(discharged))
+        vmax, dmax, fan, drive, purchase = DRYERS[size]
+        if not scenario.get("dryer_discharge_only"):
+            b.capacities.add(vapor <= trains * vmax)
+        b.dryer_discharge_limit_kg_h = Param(initialize=trains * dmax, mutable=True)
+        b.capacities.add(discharged <= b.dryer_discharge_limit_kg_h)
+        dryer = dict(
+            evaporation_kg_h=vapor,
+            heat_mj_h=vapor * (317.5 / 136.1) * costing.WATER_LATENT_HEAT_MJ_KG,
+            power_kw=trains * (fan + drive),
+            installed_cost=u.convert(
+                trains * purchase * 1.5 * 2.25 * u.USD_1994, u.USD_2023
+            ),
+        )
+        installed += dryer["installed_cost"]
+        power += dryer["power_kw"]
+        heat += dryer["heat_mj_h"]
 
     common_rates = {
         "cleanup_NaOH": fs.cleanup.naoh_mol * flowsheet.MASS_KG_PER_MOL["NaOH"],
@@ -325,7 +344,11 @@ def build(model, scenario):
         fill_volume_m3=fill,
         three_effect=None,
         mvr_configuration=mvr,
-        dryer_configuration=(trains, size),
+        dryer_configuration=dryer_rating,
+        crude_dryer=dryer,
+        crude_gate_costing_basis=(
+            "historical_crude_dryer" if crude_dryer else "wet_cake_separation"
+        ),
         mvr_feed_m3_h=mvr_feed,
         mvr_vapor_kg_h=vapor_kg_h,
         # max(0, net water) is 1-Lipschitz, including at the trim/vapor changeover.
@@ -375,6 +398,59 @@ def mvr_configuration(feed_mgd):
     trains = math.ceil(feed_mgd / MVR_PACKAGES[-1][0])
     flow = feed_mgd / trains
     return trains, 0 if flow < 0.2 else 1 if flow <= 1 else 2
+
+
+def check_mvr_rating(fs, assumptions, raw_l_h, applicability):
+    """Check an explicitly rated MVR at the current liquid and vapor flow."""
+    if not ({"mvr_configuration", "mvr_vapor_rating_kg_h"} & assumptions.keys()):
+        return
+    volumetric_feed = (
+        raw_l_h
+        / 1000
+        * (
+            fs.cleanup.water["combined_filtrate_water_kg"]
+            + liquor_kg(fs.cleanup.liquor)
+        )
+    )
+    feed_mgd = (
+        value(volumetric_feed)
+        * u.convert_value(1, from_units=u.m**3 / u.hr, to_units=u.gallon / u.day)
+        / 1e6
+    )
+    trains, size = assumptions.get("mvr_configuration") or mvr_configuration(feed_mgd)
+    lo = MVR_PACKAGES[size - 1][0] if size else 0
+    hi = MVR_PACKAGES[size][0]
+    checks = [
+        DomainCheck(
+            "mvr_liquid_feed",
+            feed_mgd,
+            trains * lo,
+            trains * hi,
+            "US Mgal/day",
+            "installed MVR train rating",
+        )
+    ]
+    if "mvr_vapor_rating_kg_h" in assumptions:
+        vapor = raw_l_h * value(fs.cleanup.water["concentrator_vapor_kg"])
+        checks.append(
+            DomainCheck(
+                "mvr_vapor",
+                vapor,
+                0,
+                trains * assumptions["mvr_vapor_rating_kg_h"],
+                "kg/h",
+                "installed MVR vapor rating",
+            )
+        )
+    if not all(check.inside for check in checks):
+        raise MaterialApplicabilityError(
+            replace(
+                applicability,
+                disposition="outside_domain",
+                reasons=(*applicability.reasons, "mvr_equipment_rating"),
+                checks=(*applicability.checks, *checks),
+            )
+        )
 
 
 def mvr_quote(trains, segment):

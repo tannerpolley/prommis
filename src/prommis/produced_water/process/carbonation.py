@@ -51,6 +51,10 @@ except ModuleNotFoundError as exc:
 
 from prommis.produced_water.extraction.stage import UNITS
 from prommis.produced_water.paths import REPO_ROOT
+from prommis.produced_water.process.routes import (
+    DomainCheck,
+    MaterialApplicabilityError,
+)
 from prommis.produced_water.thermodynamics import li2co3_solubility as sle
 
 RESULTS = REPO_ROOT / "thermodynamics"
@@ -63,6 +67,28 @@ FEED_LI2CO3_MOL_KG = sle.LI2CO3_FEED_MOL_KG
 MAX_NACL_MOL_KG = (
     6.0  # Last 0.1 mol/kg grid point below halite saturation at 343.15 K in.
 )
+
+
+def salt_coordinate(chloride_mol, water_kg):
+    """NaCl proxy for the fitted matrix, in mol of chloride per kg solvent water."""
+    return chloride_mol / water_kg
+
+
+def check_salt_domain(salt, assessment, basis):
+    """Refuse an unsupported property call before evaluating the ASL record."""
+    check = DomainCheck(
+        "nacl_equivalent", pe.value(salt), 0, MAX_NACL_MOL_KG, "mol/kg water", basis
+    )
+    if not check.inside:
+        raise MaterialApplicabilityError(
+            replace(
+                assessment,
+                disposition="outside_domain",
+                reasons=(*assessment.reasons, "carbonation_nacl_outside_domain"),
+                checks=(*assessment.checks, check),
+            )
+        )
+    return check
 
 
 def fit_filename(assumptions):
@@ -206,6 +232,10 @@ class EpcsaftCarbonationStateData(StateBlockData):
             (self.flow_mol_li2co3, self.lithium_solubility),
         ):
             calculate_variable_from_constraint(var, row)
+            if var is self.nacl_mol_kg:
+                assessment = getattr(self.model(), "carbonation_applicability", None)
+                if assessment is not None:
+                    check_salt_domain(var, assessment, "reactor mixed inlet")
 
     def define_state_vars(self):
         return {"flow_mol_comp": self.flow_mol_comp}

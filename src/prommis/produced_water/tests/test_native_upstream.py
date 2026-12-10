@@ -68,7 +68,7 @@ def test_westmoreland_square_and_optimized():
     assert len(pw.unit_inventory(model)) == 24
     assert len(list(model.component_data_objects(Arc))) == 28
     assert model.case.plant_inputs["mvr_configuration"] == (1, 1)
-    assert model.case.plant_inputs["dryer_configuration"] == (1, 2)
+    assert model.case.plant_inputs["dryer_configuration"] is None
     assert model.case.plant_inputs["product_thickener_count"] == 2
     assert set(model.operating_controls) == {
         "O_A",
@@ -90,7 +90,8 @@ def test_westmoreland_square_and_optimized():
     pw.add_costing(model)
     optimum = pw.optimize_model(model)
     assert (square["dof"], optimum["dof"]) == (0, 10)
-    assert optimum["total_usd_t"] == pytest.approx(39089.11, abs=0.05)
+    assert optimum["crude_gate_costing_basis"] == "wet_cake_separation"
+    assert optimum["total_usd_t"] == pytest.approx(38904.21, abs=0.05)
     assert not optimum["internal_organic_recycle_assumed"]
     for row in (square, optimum):
         assert abs(row["li_closure_kg_h"]) < 1e-6
@@ -180,14 +181,32 @@ def test_hardness_free_feed_has_no_sludge_duty_or_cake_hardness():
     )
 
 
+def _record_hessian_options(monkeypatch, model):
+    solver_class = type(pe.SolverFactory("ipopt"))
+    solve = solver_class.solve
+    hessian_options = []
+
+    def record_options(solver, flowsheet, *args, **kwargs):
+        if hasattr(flowsheet, "finishing_derivatives"):
+            hessian_options.append(
+                (flowsheet is model, kwargs["options"]["hessian_approximation"])
+            )
+        return solve(solver, flowsheet, *args, **kwargs)
+
+    monkeypatch.setattr(solver_class, "solve", record_options)
+    return hessian_options
+
+
 @pytest.mark.component
 @requires_native_flash
 @pytest.mark.parametrize("mother_assay", [None, {"K": 0.01}])
-def test_potassium_in_crude_cake_on_potassium_free_brine(mother_assay):
+def test_potassium_in_crude_cake_on_potassium_free_brine(mother_assay, monkeypatch):
     model = pw.build(site="Westmoreland", crude_cake_mother_mol_kg=mother_assay)
+    hessian_options = _record_hessian_options(monkeypatch, model)
     pw.set_scaling(model)
     pw.initialize_system(model)
     row = pw.solve_system(model)
+    assert hessian_options == [(False, "limited-memory"), (True, "exact")]
     if mother_assay is None:
         assert row["K_ppm"] == pytest.approx(0, abs=1e-12)
     else:
@@ -370,8 +389,22 @@ def test_carbonation_fallback_without_phase_outlet_map(monkeypatch):
     )
     assert_no_legacy_blocks(model)
     pytest.importorskip("epcsaft_pse")
+    from prommis.produced_water.unit_models import (
+        ReactiveElectrolyteFlash,
+        SensibleEconomizer,
+    )
+
     pw.add_finishing_package(model, square_start=True)
-    solve_square(model)
+    assert model.finishing_derivatives == "exact"
+    assert isinstance(model.fs.bicarbonation, ReactiveElectrolyteFlash)
+    assert isinstance(model.fs.decarbonation, ReactiveElectrolyteFlash)
+    assert isinstance(model.fs.economizer, SensibleEconomizer)
+    assert model.fs.bicarbonation.config.derivatives == "exact"
+    hessian_options = _record_hessian_options(monkeypatch, model)
+    row = solve_square(model)
+    assert hessian_options == [(False, "limited-memory"), (True, "exact")]
+    assert row["dof"] == 0
+    assert abs(row["whole_cake_li_closure_kg_h"]) < 1e-6
 
 
 @pytest.mark.component
