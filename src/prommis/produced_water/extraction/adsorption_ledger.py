@@ -230,13 +230,13 @@ class Cycle:
             streams(self.outlets) + list(self.stages[-1].end.items()),
         )
         aqueous = {}
-        aqueous_inventories = {}
+        aqueous_inventories = []
         ionic_inventory = {}
         for stage in self.stages:
             for name, stream in (stage.inlets | stage.outlets).items():
                 if stream.phase == "aqueous":
                     inventory = stream.inventory
-                    aqueous_inventories[name] = inventory
+                    aqueous_inventories.append(("stream", name, inventory))
                     charge, scale = inventory.charge(self.raw_l)
                     aqueous[name] = _residual(
                         "charge_eq", charge, scale, self.raw_l, (name,)
@@ -244,10 +244,10 @@ class Cycle:
             for position, inventories in (("start", stage.start), ("end", stage.end)):
                 for name, inventory in inventories.items():
                     if name == "interstitial" or inventory.ionic_mol is not None:
-                        aqueous_inventories[f"{stage.name}/{name}_{position}"] = (
-                            inventory
+                        aqueous_inventories.append(
+                            ("inventory", f"{stage.name}/{name}_{position}", inventory)
                         )
-        for name, inventory in aqueous_inventories.items():
+        for kind, name, inventory in aqueous_inventories:
             assay = inventory.material_assay(self.raw_l)
             for e in (*assay, *inventory.missing_ions(self.raw_l)):
                 ionic = value(assay.get(e), exception=False)
@@ -265,7 +265,12 @@ class Cycle:
                 if e in inventory.absent and ionic:
                     check["status"] = "failed"
                 if check["status"] != "closed":
-                    ionic_inventory.setdefault(name, {})[e] = check
+                    key = (
+                        f"{kind}:{name}"
+                        if name in ionic_inventory and e in ionic_inventory[name]
+                        else name
+                    )
+                    ionic_inventory.setdefault(key, {})[e] = check
         results = [
             *total.values(),
             *aqueous.values(),

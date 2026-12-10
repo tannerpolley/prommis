@@ -529,6 +529,47 @@ def test_loading_feed_ph_requires_matching_recorded_values():
             route, cycle=replace(route.cycle, stages=(stage, *rest)), matched_feed=assay
         )
         assert reason in assert_refused(candidate, assay, "data_limited").reasons
+    inlet = replace(
+        raw_feed, inventory=replace(raw_feed.inventory, ph=6.000000000000001)
+    )
+    stage = replace(loading, inlets=loading.inlets | {"raw_feed": inlet})
+    near_candidate = replace(
+        route, cycle=replace(route.cycle, stages=(stage, *rest)), matched_feed=feed
+    )
+    assert near_candidate.screen(feed).disposition == "exploratory"
+
+
+@pytest.mark.unit
+def test_stream_matching_stage_inventory_label_still_checks_ionic_assay():
+    route, feed = chloride_fixture()
+    loading, *rest = route.cycle.stages
+    spent = loading.outlets["spent_brine"]
+    contradictory = replace(
+        spent,
+        inventory=replace(
+            spent.inventory,
+            ionic_mol=spent.inventory.ionic_mol
+            | {e: spent.inventory.ionic_mol[e] + 0.100 for e in ("Li", "Cl")},
+        ),
+    )
+    outlets = {
+        ("loading/interstitial_end" if name == "spent_brine" else name): (
+            contradictory if name == "spent_brine" else stream
+        )
+        for name, stream in loading.outlets.items()
+    }
+    candidate = replace(
+        route,
+        cycle=replace(route.cycle, stages=(replace(loading, outlets=outlets), *rest)),
+    )
+    balance = candidate.cycle.balance()
+    assert balance["status"] == "failed"
+    assert set(balance["ionic_inventory"]["loading/interstitial_end"]) == {"Li", "Cl"}
+    assessment = assert_refused(candidate, feed, "outside_domain")
+    assert (
+        "loading/interstitial_end: Li ionic assay conflicts with material inventory"
+        in assessment.reasons
+    )
 
 
 @pytest.mark.unit

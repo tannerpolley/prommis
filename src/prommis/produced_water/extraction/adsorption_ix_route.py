@@ -500,7 +500,7 @@ def _feed_ph_gap(inlet, feed_ph, assay_label):
         inlet_ph = inlet.inventory.ph
         if inlet_ph is None or not isfinite(inlet_ph):
             return "Cycle raw_feed loading pH is unquantified"
-        if inlet_ph != feed_ph:
+        if not isclose(inlet_ph, feed_ph, rel_tol=0.0, abs_tol=1e-9):
             return f"Cycle raw_feed loading pH {inlet_ph} differs from reported feed pH {feed_ph}"
     return None
 
