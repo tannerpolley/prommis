@@ -980,7 +980,9 @@ def test_carbonation_salt_guard_at_both_states(engine):
         "evaporator concentrate",
         "reactor mixed inlet",
     }
-    assert all(c.value == 6.0 and c.inside for c in checks)
+    assert all(
+        c.value == pytest.approx(6.0, rel=1e-12, abs=1e-12) and c.inside for c in checks
+    )
     with pytest.raises(MaterialApplicabilityError) as error:
         attach_case(hardness=False, collected_na=6.1 * concentrate_water_kg - 0.07)
     assert error.value.applicability.checks[-1].basis == "evaporator concentrate"
@@ -1244,6 +1246,9 @@ def test_ix_activity_reporting_keeps_dof_residuals_and_standalone_values(
         ("water_activity", None),
         ("ln_activity_ratio", ("Li_+", "Na_+")),
     )
+    if not hasattr(adapter, "adapt_ion_exchange"):
+        # epcsaft-pse 0.2 provides water activity only.
+        keys = (("water_activity", None),)
     outputs = dict.fromkeys(keys)
     before = {
         c: value(c.body) for c in unit.component_data_objects(Constraint, active=True)
@@ -1258,6 +1263,7 @@ def test_ix_activity_reporting_keeps_dof_residuals_and_standalone_values(
     )
     state = unit.process_flow.properties_in[0]
     assert state.epcsaft_activity is block
+    assert block.config.solvent == "H2O"
     assert degrees_of_freedom(unit) == 0
     residual_delta = max(abs(value(c.body) - before[c]) for c in before)
     assert residual_delta == 0
@@ -1287,6 +1293,7 @@ def test_ix_activity_reporting_keeps_dof_residuals_and_standalone_values(
         derivatives="exact",
         state={"temperature": standalone.temperature, "pressure": standalone.pressure},
         composition=standalone.amount,
+        solvent="H2O",
         species=names,
         counter_ion="Cl_-",
         outputs=outputs,
