@@ -1213,9 +1213,10 @@ def solve_model(m, *, solver=None, solver_options=None):
         max_iter=300,
         hessian_approximation="limited-memory" if mode == "first_order" else "exact",
     ) | (solver_options or {})
-    if isinstance(m.fs.bicarbonation, ReactiveElectrolyteFlash):
+    dof = degrees_of_freedom(m)
+    if dof > 0 and isinstance(m.fs.bicarbonation, ReactiveElectrolyteFlash):
         options.setdefault("nlp_scaling_method", "user-scaling")
-    if degrees_of_freedom(m) == 0:
+    if dof == 0:
         # A fixed-recipe seed must satisfy the balance tolerance on an acceptable exit.
         options.setdefault("OF_acceptable_constr_viol_tol", options["constr_viol_tol"])
     if mode == "first_order" and options["hessian_approximation"] != "limited-memory":
