@@ -19,6 +19,7 @@ from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
 from idaes.core.util.initialization import propagate_state
 from idaes.core.util.model_statistics import degrees_of_freedom
+from idaes.core.util.scaling import set_scaling_factor
 from idaes.models.unit_models.flash import FlashData
 
 from prommis.produced_water.finishing.accounts import HOURS, LATENT, costing
@@ -234,7 +235,22 @@ def _add_reactive_flash(fs, name, model, problem, derivatives):
         derivatives=derivatives,
     )
     fs.add_component(name, unit)
-    set_finishing_state_bounds(unit.properties[0])
+    state = unit.properties[0]
+    set_finishing_state_bounds(state)
+    # Keep the batch balances on their molar basis. Inverse trace amounts
+    # from property initialization would magnify some rows by more than 1e8.
+    for amount in state.flow_mol_phase_comp_true.values():
+        set_scaling_factor(amount, 1, overwrite=False)
+    for row in state.equilibrium.output_constraints.values():
+        set_scaling_factor(row, 1, overwrite=False)
+    # Pressure (Pa) and liquid density (mol/m³) are both of order 1e5.
+    # Scale the density equality with its output to keep the residual comparable.
+    for component in (
+        state.pressure,
+        state.dens_mol_liq,
+        state.density.output_constraints["density", None],
+    ):
+        set_scaling_factor(component, 1e-5, overwrite=False)
     short = "cold" if name == "bicarbonation" else "hot"
     _alias(unit, short, unit.equilibrium)
     _alias(unit, short + "_density", unit.liquid_density)
@@ -258,9 +274,12 @@ def default_flash_builder():
 
 def _chloride_free(model, problem):
     """Remove chloride from the EOS support, balancing its charge with carbonate."""
+    # pylint: disable=import-error
     from epcsaft import Mixture, Parameters, equilibrium
     from epcsaft.examples.li_bicarbonate.model import CL, C, W
     from epcsaft.parameters import document_mapping
+
+    # pylint: enable=import-error
 
     ids = [j for j in model.component_ids if j != CL]
     model = Mixture(
@@ -1157,6 +1176,7 @@ def optimize(feed_y, gate, mother, hot_pco2=None):
 
 def check_finishing_salts(model):
     """Check the flash species against the live cake before initialization or solve."""
+    # pylint: disable-next=import-error
     from epcsaft.examples.li_bicarbonate.model import CL, K
 
     fs = model.fs
@@ -1193,6 +1213,8 @@ def solve_model(m, *, solver=None, solver_options=None):
         max_iter=300,
         hessian_approximation="limited-memory" if mode == "first_order" else "exact",
     ) | (solver_options or {})
+    if isinstance(m.fs.bicarbonation, ReactiveElectrolyteFlash):
+        options.setdefault("nlp_scaling_method", "user-scaling")
     if degrees_of_freedom(m) == 0:
         # A fixed-recipe seed must satisfy the balance tolerance on an acceptable exit.
         options.setdefault("OF_acceptable_constr_viol_tol", options["constr_viol_tol"])

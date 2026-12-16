@@ -12,6 +12,8 @@ The reference values are solutions of the Mars Hill carbonate finishing model
 operating point.
 """
 
+from unittest.mock import patch
+
 import pyomo.environ as pyo
 from pyomo.network import Arc, Port
 from pyomo.util.check_units import assert_units_consistent
@@ -20,6 +22,7 @@ from idaes.core import FlowsheetBlock
 from idaes.core.solvers import get_solver
 from idaes.core.util.exceptions import ConfigurationError
 from idaes.core.util.model_statistics import degrees_of_freedom
+from idaes.core.util.scaling import get_scaling_factor
 
 import pytest
 
@@ -332,7 +335,26 @@ def test_matches_finishing_flowsheet(name):
             (ref.economizer.hx, 0.85),
         ):
             var.fix(value)
-    row = finishing.solve_model(reference)[0]
+    for flash in (ref.bicarbonation, ref.decarbonation):
+        state = flash.properties[0]
+        for amount in state.flow_mol_phase_comp_true.values():
+            assert get_scaling_factor(amount) == 1
+        for balance in state.equilibrium.output_constraints.values():
+            assert get_scaling_factor(balance) == 1
+        assert get_scaling_factor(state.pressure) == 1e-5
+        assert get_scaling_factor(state.dens_mol_liq) == 1e-5
+        assert (
+            get_scaling_factor(state.density.output_constraints["density", None])
+            == 1e-5
+        )
+    with patch.object(
+        reference, "report_solution", wraps=reference.report_solution
+    ) as report:
+        row = finishing.solve_model(reference)[0]
+    log = report.call_args.args[0]
+    assert "EXIT: Optimal Solution Found." in log
+    assert "Cutting back alpha due to evaluation error" not in log
+    assert row["dry_product_kg_h"] == _exact(CASES[name]["product"])
 
     cold_feed = ref.ix_polishing.feed.vars
     species = [key for key in cold_feed if key != "volume_m3"]
