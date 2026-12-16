@@ -347,10 +347,16 @@ def test_matches_finishing_flowsheet(name):
             get_scaling_factor(state.density.output_constraints["density", None])
             == 2e-5
         )
-    with patch.object(
+    solver = pyo.SolverFactory("ipopt")
+    with patch.object(solver, "solve", wraps=solver.solve) as solve, patch.object(
         reference, "report_solution", wraps=reference.report_solution
     ) as report:
-        row = finishing.solve_model(reference)[0]
+        row = finishing.solve_model(reference, solver=solver)[0]
+    options = solve.call_args.kwargs["options"]
+    if name == "baseline":
+        assert "nlp_scaling_method" not in options
+    else:
+        assert options["nlp_scaling_method"] == "user-scaling"
     log = report.call_args.args[0]
     assert "EXIT: Optimal Solution Found." in log
     assert "Cutting back alpha due to evaluation error" not in log
