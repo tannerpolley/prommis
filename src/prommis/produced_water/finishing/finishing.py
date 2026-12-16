@@ -243,14 +243,14 @@ def _add_reactive_flash(fs, name, model, problem, derivatives):
         set_scaling_factor(amount, 1, overwrite=False)
     for row in state.equilibrium.output_constraints.values():
         set_scaling_factor(row, 1, overwrite=False)
-    # Pressure (Pa) and liquid density (mol/m³) are both of order 1e5.
-    # Scale the density equality with its output to keep the residual comparable.
+    # Use bar for pressure and a nominal liquid density of 50,000 mol/m³.
+    # Keep the density equality on the same scale as its output.
+    set_scaling_factor(state.pressure, 1e-5, overwrite=False)
     for component in (
-        state.pressure,
         state.dens_mol_liq,
         state.density.output_constraints["density", None],
     ):
-        set_scaling_factor(component, 1e-5, overwrite=False)
+        set_scaling_factor(component, 2e-5, overwrite=False)
     short = "cold" if name == "bicarbonation" else "hot"
     _alias(unit, short, unit.equilibrium)
     _alias(unit, short + "_density", unit.liquid_density)

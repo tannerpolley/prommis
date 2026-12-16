@@ -342,10 +342,10 @@ def test_matches_finishing_flowsheet(name):
         for balance in state.equilibrium.output_constraints.values():
             assert get_scaling_factor(balance) == 1
         assert get_scaling_factor(state.pressure) == 1e-5
-        assert get_scaling_factor(state.dens_mol_liq) == 1e-5
+        assert get_scaling_factor(state.dens_mol_liq) == 2e-5
         assert (
             get_scaling_factor(state.density.output_constraints["density", None])
-            == 1e-5
+            == 2e-5
         )
     with patch.object(
         reference, "report_solution", wraps=reference.report_solution
