@@ -52,7 +52,7 @@ def attach_ion_exchange_activities(unit, *, model, species, counter_ion, outputs
     """Attach and initialize optional reporting equations at an initialized IX inlet."""
     # pylint: disable=import-outside-toplevel
     try:
-        from epcsaft_pse import adapt_ion_exchange
+        from epcsaft_pse import adapt_mcas
     except ModuleNotFoundError as error:
         if error.name not in {"epcsaft", "epcsaft_pse"}:
             raise
@@ -62,10 +62,23 @@ def attach_ion_exchange_activities(unit, *, model, species, counter_ion, outputs
         ) from error
     except ImportError as error:
         raise ImportError(
-            "IX activity reporting requires epcsaft_pse with adapt_ion_exchange"
+            "IX activity reporting requires epcsaft_pse with adapt_mcas"
         ) from error
-    block = adapt_ion_exchange(
-        unit, model=model, species=species, counter_ion=counter_ion, outputs=outputs
+    from prommis.ion_exchange.ion_exchange_multicomponent import (
+        IonExchangeMultiCompData,
     )
-    block.initialize()
-    return block
+
+    if not isinstance(unit, IonExchangeMultiCompData):
+        raise TypeError("unit must be a PrOMMiS IonExchangeMultiComp")
+    # The IX adapter does not forward the solvent to the MCAS activity block.
+    state = unit.process_flow.properties_in[unit.flowsheet().time.first()]
+    state.epcsaft_activity = adapt_mcas(
+        state,
+        model=model,
+        species=species,
+        counter_ion=counter_ion,
+        solvent="H2O",
+        outputs=outputs,
+    )
+    state.epcsaft_activity.initialize()
+    return state.epcsaft_activity
