@@ -182,6 +182,7 @@ def test_nonsx_liquor_to_cake(engine, target, expected_crystals):
 
 @pytest.mark.component
 def test_carbonation_seed_and_post_solve_branch_check(engine):
+    # pylint: disable-next=import-error
     from epcsaft_pse import SaturationBranchError
 
     from prommis.produced_water.process import strip_and_carbonation as carbonation
@@ -298,6 +299,7 @@ def test_liquor_qualification_evidence():
 @pytest.mark.component
 @pytest.mark.parametrize("with_impurities", [False, True])
 def test_cake_finishes_without_sx(engine, with_impurities):
+    # pylint: disable-next=import-error
     from epcsaft.examples.li_bicarbonate.model import CL, GAS, NA, B, C, K, W
 
     cake = _cake()
@@ -521,3 +523,150 @@ def test_full_displacement_removes_flash_k_and_cl(engine):
     wash.displacement.set_value(0.9)
     with pytest.raises(ValueError, match=r"K, Cl.*Rebuild"):
         solve_model(m)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "missing", ["recovered_acid_water", "H", "Ca", "water", "volume"]
+)
+def test_incomplete_liquor_stops_before_cleanup(missing):
+    liquor = _liquor()
+    if missing == "H":
+        liquor = replace(
+            liquor,
+            species_mol_h={e: n for e, n in liquor.species_mol_h.items() if e != "H"},
+        )
+    elif missing == "Ca":
+        liquor = replace(liquor, absent_species=("Mg", "Sr", "C", "K"))
+    elif missing in ("water", "volume"):
+        liquor = replace(
+            liquor, **{"water_mol_h" if missing == "water" else "volume_m3_h": None}
+        )
+    else:
+        liquor = replace(liquor, unquantified=(missing,))
+    model = _model()
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        _attach(liquor, 0.8, model=model)
+    assessment = caught.value.applicability
+    assert assessment.disposition == "data_limited"
+    assert assessment.missing_analytes == (missing,)
+    assert assessment.partial_result is liquor
+    assert model.fs.component("cleanup") is None
+
+
+@pytest.mark.unit
+def test_free_acid_on_raw_litre_basis():
+    liquor = _liquor()
+    for delta, expected in ((0.9e-5, "inside_domain"), (1.1e-5, "outside_domain")):
+        changed = replace(
+            liquor, species_mol_h=liquor.species_mol_h | {"H": 1000 + delta}
+        )
+        assert qualify_liquor(changed, case_assumptions("base")).disposition == expected
+
+
+@pytest.mark.component
+def test_carbonation_salt_boundary_and_recycle(engine):
+    from math import nextafter
+
+    from prommis.produced_water.process import carbonation, strip_and_carbonation
+
+    for salt in (nextafter(6.0, 0.0), 6.0):
+        assert carbonation.check_salt_domain(salt, None, "concentrate").inside
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        carbonation.check_salt_domain(6.01, None, "concentrate")
+    assessment = caught.value.applicability
+    assert assessment.disposition == "outside_domain"
+    assert assessment.actual == 6.01
+    assert assessment.limit == (0, 6.0)
+
+    model, _ = _attach(_liquor(), 0.8, equipment={"mother_recycle": 0.5})
+    carbon = model.fs.carbonation
+    for block, basis in (
+        (model.fs.concentration.concentrate_state, "evaporator concentrate"),
+        (carbon.mixer.mixed_state, "reactor mixed inlet"),
+        (carbon.splitter.mixed_state, "mother liquor"),
+        (carbon.splitter.purge_state, "mother liquor purge"),
+        (carbon.splitter.recycle_state, "mother liquor recycle"),
+        (carbon.mixer.recycle_state, "reactor recycle inlet"),
+    ):
+        flows = block[0].flow_mol_comp
+        initial = V(flows["Cl"])
+        flows["Cl"].set_value(6.01 * V(flows["H2O"] * carbon.water_molar_mass_kg))
+        with pytest.raises(MaterialApplicabilityError) as caught:
+            strip_and_carbonation.check_carbonation_solution(model.fs)
+        assert caught.value.applicability.basis == basis
+        flows["Cl"].set_value(initial)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "key, value",
+    [("fit", "unqualified.json"), ("temperature_k", 298.15), ("pressure_pa", 2e5)],
+)
+def test_unqualified_carbonation_case_precedes_thermodynamics(key, value):
+    with pytest.raises(MaterialApplicabilityError) as caught:
+        _attach(_liquor(), 0.8, equipment={"carbonation_" + key: value})
+    assert caught.value.applicability.actual == value
+    assert caught.value.applicability.disposition == "outside_domain"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("offset", [0.00799, 0.85001, float("nan")])
+def test_hot_offset_bounds(offset):
+    with pytest.raises(ValueError, match="hot_excess_bar"):
+        attach_finishing(
+            cake=_cake(),
+            settings=FinishingSettings(hot_excess_bar=offset),
+            saturation_model="eos",
+        )
+
+
+@pytest.mark.unit
+def test_cyipopt_is_optional(monkeypatch):
+    from prommis.produced_water import native_flowsheet
+    from prommis.produced_water.process.routes import MissingDependency
+
+    monkeypatch.setitem(sys.modules, "cyipopt", None)
+    with pytest.raises(MissingDependency, match="cyipopt"):
+        native_flowsheet.build(solver="cyipopt")
+    with pytest.raises(MissingDependency, match="cyipopt"):
+        solve_model(None, solver="cyipopt")
+
+
+@pytest.mark.component
+def test_measured_cake_eos_limited_memory(engine):
+    pytest.importorskip("cyipopt")
+    model = attach_finishing(cake=_cake(), saturation_model="eos")
+    row, _, diag = solve_model(model, solver="cyipopt")
+    assert not failed_checks(row, diag)
+    assert diag["hessian_evaluations"] == 0
+    assert row["hot_total_bar"] == pytest.approx(0.89948809235, abs=1e-10)
+
+
+@pytest.mark.component
+def test_eos_pressure_derivatives_and_mixed_orders(engine):
+    pytest.importorskip("cyipopt")
+    # pylint: disable=import-error
+    from pyomo.core.expr.numeric_expr import ExternalFunctionExpression
+    from pyomo.core.expr.visitor import identify_components
+
+    from epcsaft.examples.li_bicarbonate.model import W
+    from epcsaft.idaes import pure_saturation_pressure
+    from epcsaft.idaes._saturation import saturation_parameters
+
+    model = attach_finishing(cake=_cake(), derivatives="exact", saturation_model="eos")
+    hot = model.fs.decarbonation
+    params = model.fs.decarbonation_properties
+    water, _ = saturation_parameters(params.config.model, W)
+    (call,) = identify_components(hot.pressure_eq.body, {ExternalFunctionExpression})
+    for temperature in (353.15, 363.15, 368.15):
+        ref = pure_saturation_pressure(water, temperature, 2)
+        pressure, gradient, hessian = hot.water_psat.evaluate_fgh(
+            [temperature, *call.args[1:]]
+        )
+        assert pressure == pytest.approx(ref.pressure_pa, rel=1e-10)
+        assert gradient[0] == pytest.approx(ref.first_derivative, rel=1e-10)
+        assert hessian[0] == pytest.approx(ref.second_derivative, rel=1e-10)
+    params.config.derivatives = "first_order"
+    with pytest.raises(ValueError, match="Mixed derivative orders"):
+        solve_model(model, solver="cyipopt")

@@ -15,12 +15,7 @@ import pyomo.environ as pe
 
 import numpy as np
 
-from prommis.produced_water.finishing.finishing import (
-    FINISH,
-    HOURS,
-    LATENT,
-    LCE_PER_LI,
-)
+from prommis.produced_water.finishing.finishing import FINISH, HOURS, LATENT, LCE_PER_LI
 from prommis.produced_water.finishing.finishing import SQUARE_FINISH as SQUARE_FINISH
 from prommis.produced_water.finishing.finishing import (
     FinishingSettings,
@@ -39,6 +34,7 @@ from prommis.produced_water.process.routes import (
     MARS_HILL_CAKE_REPLAY,
     ReturnDestination,
     SideStream,
+    require_optional,
     split_return,
 )
 
@@ -124,12 +120,22 @@ def add_finishing_package(
     flash_builder=None,
     crude_cake_mother_mol_kg=None,
     crude_cake_hardness_kg_kg=None,
+    saturation_model="antoine",
+    pressure_mode="fixed_offset",
+    solver="ipopt",
 ):
     """Attach the modular, extraction-agnostic battery-grade Li2CO3 finishing package onto ``model``.
 
     Connects cake wash, cold CO2 bicarbonation, IX polishing, hot thermal decarbonation with
     economizer, and drying/milling to the crude Li2CO3 stream produced upstream.
     """
+    if pressure_mode not in ("fixed_offset", "matched_pressure"):
+        raise ValueError(f"Unknown hot pressure mode: {pressure_mode}")
+    if solver not in ("ipopt", "cyipopt"):
+        raise ValueError(f"Unknown finishing solver: {solver}")
+    if solver == "cyipopt":
+        require_optional("cyipopt")
+    model.finishing_solver = solver
     destination = bleed_return if isinstance(bleed_return, ReturnDestination) else None
     if destination is None and bleed_return not in (
         "none",
@@ -193,9 +199,14 @@ def add_finishing_package(
     finish_inputs = dict(
         unit_prices=model.unified_candidate["objective"].get("unit_prices"),
         flash_builder=flash_builder,
+        saturation_model=saturation_model,
     )
     settings = FinishingSettings()
-    if not use_square and replay:
+    # With the Precipitator, the fixed historical return start exceeds the
+    # live sodium limit. Initialize that circuit at the square finishing
+    # recipe. Keep the established Flash warm start for the coupled release.
+    use_square_return = bleed_return != "none" and not mother_liquor_return.FLASH
+    if not use_square and replay and not use_square_return:
         with (HERE / "results/five_water_battery_grade.csv").open() as stream:
             baseline = next(
                 row
@@ -204,8 +215,18 @@ def add_finishing_package(
             )
         baseline["hot_excess_bar"] = float(
             baseline["hot_total_bar"]
-        ) - water_saturation_bar(float(baseline["hot_C"]))
+        ) - water_saturation_bar(
+            float(baseline["hot_C"]), saturation_model=saturation_model
+        )
         settings = replace(settings, **{k: float(baseline[k]) for k in FINISH})
+    elif pressure_mode == "matched_pressure" and saturation_model != "antoine":
+        # Preserve the original square total pressure without clipping the offset.
+        target = water_saturation_bar(settings.hot_C) + settings.hot_excess_bar
+        settings = replace(
+            settings,
+            hot_excess_bar=target
+            - water_saturation_bar(settings.hot_C, saturation_model=saturation_model),
+        )
     attach_finishing(
         model,
         cake=cake,
@@ -278,9 +299,12 @@ def add_finishing_package(
             gate_usd_t=pe.value(cake.gate_usd_t),
         )
         finish_seed = attach_finishing(
-            cake=seed_cake, settings=seed_settings, **finish_inputs
+            cake=seed_cake,
+            settings=seed_settings,
+            derivatives="exact" if solver == "cyipopt" else "first_order",
+            **finish_inputs,
         )
-        solve_model(finish_seed)
+        solve_model(finish_seed, solver=solver)
         for v in finish_seed.component_data_objects(pe.Var):
             target = model.find_component(v.name)
             if target is not None and not target.fixed and v.value is not None:
@@ -310,6 +334,9 @@ def build_unified(
     physical_water=False,
     crude_cake_mother_mol_kg=None,
     crude_cake_hardness_kg_kg=None,
+    saturation_model="antoine",
+    pressure_mode="fixed_offset",
+    solver="ipopt",
 ):
     """Build the coupled upstream and finishing plant onto ``model`` (creating one if omitted)."""
     from prommis.produced_water.produced_water_flowsheet import (
@@ -335,6 +362,9 @@ def build_unified(
         square=square,
         crude_cake_mother_mol_kg=crude_cake_mother_mol_kg,
         crude_cake_hardness_kg_kg=crude_cake_hardness_kg_kg,
+        saturation_model=saturation_model,
+        pressure_mode=pressure_mode,
+        solver=solver,
     )
 
 

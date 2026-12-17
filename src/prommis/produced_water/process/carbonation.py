@@ -16,6 +16,7 @@ from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process.routes import (
     DomainCheck,
     MaterialApplicabilityError,
+    RouteApplicability,
 )
 
 RESULTS = REPO_ROOT / "thermodynamics"
@@ -41,6 +42,13 @@ def backend():
     return epcsaft_pse
 
 
+def assessment_for(fs):
+    """Keep standalone carbonation refusals on the same basis as connected runs."""
+    return getattr(fs.model(), "carbonation_applicability", None) or RouteApplicability(
+        "carbonation", "supplied concentrate", "inside_domain"
+    )
+
+
 def check_salt_domain(salt, assessment, basis):
     """Report the shared salt admission limit on the route's applicability record."""
     properties = backend()
@@ -55,14 +63,18 @@ def check_salt_domain(salt, assessment, basis):
     try:
         properties.check_salt_domain(salt, basis)
     except ValueError as error:
-        if assessment is None:
-            raise
+        assessment = assessment or RouteApplicability(
+            "carbonation", basis, "inside_domain"
+        )
         raise MaterialApplicabilityError(
-            replace(
-                assessment,
-                disposition="outside_domain",
-                reasons=(*assessment.reasons, "carbonation_nacl_outside_domain"),
-                checks=(*assessment.checks, check),
+            replace(assessment, checks=(*assessment.checks, check)).refusal(
+                "carbonation",
+                "carbonation_nacl_outside_domain",
+                actual=check.value,
+                units=check.unit,
+                basis=basis,
+                limit=(check.lower, check.upper),
+                evidence=(ASSUMPTIONS["carbonation_fit"],),
             )
         ) from error
     return check
@@ -75,6 +87,7 @@ def fit_filename(assumptions):
 @cache
 def fitted_model(filename):
     """Return the retained mixture and solid law for the carbonation temperature."""
+    # pylint: disable-next=import-error
     from epcsaft import Mixture
 
     from prommis.produced_water.thermodynamics import li2co3_solubility as sle
