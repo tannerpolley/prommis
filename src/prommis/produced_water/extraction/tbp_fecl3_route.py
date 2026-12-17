@@ -50,6 +50,10 @@ from prommis.produced_water.process.waters import (
     charge_closure,
 )
 
+# Nominal pure TBP concentration (mol/L). Allow two volume percentage
+# points for the exploratory conversion from total ligand to neat volume.
+PURE_TBP_MOL_L = 3.65
+TBP_VOLUME_TOLERANCE = 0.02
 BARRED_PACKET = "iron-iii-chloride-fixed-geometry/1"
 LIMITATIONS = (
     "Algebraic inventory only. No qualified phase behavior, heat demand, product or plant cost.",
@@ -455,6 +459,21 @@ class TBPFeCl3Route:
             check("H", hydrogen, 0, 0, "mol/L")
             check("temperature", temperature, 23, 27, "degC")
             check("TBP", self.tbp_volume_fraction, 0.6, 0.6, "volume fraction")
+            if self.circuit and all(
+                _finite(n) for n in self.circuit.organic_mol_l.values()
+            ):
+                _, formulas = chemistry.formulas()
+                total = math.fsum(
+                    n * formulas.get(s, {}).get("TBP", 0)
+                    for s, n in self.circuit.organic_mol_l.items()
+                )
+                check(
+                    "TBP from inventory",
+                    total / PURE_TBP_MOL_L,
+                    0.60 - TBP_VOLUME_TOLERANCE,
+                    0.60 + TBP_VOLUME_TOLERANCE,
+                    "volume fraction",
+                )
             for e in ("Na", "Ca", "K"):
                 check(e, mol.get(e), 0, 0, "mol/L")
             if self.diluent != "kerosene":
@@ -701,15 +720,9 @@ def _validate_fixture(recipe):
         "strip": {"H2O_aq", "H_aq", "Cl_aq"},
         "regeneration": {"H2O_aq", "Na_aq", "OH_aq", "H_aq", "Cl_aq", "Fe_aq"},
     }
-    # No organic component may have a net consumption larger than its
-    # fresh makeup. This includes bound Fe carriers lost with the purge.
-    available = {
-        s: recipe.organic_l_h
-        * (1 - recipe.recycle_fraction)
-        * recipe.organic_mol_l.get(s, 0)
-        for s in organic
-    }
-    for name, section in recipe.sections.items():
+    organic_changes = []
+    for name in stages.SECTIONS:
+        section = recipe.sections[name]
         aq = section.aqueous_mol_l
         if aq.get("H2O_aq", 0) <= 0 or (
             name in supported
@@ -725,32 +738,33 @@ def _validate_fixture(recipe):
             for row in section.extents
         ):
             raise ValueError(f"Require explicit nonnegative {name} extents")
-        # Test each fresh section budget using the same transfer columns
-        # as the contactor. A recirculated wash cannot supply net reagent.
+        changes = [
+            {
+                species: math.fsum(
+                    reactions[reaction].get(species, 0) * extent
+                    for reaction, extent in row.items()
+                )
+                for species in (*aqueous, *organic)
+            }
+            for row in section.extents
+        ]
+        # Aqueous stages are numbered along the feed. Organic runs countercurrent.
+        organic_changes.extend(reversed(changes))
         volume = recipe.organic_l_h / section.organic_to_aqueous
-        if name == "scrub":
-            volume *= 1 - recipe.scrub_recycle_fraction
-        changes = {
-            species: math.fsum(
-                reactions[reaction].get(species, 0) * extent
-                for row in section.extents
-                for reaction, extent in row.items()
+        recycle = recipe.scrub_recycle_fraction if name == "scrub" else 0
+        residual = {
+            s: _trace_flow(
+                name, s, volume * (1 - recycle) * aq.get(s, 0), recycle, changes
             )
-            for species in (*aqueous, *organic)
+            for s in aqueous
         }
-        residual = {key: volume * aq.get(key, 0) + changes[key] for key in aqueous}
-        for key in organic:
-            available[key] += changes[key]
-        if name == "extraction" and changes["Li_aq"] >= 0:
+        if name == "extraction" and math.fsum(row["Li_aq"] for row in changes) >= 0:
             raise ValueError("Missing fresh lithium transfer")
         if name == "strip" and (
             residual["Li_aq"] <= 0
             or any(residual[s] for s in ("H_aq", "Mg_aq", "Na_aq"))
         ):
             raise ValueError("Unpolished strip acid, impurities or missing product Li")
-        for species, amount in residual.items():
-            if amount < 0:
-                raise ValueError(f"{name} transfer exceeds available {species}")
         if (
             name == "regeneration"
             and residual["Fe_aq"]
@@ -758,9 +772,28 @@ def _validate_fixture(recipe):
             and section.saturation_index_upper is None
         ):
             raise ValueError("Residual Fe and hydroxide require a precipitation check")
-    for key, amount in available.items():
-        if amount < 0:
-            raise ValueError(f"Organic transfer exceeds available {key}")
+    for s in organic:
+        fresh = (
+            recipe.organic_l_h
+            * (1 - recipe.recycle_fraction)
+            * recipe.organic_mol_l.get(s, 0)
+        )
+        recycle = recipe.recycle_fraction
+        if s in ("TBP_org", "diluent_org"):
+            recycle *= 1 - recipe.dissolution_fraction
+        _trace_flow("Organic", s, fresh, recycle, organic_changes)
+
+
+def _trace_flow(name, species, fresh, recycle, changes):
+    """Solve the steady inlet and check each contact before any model exists."""
+    flow = stages._recycled_inlet(fresh, recycle, (row[species] for row in changes))
+    if flow < 0:
+        raise ValueError(f"{name} transfer exceeds available {species}")
+    for row in changes:
+        flow = stages._remaining(flow, row[species])
+        if flow < 0:
+            raise ValueError(f"{name} transfer exceeds available {species}")
+    return flow
 
 
 def _provenance(train, admission):
@@ -807,6 +840,8 @@ def _liquor(train, admission):
         train.model.fs.time, tuple(amounts), rule=lambda _, t, e: amounts[e]
     )
     b.liquor_port = Port(initialize={"flow_mol_comp": b.liquor_mol_h})
+    solvents = ("TBP", "diluent")
+    carryover = train.recipe.dissolution_fraction or train.recipe.entrainment_fraction
     return LiquorState.from_port(
         b.liquor_port,
         volume_m3_h=train.recipe.organic_l_h
@@ -816,7 +851,9 @@ def _liquor(train, admission):
         pressure_pa=conditions["pressure_pa"],
         raw_l_h=admission.raw_l_h,
         species_basis="exploratory TBP strip, aqueous ions, mol/h",
-        absent_species=("Mg", "Ca", "Sr", "C", "K", "Fe", "TBP", "diluent"),
+        absent_species=("Mg", "Ca", "Sr", "C", "K", "Fe")
+        + (() if carryover else solvents),
+        unquantified=solvents if carryover else (),
     )
 
 

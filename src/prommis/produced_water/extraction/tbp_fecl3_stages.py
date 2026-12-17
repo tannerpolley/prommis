@@ -240,6 +240,19 @@ class TBPCircuitRecipe:
         )
 
 
+def _remaining(inlet, change):
+    """Remove cancellation noise relative to the species throughput (mol/h)."""
+    return 0.0 if math.isclose(inlet, -change, rel_tol=CLOSURE_RTOL) else inlet + change
+
+
+def _recycled_inlet(makeup, recycle, changes):
+    """Solve F = makeup + recycle * (F + net generation), in mol/h."""
+    changes = tuple(changes)
+    produced = math.fsum(x for x in changes if x > 0)
+    consumed = math.fsum(x for x in changes if x < 0)
+    return _remaining(makeup + recycle * produced, recycle * consumed) / (1 - recycle)
+
+
 def _nonnegative(*amounts):
     if any(not math.isfinite(n) or n < 0 for n in amounts):
         raise ValueError("Material amounts must be finite and nonnegative")
@@ -256,7 +269,10 @@ def check_fe_capacity(li, fe, *, h=0, na=0, mg_r2=0, mg_cl_r=0):
 def check_acid_exhaustion(li, initial_acid, *, stripped=0, other_sinks=0):
     """Return the maximum one-for-one stripped fraction on a common mole basis."""
     _nonnegative(li, initial_acid, stripped, other_sinks)
-    if stripped > li or stripped + other_sinks > initial_acid:
+    if (
+        _remaining(li, -stripped) < 0
+        or _remaining(initial_acid, -stripped - other_sinks) < 0
+    ):
         raise ValueError("Strip exceeds lithium inventory or exhausts available acid")
     return min(1.0, (initial_acid - other_sinks) / li) if li else 0.0
 
@@ -276,6 +292,15 @@ def check_fe_precipitation(
                 "Fe(OH)3 requires explicit precipitation and a solids route"
             )
     return precipitated
+
+
+def _check_adapter_stability(section, formulas, flows):
+    if (
+        section.saturation_index_upper is None
+        and pe.value(flows.get("OH_aq", 0)) > 0
+        and any(formulas[s].get("Fe") and pe.value(n) > 0 for s, n in flows.items())
+    ):
+        raise ValueError("Fe and hydroxide require a precipitation check")
 
 
 def _check_stream(flows):
@@ -437,7 +462,7 @@ class TBPBuild:
                 r = fraction * b.return_fraction[key]
                 makeup = b.fresh[key] + (1 - fraction) * b.tear[key]
                 path = self.sections.values() if phase == "organic" else (unit,)
-                delta = math.fsum(
+                changes = (
                     pe.value(
                         getattr(
                             u.mscontactor, phase + "_heterogeneous_reactions_generation"
@@ -446,7 +471,7 @@ class TBPBuild:
                     for u in path
                     for k in u.mscontactor.elements
                 )
-                flow.set_value((makeup + r * delta) / (1 - r))
+                flow.set_value(_recycled_inlet(makeup, r, changes))
             else:
                 calculate_variable_from_constraint(flow, b.inlet[key])
         order = ms.elements if phase == "aqueous" else reversed(ms.elements)
@@ -456,7 +481,9 @@ class TBPBuild:
         for k, upstream, state in zip(order, states, states[1:]):
             for s, v in state.items():
                 v.set_value(
-                    pe.value(upstream[s]) + pe.value(generation[0, k, phase, s])
+                    _remaining(
+                        pe.value(upstream[s]), pe.value(generation[0, k, phase, s])
+                    )
                 )
 
     def _initialize_equilibrium(self, solver):
@@ -549,6 +576,11 @@ class TBPBuild:
                 _check_balance(
                     _inventory(formulas, incoming), _inventory(formulas, outgoing)
                 )
+                if self.recipe.chemistry.mode == "epcsaft_adapter":
+                    for state in (incoming, outgoing):
+                        _check_adapter_stability(
+                            self.recipe.sections[name], formulas, state
+                        )
             if name == "regeneration" and "FeOH3_s" in aq:
                 outlet = aqueous[-1]
                 check_fe_precipitation(
@@ -711,6 +743,10 @@ def _validate_recipe(recipe, aq, org):
         ):
             raise ValueError("Unsupported aqueous species")
         _check_stream(section.aqueous_mol_l)
+        if recipe.chemistry.mode == "epcsaft_adapter":
+            _check_adapter_stability(
+                section, aq | org, dict(section.aqueous_mol_l) | recipe.organic_mol_l
+            )
         check_fe_precipitation(
             sum(row.get("precipitate", 0) for row in section.extents),
             saturation_index_upper=section.saturation_index_upper,

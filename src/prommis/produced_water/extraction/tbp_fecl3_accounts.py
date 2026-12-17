@@ -105,10 +105,14 @@ class TBPCostBasis:
     operating_hours_year: float
 
     def validate(self):
+        material = " ".join(
+            (self.material or "").casefold().replace("-", " ").replace("_", " ").split()
+        )
         if (
-            not self.material
-            or not self.material.strip()
-            or self.material.casefold().strip() in {"unknown", "carbon steel"}
+            not material
+            or material == "unknown"
+            or "carbon steel" in material
+            or "mild steel" in material
             or not all(
                 (self.exposure_basis.get(service) or "").strip()
                 for service in ("HCl", "FeCl3", "concentrated chloride")

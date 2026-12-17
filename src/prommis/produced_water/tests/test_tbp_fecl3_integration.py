@@ -89,12 +89,9 @@ def _exploratory_route():
             ),
         },
         organic_l_h=1,
-        organic_mol_l={"Na_R_org": 0.5, "TBP_org": 1, "diluent_org": 2},
+        organic_mol_l={"Na_R_org": 0.5, "TBP_org": 1.19, "diluent_org": 2},
         recycle_fraction=0.5,
         scrub_recycle_fraction=0.5,
-        entrainment_fraction=0.03125,
-        loss_fraction=0.03125,
-        dissolution_fraction=0.015625,
     )
     basis = accounts.TBPCostBasis(
         prices={
@@ -134,7 +131,7 @@ def test_lazy_dependencies_and_native_imports():
     script = """
 import sys
 
-for pkg in ("epcsaft", "epcsaft_pse", "watertap", "reaktoro"):
+for pkg in ("epcsaft", "epcsaft_pse", "watertap", "reaktoro", "cyipopt"):
     sys.modules[pkg] = None
 
 import pyomo.environ as pe
@@ -196,7 +193,7 @@ circuit = tbp_fecl3_stages.TBPCircuitRecipe(
         ),
     },
     organic_l_h=1,
-    organic_mol_l={"Na_R_org": 0.5, "TBP_org": 1, "diluent_org": 2},
+    organic_mol_l={"Na_R_org": 0.5, "TBP_org": 1.19, "diluent_org": 2},
     recycle_fraction=0.5,
     scrub_recycle_fraction=0.5,
 )
@@ -240,7 +237,7 @@ fs.wash_in = pe.Var(fs.time, tuple(amounts), units=pe.units.mol / pe.units.hr)
 fs.receiver = Port(initialize={"flow_mol_comp": fs.wash_in})
 result.connect_return(destination=ReturnDestination("wash", fs.receiver, tuple(amounts)), fraction=0.5)
 assert degrees_of_freedom(model) == 0
-for pkg in ("epcsaft", "epcsaft_pse", "watertap", "reaktoro"):
+for pkg in ("epcsaft", "epcsaft_pse", "watertap", "reaktoro", "cyipopt"):
     assert sys.modules[pkg] is None
 """
     subprocess.run([sys.executable, "-c", script], check=True)
@@ -305,8 +302,11 @@ def test_preflight_and_refusal_ordering(route, case, disposition, match):
 
     # 4. build(model, ...) never mutates the model on refusal, even with a refused admission.
     model = pe.ConcreteModel()
+    refused = replace(
+        route.admit(_delivery()), handoff=handoff, applicability=err.value.applicability
+    )
     with pytest.raises(MaterialApplicabilityError, match=match):
-        test_route.build(model, test_route.admit(handoff))
+        test_route.build(model, refused)
     assert not model.component_map()
 
 
@@ -544,11 +544,15 @@ def test_tbp_pfd_unit_connection_and_boundary_parity(route):
         "regeneration": "organic_strip_to_regeneration",
         "extraction": "organic_recycle",
     }
+    assert set(declared_connections) == set(expected_targets.values())
     for section, conn_key in expected_targets.items():
-        assert conn_key in declared_connections
-        assert any(
-            idx[0] == section for idx in b.inlet
-        ), f"Missing organic inlet connection for {section}"
+        src, dst = declared_connections[conn_key]
+        assert isinstance(model.find_component(src), Port)
+        assert isinstance(model.find_component(dst), Port)
+        assert dst == f"fs.tbp.{section}.organic_inlet"
+        assert {
+            s for name, s in b.inlet if name == section and s.endswith("_org")
+        } == set(route.circuit.chemistry.formulas()[1])
 
     # 3. One-to-one open boundary port parity.
     open_ports = set()
@@ -559,3 +563,27 @@ def test_tbp_pfd_unit_connection_and_boundary_parity(route):
                 open_ports.add(port.name)
     open_ports.add(result.liquor_port.name)
     assert open_ports == set(declared_ports)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("split", ["dissolution_fraction", "entrainment_fraction"])
+def test_unquantified_solvent_carryover(route, split):
+    route = replace(route, circuit=replace(route.circuit, **{split: 0.01}))
+    result = route.build(pe.ConcreteModel(), route.admit(_delivery()))
+    liquor = result.liquor
+    assert set(liquor.unquantified) == {"TBP", "diluent"}
+    assert not set(liquor.absent_species).intersection(liquor.unquantified)
+    assert (
+        qualify_liquor(liquor, {"concentrate_li_mol_kg": 1}).disposition
+        == "data_limited"
+    )
+    downstream = pe.ConcreteModel()
+    downstream.fs = FlowsheetBlock(dynamic=False)
+    with pytest.raises(
+        MaterialApplicabilityError, match="unquantified_liquor_inventory"
+    ):
+        connect_liquor_to_carbonation(
+            downstream.fs, liquor, flowsheet_design.case_assumptions("base")
+        )
+    assert downstream.fs.component("concentration") is None
+    assert downstream.fs.component("carbonation") is None

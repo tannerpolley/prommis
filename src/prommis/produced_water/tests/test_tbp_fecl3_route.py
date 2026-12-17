@@ -63,7 +63,6 @@ def _section(ions, **extents):
 
 @pytest.fixture
 def route():
-    # Binary-exact rates enable a strict zero-residual test on the nominal strip.
     circuit = stages.TBPCircuitRecipe(
         sections={
             "extraction": stages.TBPSection({}, 1, extents=({"exchange_na": 0.125},)),
@@ -76,12 +75,9 @@ def route():
             ),
         },
         organic_l_h=1,
-        organic_mol_l={"Na_R_org": 0.5, "TBP_org": 1, "diluent_org": 2},
+        organic_mol_l={"Na_R_org": 0.5, "TBP_org": 1.19, "diluent_org": 2},
         recycle_fraction=0.5,
         scrub_recycle_fraction=0.5,
-        entrainment_fraction=0.03125,
-        loss_fraction=0.03125,
-        dissolution_fraction=0.015625,
     )
     basis = accounts.TBPCostBasis(
         prices={
@@ -379,6 +375,15 @@ def _cost(result):
 
 @pytest.mark.unit
 def test_prices_and_purchases(route):
+    route = replace(
+        route,
+        circuit=replace(
+            route.circuit,
+            entrainment_fraction=0.03125,
+            loss_fraction=0.03125,
+            dissolution_fraction=0.015625,
+        ),
+    )
     model, result = _build(route)
     costs = result.costing
     assert len(costs.equipment) == 8
@@ -466,6 +471,10 @@ def test_mandatory_price(route, chemical):
     "change",
     [
         {"material": "carbon steel"},
+        {"material": "carbon-steel"},
+        {"material": "Carbon   Steel A36"},
+        {"material": "mild steel"},
+        {"material": "MILD_STEEL"},
         {"replacement_years": None},
         {"exposure_basis": {}},
         {"material_factor": 0},
@@ -552,3 +561,41 @@ def test_alternative_regenerant_costs(route):
             dict.fromkeys(accounts.MANDATORY, 0) | {name: 1}, route.cost_basis
         )
         assert pe.value(purchases[name].rate) == pytest.approx(mass)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("recycle", [0, 0.5])
+@pytest.mark.parametrize("carrier", [0.10, 0.15])
+def test_carrier_required_before_regeneration(route, recycle, carrier):
+    circuit = replace(route.circuit, recycle_fraction=recycle)
+    circuit.organic_mol_l.update(Na_R_org=carrier, TBP_org=2.19 - 2 * carrier)
+    _refusal(replace(route, circuit=circuit), _delivery(), "exceeds available Na_R_org")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("free", [0.75 * 3.65 - 1, 50])
+def test_tbp_inventory_gate(route, free):
+    route.circuit.organic_mol_l["TBP_org"] = free
+    _refusal(route, _delivery(), "TBP from inventory")
+
+
+@pytest.mark.component
+@pytest.mark.solver
+@pytest.mark.parametrize(
+    "ratio,amount,count", [(3, 0.07, 3), (7, 0.13, 2), (15, 0.11, 1)]
+)
+def test_decimal_strip_exhaustion(route, ratio, amount, count):
+    if not pe.SolverFactory("ipopt").available(False):
+        pytest.skip("IPOPT required")
+    sections = route.circuit.sections
+    sections["strip"] = stages.TBPSection(
+        {"H2O_aq": 50, "H_aq": amount * ratio, "Cl_aq": amount * ratio},
+        ratio,
+        stages=count,
+        extents=({"strip_li": amount / count},) * count,
+    )
+    sections["regeneration"].extents[0]["regenerate"] = amount
+    model, result = _build(route, square=True)
+    model.tbp_train.verify_conservation()
+    assert pe.value(result.liquor.species_mol_h["Li"]) == pytest.approx(amount)
+    assert pe.value(result.liquor.species_mol_h["H"]) == pytest.approx(0, abs=1e-10)

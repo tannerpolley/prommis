@@ -411,3 +411,24 @@ def test_no_empirical_fallback(adapter, monkeypatch):
     monkeypatch.setitem(sys.modules, "epcsaft_pse", None)
     with pytest.raises(MissingDependency):
         _adapter_contact(_declaration())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("index", [None, 0.01])
+@pytest.mark.parametrize(
+    "ions, organic",
+    [
+        ({"FeCl_aq": 1, "OH_aq": 2}, {}),
+        ({"Na_aq": 1, "OH_aq": 1}, {"H_R_org": 1}),
+    ],
+)
+def test_adapter_regeneration_requires_stability(adapter, index, ions, organic):
+    contact = _section(ions)
+    with pytest.raises(ValueError, match="precipitation"):
+        tbp.build_tbp_stage(
+            "regeneration",
+            replace(contact, saturation_index_upper=index),
+            organic,
+            organic_l_h=1,
+            chemistry=_declaration(),
+        )
