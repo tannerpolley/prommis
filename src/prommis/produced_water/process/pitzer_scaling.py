@@ -380,7 +380,17 @@ class ScalingScreen:
         return _scaling_result(results, limiting)
 
 
-def _scaling_result(results, limiting, *, bulk=(), unresolved=()):
+def _merge_findings(derived, supplied):
+    """Keep one finding per location and mineral, including screen diagnostics."""
+    findings = {}
+    for item in (*derived, *supplied):
+        phase = item.get("phase")
+        key = (item["location"], phase, None if phase else item.get("reason"))
+        findings.setdefault(key, {}).update(item)
+    return list(findings.values())
+
+
+def _scaling_result(results, limiting, *, bulk=(), unresolved=(), blocked=()):
     blocks = [
         {"location": result["location"], "phase": phase, "si": check["si"]}
         for result in results
@@ -393,9 +403,6 @@ def _scaling_result(results, limiting, *, bulk=(), unresolved=()):
         for phase, check in result["phases"].items()
         if check["state"] == "data_limited"
     ]
-    for gap in unresolved:
-        if gap not in gaps:
-            gaps.append(gap)
     evaluated = {result["location"] for result in results if result["phases"]}
     for state in (*bulk, *limiting):
         if state["location"] not in evaluated:
@@ -409,6 +416,8 @@ def _scaling_result(results, limiting, *, bulk=(), unresolved=()):
                 "reason": "No specified local limiting state",
             }
         )
+    gaps = _merge_findings(gaps, unresolved)
+    blocks = _merge_findings(blocks, blocked)
     return {
         "disposition": (
             "blocked" if blocks else "data_limited" if gaps else "below_saturation"
@@ -430,7 +439,11 @@ def screen_stage(screen, *, bulk, limiting):
         for mineral, check in state["phases"].items():
             status = check.get("status", check.get("state"))
             si = check.get("si")
-            if status == "zero_reactant":
+            if status == "zero_reactant" or (
+                status == "below_saturation"
+                and si is None
+                and check.get("reason") == "zero_reactant"
+            ):
                 check = check | {"state": "below_saturation", "si": None}
             elif (
                 status in ("resolved", "ok", "success", "blocked", "below_saturation")
@@ -443,10 +456,10 @@ def screen_stage(screen, *, bulk, limiting):
             phases[mineral] = check
         states.append(state | {"phases": phases})
     summary = _scaling_result(
-        states, limiting, bulk=bulk, unresolved=result["unresolved"]
+        states,
+        limiting,
+        bulk=bulk,
+        unresolved=result["unresolved"],
+        blocked=result["blocks"],
     )
-    for block in result["blocks"]:
-        if block not in summary["blocks"]:
-            summary["blocks"].append(block)
-            summary["disposition"] = "blocked"
     return result | summary

@@ -13,6 +13,7 @@ import pytest
 from prommis.produced_water.process.pitzer_scaling import (
     ScalingScreen,
     liquid_scaling_state,
+    screen_stage,
 )
 from prommis.produced_water.process.preconcentration import Stage
 from prommis.produced_water.process.preconcentration_screening import (
@@ -264,3 +265,48 @@ def test_injected_screen_uses_unrounded_limiting_si(status, si, expected):
         (replace(feed, name="interface"),),
     )
     assert stage.record(Alternative())["scaling"]["disposition"] == expected
+
+
+def test_injected_screen_merges_diagnostics_by_location_and_phase():
+    class Alternative:
+        def stage(self, *, bulk, limiting):
+            states = [*bulk, *limiting]
+            return {
+                "states": states,
+                "unresolved": [
+                    {
+                        "location": s["location"],
+                        "phase": "Gypsum",
+                        "reason": "no reference",
+                    }
+                    for s in states
+                ],
+                "blocks": [
+                    {
+                        "location": "interface",
+                        "phase": "Barite",
+                        "si": 0.1,
+                        "source": "screen",
+                    }
+                ],
+            }
+
+    phases = {
+        "Gypsum": {"state": "data_limited", "si": None},
+        "Calcite": {"state": "below_saturation", "si": None, "reason": "zero_reactant"},
+    }
+    bulk = [{"location": name, "phases": phases} for name in ("feed", "reject")]
+    local = phases | {
+        "Barite": {"state": "blocked", "si": 0.1},
+        "Anhydrite": {"state": "below_saturation", "si": None},
+    }
+    result = screen_stage(
+        Alternative(), bulk=bulk, limiting=[{"location": "interface", "phases": local}]
+    )
+    assert result["unresolved"] == [
+        {"location": name, "phase": "Gypsum", "reason": "no reference"}
+        for name in ("feed", "reject", "interface")
+    ] + [{"location": "interface", "phase": "Anhydrite"}]
+    assert all(s["phases"]["Calcite"] == phases["Calcite"] for s in result["states"])
+    assert len(result["blocks"]) == 1
+    assert result["blocks"][0]["source"] == "screen"

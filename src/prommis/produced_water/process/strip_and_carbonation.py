@@ -11,6 +11,7 @@ from dataclasses import replace
 from pyomo.environ import (
     Block,
     Constraint,
+    Expr_if,
     Expression,
     Param,
     Reference,
@@ -566,12 +567,11 @@ def mix(model, fraction, purge):
     loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
     # All liquor acidified for the extraction feed, which sizes the conditioning tanks and acid.
     # A finishing bleed returned to extraction adds its share in ``return_bleed``.
-    # Use the specified split directly for equipment sizing. At zero return
-    # the tank load is identically zero, even during infeasible solver trials
-    # where the translated inlet can be negative under a fractional cost power.
-    incoming = condition(loop.splitter.mixed_state[0].flow_mol_comp)
+    # At zero return, exclude infeasible translator trial flows from the
+    # fractional tank cost power. Otherwise size from the conditioned stream.
     loop.conditioning_load = Expression(
-        tuple(incoming), initialize=lambda _, k: loop.fraction * incoming[k]
+        tuple(pretreated),
+        initialize=lambda _, k: Expr_if(loop.fraction <= 0, 0, loop.conditioned[k]),
     )
     element = _liquor_element(fs)
     loop.conditioner.acidified = Constraint(

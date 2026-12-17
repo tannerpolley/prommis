@@ -153,6 +153,10 @@ def test_return_fraction_sets_split(fraction, monkeypatch):
     model = plant.build_upstream()
     loop = model.fs.mother_liquor_return
     loop.fraction.fix(fraction)
+    if fraction == 0:
+        # During solver trials the translator inlet need not satisfy the split.
+        assert pe.value(loop.conditioned["H2O"]) > 0
+        assert all(pe.value(load) == 0 for load in loop.conditioning_load.values())
     # pylint: disable-next=protected-access
     pe.assert_optimal_termination(plant._square_solver().solve(model))
     splitter = loop.splitter
@@ -203,6 +207,9 @@ def test_live_square_baseline(monkeypatch):
         row["dryer_costing_water_kg_h"]
     )
     check_closure(model, "none")
+    optimum = plant.optimize_model(model)
+    assert optimum["total_usd_t"] == pytest.approx(16052.72, abs=0.05)
+    assert optimum["cold_C"] == pytest.approx(15.0, abs=0.01)
 
 
 @pytest.mark.component
