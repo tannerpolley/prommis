@@ -5,3 +5,7 @@
 # Please see the files COPYRIGHT.md and LICENSE.md for full copyright and license information.
 #####################################################################################################
 """The extraction stage and cascade of each solvent system."""
+
+from prommis.produced_water.extraction.tbp_fecl3_route import TBPFeCl3Route
+
+__all__ = ["TBPFeCl3Route"]
