@@ -1,0 +1,3605 @@
+{
+  "schema_version": "1.0",
+  "packet_id": "zn_d2ehpa_efce",
+  "revision": "v1",
+  "engine": {
+    "epcsaft": {
+      "version": "0.2.2",
+      "locked_wheel": "sha256:ee4ca1504a941f42a0033eccf11643bef1ca0474ddea336a792e7c4151b90124",
+      "commit": "babe996886796b135a55b03eb2f516c7c2a950c5",
+      "asl_sha256": "7efcd61841dff8527b72e21deb4a09eff358debb17e9d28530c04070d931b892"
+    },
+    "epcsaft-pse": {
+      "version": "0.3.0",
+      "locked_wheel": "sha256:7b62d7df0c3190e49755e57815caed0e03130014f54d4d8a32d56c42e0e91b3e",
+      "commit": "ae2b840c77f2bc9762d9ea1b287b9af315257b96"
+    },
+    "function": "epcsaft_equilibrium_phase_component_amount_first_order",
+    "warm_start": false
+  },
+  "parameters": {
+    "schema": "epcsaft.parameters",
+    "schema_version": 1,
+    "document_id": "zn-d2ehpa-efce",
+    "document_version": "1",
+    "purpose": "external-document",
+    "sources": [
+      {
+        "source_id": "held-cameretti-sadowski-2008",
+        "citation": "Held, C.; Cameretti, L. F.; Sadowski, G. Modeling Aqueous Electrolyte Solutions. Part 1. Fully Dissociated Electrolytes. Fluid Phase Equilibria 2008, 270, 87-96.",
+        "doi": "10.1016/j.fluid.2008.06.010",
+        "use_basis": "Eqs. (1)-(7), Table 1 water model, all 29 Table 2 ion rows, one-segment ion convention, water-only constant dielectric rule, and excluded ion-ion dispersion; inspected PDF SHA-256 20855b3de708fd529b29c7c4d8f6d0a1270802b610408606db1488b32d9c97e8"
+      },
+      {
+        "source_id": "figiel-yu-held-2025",
+        "citation": "Figiel, P.; Yu, G.; Held, C. Predicting Thermodynamic Properties of Ions in Single Solvents and in Mixed Solvents Using a Modified Born Term within the ePC-SAFT Framework. Industrial & Engineering Chemistry Research 2025, 64, 9406-9418.",
+        "doi": "10.1021/acs.iecr.5c00475",
+        "use_basis": "numeric water relative permittivity 78.09 used to instantiate the Held 2008 concentration-independent solvent dielectric; main PDF SHA-256 a3c940895c530f72f47f22f8c0f4796b5ad37918a4edd274f85497c6dd81ad1f"
+      },
+      {
+        "source_id": "nist-srd-69-water",
+        "citation": "NIST Chemistry WebBook, SRD 69, Water, CAS 7732-18-5.",
+        "use_basis": "water identity and molecular weight"
+      },
+      {
+        "source_id": "held-2014",
+        "citation": "Held, C.; Reschke, T.; Mohammad, S.; Luza, A.; Sadowski, G. ePC-SAFT revised. Chemical Engineering Research and Design 2014, 92, 2884-2897.",
+        "doi": "10.1016/j.cherd.2014.05.017",
+        "use_basis": "Eq. (21) backward statement: packing diameter 0.88 sigma was used in previous papers including Held 2008; no strategy-2 parameters adopted."
+      },
+      {
+        "source_id": "held2008",
+        "citation": "10.1016/j.fluid.2008.06.010",
+        "use_basis": "See L2 property qualification"
+      },
+      {
+        "source_id": "held2009",
+        "citation": "10.1016/j.fluid.2009.02.015",
+        "use_basis": "See L2 property qualification"
+      },
+      {
+        "source_id": "efce",
+        "citation": "Bart and Slater (2001), Standard Test System for Reactive Extraction – Zinc/D2EHPA",
+        "use_basis": "See L2 property qualification"
+      },
+      {
+        "source_id": "fitted",
+        "citation": "10.1021/je501141e",
+        "use_basis": "See L2 property qualification"
+      },
+      {
+        "source_id": "assumed",
+        "citation": "Conditional molecular estimates for the EFCE system",
+        "use_basis": "See L2 property qualification"
+      }
+    ],
+    "domains": [
+      {
+        "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar",
+        "kind": "reported-conditions",
+        "temperature_min": {
+          "magnitude": 298.15,
+          "unit": "kelvin"
+        },
+        "temperature_max": {
+          "magnitude": 298.15,
+          "unit": "kelvin"
+        },
+        "pressure_min": {
+          "magnitude": 1,
+          "unit": "bar"
+        },
+        "pressure_max": {
+          "magnitude": 1,
+          "unit": "bar"
+        }
+      },
+      {
+        "domain_id": "nist-water-identity",
+        "kind": "unknown"
+      },
+      {
+        "domain_id": "efce",
+        "kind": "unknown"
+      }
+    ],
+    "components": [
+      {
+        "component_id": "water",
+        "aliases": [],
+        "fixed": {
+          "molar_mass": {
+            "value": {
+              "magnitude": 18.01528,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "nist-srd-69-water",
+              "locator": "Water record, molecular weight",
+              "domain_id": "nist-water-identity"
+            }
+          },
+          "charge_number": {
+            "value": {
+              "magnitude": 0,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held-cameretti-sadowski-2008",
+              "locator": "Section 2, water is the neutral solvent",
+              "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/water/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 353.9449,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held-cameretti-sadowski-2008",
+              "locator": "Table 1, dispersion energy",
+              "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+            }
+          },
+          {
+            "identity": "component/water/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 1.204659,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held-cameretti-sadowski-2008",
+              "locator": "Table 1, segment number",
+              "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+            }
+          }
+        ],
+        "name": "water",
+        "cas": "7732-18-5",
+        "formula": "H2O"
+      },
+      {
+        "component_id": "h",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 1,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv H3O+",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 19.02318,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/h/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv H3O+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/h/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 2.274,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv H3O+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/h/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 1616.4939,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv H3O+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/h/packing_diameter",
+            "family": "packing_diameter",
+            "value": {
+              "magnitude": 2.0011200000000002,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv H3O+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/h/debye_huckel_diameter",
+            "family": "debye_huckel_diameter",
+            "value": {
+              "magnitude": 2.274,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv H3O+",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "zn",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 2,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv Zn2+",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 65.38,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/zn/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv Zn2+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/zn/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 3.0,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv Zn2+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/zn/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 600.0,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv Zn2+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/zn/packing_diameter",
+            "family": "packing_diameter",
+            "value": {
+              "magnitude": 2.64,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv Zn2+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/zn/debye_huckel_diameter",
+            "family": "debye_huckel_diameter",
+            "value": {
+              "magnitude": 3.0,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv Zn2+",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "so4",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": -2,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv SO4^2-",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 96.0636,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/so4/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv SO4^2-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/so4/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 2.4538,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv SO4^2-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/so4/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv SO4^2-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/so4/packing_diameter",
+            "family": "packing_diameter",
+            "value": {
+              "magnitude": 2.1593440000000004,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv SO4^2-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/so4/debye_huckel_diameter",
+            "family": "debye_huckel_diameter",
+            "value": {
+              "magnitude": 2.4538,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv SO4^2-",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "hso4",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": -1,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv HSO4-",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 97.0715,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/hso4/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 2.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv HSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/hso4/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 3.1744,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv HSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/hso4/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 137.79,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv HSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/hso4/packing_diameter",
+            "family": "packing_diameter",
+            "value": {
+              "magnitude": 2.793472,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv HSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/hso4/debye_huckel_diameter",
+            "family": "debye_huckel_diameter",
+            "value": {
+              "magnitude": 3.1744,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv HSO4-",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "znso4",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 0,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "ZnSO4 neutral two-ion group estimate",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 161.4436,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/znso4/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 2.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "ZnSO4 neutral two-ion group estimate",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/znso4/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 2.753981223918279,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "ZnSO4 neutral two-ion group estimate",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/znso4/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 300.0,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "ZnSO4 neutral two-ion group estimate",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "na",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 1,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv Na+",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 22.98977,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/na/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv Na+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/na/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 2.4122,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv Na+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/na/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 646.0504,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv Na+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/na/packing_diameter",
+            "family": "packing_diameter",
+            "value": {
+              "magnitude": 2.1227359999999997,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv Na+",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/na/debye_huckel_diameter",
+            "family": "debye_huckel_diameter",
+            "value": {
+              "magnitude": 2.4122,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "held.csv Na+",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "naso4",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": -1,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv NaSO4-",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 119.05337,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/naso4/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 2.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv NaSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/naso4/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 3.1672,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv NaSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/naso4/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv NaSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/naso4/packing_diameter",
+            "family": "packing_diameter",
+            "value": {
+              "magnitude": 2.787136,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv NaSO4-",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/naso4/debye_huckel_diameter",
+            "family": "debye_huckel_diameter",
+            "value": {
+              "magnitude": 3.1672,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "held2009",
+              "locator": "held.csv NaSO4-",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "i",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 0,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "fitted",
+              "locator": "CAS 13475-82-6 density and normal boiling constraint",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 170.34,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/i/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 3.583295262213049,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "fitted",
+              "locator": "CAS 13475-82-6 density and normal boiling constraint",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/i/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 4.430312764153364,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "fitted",
+              "locator": "CAS 13475-82-6 density and normal boiling constraint",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/i/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 276.526116723213,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "fitted",
+              "locator": "CAS 13475-82-6 density and normal boiling constraint",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "hr",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 0,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 322.43,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/hr/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 5.2177560509792595,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/hr/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 4.5913072229903396,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/hr/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 384.08510885690265,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "a",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 0,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 644.86,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/a/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 10.435512101958519,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/a/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 4.630329158774948,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/a/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 372.12137763295556,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id": "x",
+        "fixed": {
+          "charge_number": {
+            "value": {
+              "magnitude": 0,
+              "unit": "elementary-charge"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          "molar_mass": {
+            "value": {
+              "magnitude": 1030.6542000000002,
+              "unit": "gram / mole"
+            },
+            "provenance": {
+              "source_id": "efce",
+              "locator": "Tables 4-5 with atomic Na and water masses",
+              "domain_id": "efce"
+            }
+          }
+        },
+        "coefficients": [
+          {
+            "identity": "component/x/segment_count",
+            "family": "segment_count",
+            "value": {
+              "magnitude": 15.587381452555608,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/x/segment_diameter",
+            "family": "segment_diameter",
+            "value": {
+              "magnitude": 4.644688329752935,
+              "unit": "angstrom"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          },
+          {
+            "identity": "component/x/dispersion_energy_over_k",
+            "family": "dispersion_energy_over_k",
+            "value": {
+              "magnitude": 367.6149183176762,
+              "unit": "kelvin"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "EFCE Tables 4-5 volume and cohesive energy scaling",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      }
+    ],
+    "pairs": [
+      {
+        "component_id_a": "a",
+        "component_id_b": "h",
+        "coefficients": [
+          {
+            "identity": "pair/a/h/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "hr",
+        "coefficients": [
+          {
+            "identity": "pair/a/hr/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "hso4",
+        "coefficients": [
+          {
+            "identity": "pair/a/hso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "i",
+        "coefficients": [
+          {
+            "identity": "pair/a/i/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "na",
+        "coefficients": [
+          {
+            "identity": "pair/a/na/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "naso4",
+        "coefficients": [
+          {
+            "identity": "pair/a/naso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "so4",
+        "coefficients": [
+          {
+            "identity": "pair/a/so4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/a/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/a/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/a/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "a",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/a/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "hr",
+        "coefficients": [
+          {
+            "identity": "pair/h/hr/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "hso4",
+        "coefficients": [
+          {
+            "identity": "pair/h/hso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "i",
+        "coefficients": [
+          {
+            "identity": "pair/h/i/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "naso4",
+        "coefficients": [
+          {
+            "identity": "pair/h/naso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "so4",
+        "coefficients": [
+          {
+            "identity": "pair/h/so4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/h/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/h/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "h",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/h/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "hso4",
+        "coefficients": [
+          {
+            "identity": "pair/hr/hso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "i",
+        "coefficients": [
+          {
+            "identity": "pair/hr/i/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "na",
+        "coefficients": [
+          {
+            "identity": "pair/hr/na/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "naso4",
+        "coefficients": [
+          {
+            "identity": "pair/hr/naso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "so4",
+        "coefficients": [
+          {
+            "identity": "pair/hr/so4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/hr/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/hr/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/hr/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hr",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/hr/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hso4",
+        "component_id_b": "i",
+        "coefficients": [
+          {
+            "identity": "pair/hso4/i/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hso4",
+        "component_id_b": "na",
+        "coefficients": [
+          {
+            "identity": "pair/hso4/na/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hso4",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/hso4/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hso4",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/hso4/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hso4",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/hso4/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "hso4",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/hso4/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "na",
+        "coefficients": [
+          {
+            "identity": "pair/i/na/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "naso4",
+        "coefficients": [
+          {
+            "identity": "pair/i/naso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "so4",
+        "coefficients": [
+          {
+            "identity": "pair/i/so4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/i/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/i/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/i/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "i",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/i/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "na",
+        "component_id_b": "naso4",
+        "coefficients": [
+          {
+            "identity": "pair/na/naso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "na",
+        "component_id_b": "so4",
+        "coefficients": [
+          {
+            "identity": "pair/na/so4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "na",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/na/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "na",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/na/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "na",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/na/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "naso4",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/naso4/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "naso4",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/naso4/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "naso4",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/naso4/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "naso4",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/naso4/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "so4",
+        "component_id_b": "water",
+        "coefficients": [
+          {
+            "identity": "pair/so4/water/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "so4",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/so4/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "so4",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/so4/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 1.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "held2008",
+              "locator": "Ion-ion dispersion excluded",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "so4",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/so4/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "water",
+        "component_id_b": "x",
+        "coefficients": [
+          {
+            "identity": "pair/water/x/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "water",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/water/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "water",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/water/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "x",
+        "component_id_b": "zn",
+        "coefficients": [
+          {
+            "identity": "pair/x/zn/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "x",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/x/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      },
+      {
+        "component_id_a": "zn",
+        "component_id_b": "znso4",
+        "coefficients": [
+          {
+            "identity": "pair/zn/znso4/k_ij",
+            "family": "k_ij",
+            "value": {
+              "magnitude": 0.0,
+              "unit": "dimensionless"
+            },
+            "provenance": {
+              "source_id": "assumed",
+              "locator": "Zero binary correction",
+              "domain_id": "efce"
+            }
+          }
+        ]
+      }
+    ],
+    "model_families": [
+      {
+        "family_id": "model/association",
+        "kind": "association",
+        "choice": "general-site",
+        "provenance": {
+          "source_id": "held-cameretti-sadowski-2008",
+          "locator": "Table 1 and Section 2, 2B association scheme expanded as one A site",
+          "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+        }
+      },
+      {
+        "family_id": "model/base",
+        "kind": "base",
+        "choice": "pc-saft",
+        "provenance": {
+          "source_id": "held-cameretti-sadowski-2008",
+          "locator": "Table 1, segment number",
+          "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+        }
+      },
+      {
+        "family_id": "model/electrolyte",
+        "kind": "electrolyte",
+        "choice": "fully-dissociated-debye-huckel",
+        "ionic_dispersion": "exclude-same-sign-ion-pairs",
+        "provenance": {
+          "source_id": "held-cameretti-sadowski-2008",
+          "locator": "Eqs. (1)-(7) and Sections 2-3, strong electrolytes fully dissociated with Debye-Huckel ion term, water-ion dispersion, and no ion-ion dispersion. Held, Cameretti & Sadowski 2008 states that dispersion between two ions is neglected in this work",
+          "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+        }
+      },
+      {
+        "family_id": "model/relative_permittivity",
+        "kind": "permittivity",
+        "choice": "solvent-only",
+        "provenance": {
+          "source_id": "held-cameretti-sadowski-2008",
+          "locator": "Eq. (2), concentration-independent water dielectric in a uniform continuum",
+          "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+        }
+      }
+    ],
+    "model_coefficients": [],
+    "correlations": [
+      {
+        "correlation_id": "component/water/relative_permittivity/constant",
+        "component_id": "water",
+        "family": "relative_permittivity",
+        "form": "constant",
+        "independent_variables": [],
+        "constant": {
+          "identity": "component/water/relative_permittivity/constant/constant",
+          "value": {
+            "magnitude": 78.09,
+            "unit": "dimensionless"
+          }
+        },
+        "provenance": {
+          "source_id": "figiel-yu-held-2025",
+          "locator": "Table 1, water dielectric constant; Held 2008 Eq. (2) uses a concentration-independent solvent dielectric",
+          "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+        }
+      },
+      {
+        "correlation_id": "component/water/segment_diameter/constant-plus-sum-of-exponentials",
+        "component_id": "water",
+        "family": "segment_diameter",
+        "form": "constant-plus-sum-of-exponentials",
+        "independent_variables": [
+          "temperature"
+        ],
+        "constant": {
+          "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/constant",
+          "value": {
+            "magnitude": 2.7927,
+            "unit": "angstrom"
+          }
+        },
+        "provenance": {
+          "source_id": "held-cameretti-sadowski-2008",
+          "locator": "Table 1 and Eq. (7), water temperature-dependent segment-diameter correlation",
+          "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+        },
+        "terms": [
+          {
+            "amplitude": {
+              "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-0/amplitude",
+              "value": {
+                "magnitude": 10.11,
+                "unit": "angstrom"
+              }
+            },
+            "exponent_coefficient": {
+              "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-0/exponent_coefficient",
+              "value": {
+                "magnitude": -0.01775,
+                "unit": "1 / kelvin"
+              }
+            }
+          },
+          {
+            "amplitude": {
+              "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-1/amplitude",
+              "value": {
+                "magnitude": -1.417,
+                "unit": "angstrom"
+              }
+            },
+            "exponent_coefficient": {
+              "identity": "component/water/segment_diameter/constant-plus-sum-of-exponentials/term-1/exponent_coefficient",
+              "value": {
+                "magnitude": -0.01146,
+                "unit": "1 / kelvin"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "topology": {
+      "presets": [],
+      "sites": [
+        {
+          "component_id": "water",
+          "site_id": "a",
+          "site_role": "donor",
+          "multiplicity": 1,
+          "provenance": {
+            "source_id": "held-cameretti-sadowski-2008",
+            "locator": "Table 1 and Section 2, 2B association scheme expanded as one A site",
+            "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+          }
+        },
+        {
+          "component_id": "water",
+          "site_id": "b",
+          "site_role": "acceptor",
+          "multiplicity": 1,
+          "provenance": {
+            "source_id": "held-cameretti-sadowski-2008",
+            "locator": "Table 1 and Section 2, 2B association scheme expanded as one B site",
+            "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "endpoint_a": {
+            "component_id": "water",
+            "site_id": "a"
+          },
+          "endpoint_b": {
+            "component_id": "water",
+            "site_id": "b"
+          },
+          "energy_over_k": {
+            "identity": "association/water/a/water/b/energy_over_k",
+            "value": {
+              "magnitude": 2425.6714,
+              "unit": "kelvin"
+            }
+          },
+          "volume": {
+            "identity": "association/water/a/water/b/volume",
+            "value": {
+              "magnitude": 0.0450989,
+              "unit": "dimensionless"
+            }
+          },
+          "source": {
+            "kind": "explicit",
+            "provenance": [
+              {
+                "source_id": "held-cameretti-sadowski-2008",
+                "locator": "Table 1, association energy",
+                "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+              },
+              {
+                "source_id": "held-cameretti-sadowski-2008",
+                "locator": "Table 1, association volume",
+                "domain_id": "held-aqueous-electrolyte-298-15-k-1-bar"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "parameters_sha256": "76506a527c7807c0014412022077e2c362f978230a3491dccdcfedd3c60cf758",
+  "molecular_packet_sha256": "45a137c1b41513da095bee73550aa1fa2cd70f69d6ed19bf1448b64e2796ef23",
+  "species": [
+    "water",
+    "h",
+    "zn",
+    "so4",
+    "hso4",
+    "znso4",
+    "na",
+    "naso4",
+    "i",
+    "hr",
+    "a",
+    "x"
+  ],
+  "charges": {
+    "water": 0,
+    "h": 1,
+    "zn": 2,
+    "so4": -2,
+    "hso4": -1,
+    "znso4": 0,
+    "na": 1,
+    "naso4": -1,
+    "i": 0,
+    "hr": 0,
+    "a": 0,
+    "x": 0
+  },
+  "molar_mass_kg_mol": {
+    "water": 0.01801528,
+    "h": 0.01902318,
+    "zn": 0.06538,
+    "so4": 0.0960636,
+    "hso4": 0.0970715,
+    "znso4": 0.1614436,
+    "na": 0.02298977,
+    "naso4": 0.11905337,
+    "i": 0.17034,
+    "hr": 0.32243,
+    "a": 0.64486,
+    "x": 1.0306542
+  },
+  "reactions": {
+    "B": {
+      "hso4": -1,
+      "water": -1,
+      "h": 1,
+      "so4": 1
+    },
+    "Z": {
+      "zn": -1,
+      "so4": -1,
+      "znso4": 1
+    },
+    "N": {
+      "na": -1,
+      "so4": -1,
+      "naso4": 1
+    },
+    "D": {
+      "hr": -2,
+      "a": 1
+    },
+    "X": {
+      "zn": -1,
+      "a": -1.5,
+      "water": -2,
+      "x": 1,
+      "h": 2
+    }
+  },
+  "supports": {
+    "sodium_free": {
+      "species": [
+        "water",
+        "h",
+        "zn",
+        "so4",
+        "hso4",
+        "znso4",
+        "i",
+        "hr",
+        "a",
+        "x"
+      ],
+      "phases": {
+        "aqueous": [
+          "water",
+          "h",
+          "zn",
+          "so4",
+          "hso4",
+          "znso4"
+        ],
+        "organic": [
+          "i",
+          "hr",
+          "a",
+          "x"
+        ]
+      },
+      "reactions": [
+        "B",
+        "Z",
+        "D",
+        "X"
+      ]
+    },
+    "sodium_bearing": {
+      "species": [
+        "water",
+        "h",
+        "zn",
+        "so4",
+        "hso4",
+        "znso4",
+        "na",
+        "naso4",
+        "i",
+        "hr",
+        "a",
+        "x"
+      ],
+      "phases": {
+        "aqueous": [
+          "water",
+          "h",
+          "zn",
+          "so4",
+          "hso4",
+          "znso4",
+          "na",
+          "naso4"
+        ],
+        "organic": [
+          "i",
+          "hr",
+          "a",
+          "x"
+        ]
+      },
+      "reactions": [
+        "B",
+        "Z",
+        "N",
+        "D",
+        "X"
+      ]
+    }
+  },
+  "controls": {
+    "sodium_free": [
+      "Z",
+      "acid",
+      "L",
+      "W_T",
+      "I_T"
+    ],
+    "sodium_bearing": [
+      "Z",
+      "acid",
+      "N",
+      "L",
+      "W_T",
+      "I_T"
+    ]
+  },
+  "feed_offset": {
+    "sodium_free": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "sodium_bearing": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "feed_matrix": {
+    "sodium_free": [
+      [
+        0.0,
+        -2.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "sodium_bearing": [
+      [
+        0.0,
+        -2.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        1.0,
+        1.0,
+        0.5,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    ]
+  },
+  "conservation": {
+    "sodium_free": {
+      "rows": [
+        "Z",
+        "S",
+        "L",
+        "W_T",
+        "I_T",
+        "Q"
+      ],
+      "species": [
+        "water",
+        "h",
+        "zn",
+        "so4",
+        "hso4",
+        "znso4",
+        "i",
+        "hr",
+        "a",
+        "x"
+      ],
+      "B": [
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          2.0,
+          -2.0,
+          -1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "N": [
+        [
+          1.0,
+          -0.0,
+          -0.0,
+          -2.0
+        ],
+        [
+          -1.0,
+          -0.0,
+          -0.0,
+          2.0
+        ],
+        [
+          -0.0,
+          -1.0,
+          -0.0,
+          -1.0
+        ],
+        [
+          -1.0,
+          -1.0,
+          -0.0,
+          -0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0
+        ],
+        [
+          -0.0,
+          -0.0,
+          -2.0,
+          -3.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "extent_columns": [
+        "extent_1",
+        "extent_2",
+        "extent_3",
+        "extent_4"
+      ],
+      "BN_inf": 0.0
+    },
+    "sodium_bearing": {
+      "rows": [
+        "Z",
+        "S",
+        "N",
+        "L",
+        "W_T",
+        "I_T",
+        "Q"
+      ],
+      "species": [
+        "water",
+        "h",
+        "zn",
+        "so4",
+        "hso4",
+        "znso4",
+        "na",
+        "naso4",
+        "i",
+        "hr",
+        "a",
+        "x"
+      ],
+      "B": [
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          2.0,
+          -2.0,
+          -1.0,
+          0.0,
+          1.0,
+          -1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "N": [
+        [
+          1.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -2.0
+        ],
+        [
+          -1.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          2.0
+        ],
+        [
+          -0.0,
+          -1.0,
+          -0.0,
+          -0.0,
+          -1.0
+        ],
+        [
+          -1.0,
+          -1.0,
+          -1.0,
+          -0.0,
+          -0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          -0.0,
+          -0.0,
+          -1.0,
+          -0.0,
+          -0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0,
+          -0.0
+        ],
+        [
+          -0.0,
+          -0.0,
+          -0.0,
+          -2.0,
+          -3.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "extent_columns": [
+        "extent_1",
+        "extent_2",
+        "extent_3",
+        "extent_4",
+        "extent_5"
+      ],
+      "BN_inf": 0.0
+    }
+  },
+  "standard_states": {
+    "T_K": 298.0,
+    "P_Pa": 101325.0,
+    "ln_K": {
+      "B": -4.43225138921321,
+      "Z": 5.305156054258282,
+      "N": 1.5040773967762742,
+      "D": 10.364071959865372,
+      "X": -2.5721811660109153
+    },
+    "basis": "Pure liquid carriers. Aqueous solutes at infinite dilution in water, 1 mol/kg. Organic solutes at infinite dilution in isododecane, 1 mol/L. a_H = a_h/a_water.",
+    "conversion": "ln K_EOS = ln K + nu.T b. Concentrations in mol/m3. Products positive.",
+    "molecular_packet_sha256": "45a137c1b41513da095bee73550aa1fa2cd70f69d6ed19bf1448b64e2796ef23",
+    "fit_json_sha256": "d84b2b6a7a8ce0df870e41e42f126e278528c4c5da9908d9608f41206ad1e1a4",
+    "source_constants": {
+      "B": "Sulfuric acid assessment 6, van 't Hoff to 298 K",
+      "Z": "Powell log10 K",
+      "N": "Held association",
+      "D": "Biswas n-hexane transfer",
+      "X": "Development-only fit, 35 nominal D values"
+    },
+    "offsets": {
+      "sodium_free": {
+        "water": 0.23073046957173027,
+        "h": -11.1456044425262,
+        "zn": -4.542992099253659,
+        "so4": 13.711775559221374,
+        "hso4": 6.771831771376917,
+        "znso4": 1.6215313509686338,
+        "i": -2.1979638167151965,
+        "hr": -19.364768188759253,
+        "a": -45.155912667077224,
+        "x": -70.46352327752155
+      },
+      "sodium_bearing": {
+        "water": 0.23073046957173027,
+        "h": -11.1456044425262,
+        "zn": -4.542992099253659,
+        "so4": 13.711775559221374,
+        "hso4": 6.771831771376917,
+        "znso4": 1.6215313509686338,
+        "na": -2.6741414682450078,
+        "naso4": 28.843666365783946,
+        "i": -2.1979638167151965,
+        "hr": -19.364768188759253,
+        "a": -45.155912667077224,
+        "x": -70.46352327752155
+      }
+    },
+    "ln_K_EOS": {
+      "sodium_free": {
+        "B": -8.868642513466682,
+        "Z": -2.2420960547407995,
+        "D": 3.9376956703066543,
+        "X": -23.51151316785882
+      },
+      "sodium_bearing": {
+        "B": -8.868642513466682,
+        "Z": -2.2420960547407995,
+        "N": 19.310109671583852,
+        "D": 3.9376956703066543,
+        "X": -23.51151316785882
+      }
+    }
+  },
+  "operating_domain": {
+    "temperature_K": 298.0,
+    "pressure_Pa": 101325.0,
+    "feed_envelope_M": {
+      "znso4_0_M": [
+        0.0001,
+        0.05
+      ],
+      "h2so4_0_M": [
+        0.0,
+        0.01
+      ],
+      "d2ehpa_0_M": [
+        0.005,
+        0.2
+      ],
+      "na2so4_0_M": [
+        0.0,
+        2.0
+      ]
+    },
+    "scope": "Observed feed bounds only. Fresh 1 L per phase. Positive Zn and ligand. Use sodium_free at zero Na, sodium_bearing only for conditional salt challenges with the row 41 recipe.",
+    "sodium": "Unqualified. Zero sodium transfer assumed. Mixed sulfate unresolved.",
+    "exclusions": [
+      "Off-temperature or other pressures",
+      "Zero-metal or zero-ligand contacts",
+      "Other salts and diluents",
+      "Mutual solubility and water uptake",
+      "Additional complexes",
+      "Global stability and process design"
+    ]
+  },
+  "equilibrium": {
+    "phases": [
+      "aqueous",
+      "organic"
+    ],
+    "kind": "liquid",
+    "identity_component": "water",
+    "minimum_gap": 0.001,
+    "continuation": {
+      "envelope_max_log_step": 0.0,
+      "envelope_straddle": 0.0,
+      "initial_step": 0.0,
+      "max_retries_per_step": 0,
+      "max_steps": 0,
+      "minimum_step": 0.0
+    },
+    "derivative_mode": "first_order",
+    "hessian_approximation": "limited-memory",
+    "feed_basis": "Amounts in mol or one hour of mol/h. n = feed_offset + feed_matrix @ controls in support species order. Z, acid, N, L denote ZnSO4, H2SO4, sodium equivalents, HR equivalents. W_T includes hydronium waters. I_T is isododecane. Require nonnegative reconstructed feed and charge balance.",
+    "loaded_column": {
+      "x": 1
+    },
+    "loaded_basis": "Append loaded column for incoming preformed X in mol, excluding its Zn and ligand from free Z and L."
+  },
+  "provenance": {
+    "sources": {
+      "efce": "https://processnet.org/processnet_media/FG%2BFluiddynamik%2Bund%2BTrenntechnik/Extraktion/EFCE_Testsysteme-p-88.pdf",
+      "held2008": "10.1016/j.fluid.2008.06.010",
+      "held2009": "10.1016/j.fluid.2009.02.015",
+      "powell2013": "10.1351/PAC-REP-13-06-03",
+      "biswas2003": "10.1016/S0304-386X(02)00212-8",
+      "guendouzi2003": "https://www.researchgate.net/publication/256738819",
+      "bester_rogac2005": "10.1016/j.molliq.2004.07.023",
+      "sulfuric_acid2014": "10.1021/je4011147",
+      "eaim": "https://www.aim.env.uea.ac.uk/aim/accent3/h2so4-alpha.html",
+      "isododecane": "https://trc.nist.gov/ThermoML/10.1021/je501141e.xml",
+      "nist_webbook": "https://webbook.nist.gov/cgi/cbook.cgi?ID=C13475826&Mask=4"
+    },
+    "evidence_revision": "EFCE Appendix B, 102 rows, frozen development calibration v1",
+    "source_csv_sha256": "0c80457e19e506121a6f7e94297162891e9075f05d902855d873c35027a69b3d",
+    "split_hash": "d73509fa44a9b8fd0a93a4324e4a436e137c1e9d6117fde81d78c2969a5c44e9",
+    "parameter_roles": {
+      "source": [
+        "Held 2008 water 2B, sigma(T), ion packing 0.88 sigma, DH sigma, no ion-ion dispersion",
+        "Held 2009 ions, NaSO4 pairing",
+        "Powell 2013 ZnSO4 association",
+        "2014 sulfuric acid assessment 6"
+      ],
+      "assumed": [
+        "Constant water dielectric 78.09 from Held packet v4, including temperature extrapolations",
+        "ZnSO4: m=2, additive segment volumes, mean ion energy. Zero other binary corrections.",
+        "HR, A, X: m proportional to EFCE V, energy and sigma match delta²=-U_res/V and V at 298 K. X inherits HR delta, V=3 V_HR-4.2 cm3/mol. No organic association sites.",
+        "Biswas n-hexane dimerization K2 transferred to 1 mol/L in I. No sodium transfer, water uptake or mutual solubility.",
+        "Z, N and D unchanged with temperature without source enthalpies. Reagent as reported, mono-acid and neutral impurities unresolved."
+      ],
+      "fitted_molecular": {
+        "i": "CAS 13475-82-6, nine ThermoML densities and WebBook boiling constraint. Interval-scaled Engine regression. In-sample discrepancies, no predictive confidence interval."
+      },
+      "fitted_application_reaction": [
+        "ln_K_X"
+      ]
+    },
+    "identity": "molecular_packet_sha256 binds the original fit. parameters_sha256 hashes the public parameter document with only a private citation suffix removed. Sorted compact JSON, ASCII escapes."
+  },
+  "qualification": {
+    "release_disposition": "illustrative_limited",
+    "basis": "Conditional molecular estimates, organic density miss, sodium water activity anomaly and reversed salt response preclude predictive qualification. No retuning or process design claim.",
+    "verdicts": {
+      "development": "conditional",
+      "identified_at_fixed_packet": true,
+      "development_improves_both": {
+        "constant_d": true,
+        "ideal_mass_action": false,
+        "efce_published": false,
+        "efce_dev_refit": false
+      },
+      "acidity_advantage": "negative_result",
+      "salt_advantage": "negative_result",
+      "combined_advantage": "fail",
+      "blank_92": "negative_result",
+      "inventory_20_22": "negative_result",
+      "sodium_qualification": "fail",
+      "organic_density_equivalence": "fail"
+    },
+    "comparison": {
+      "development": {
+        "epcsaft": {
+          "evaluated_count": 35,
+          "RMSE_log10_D": 0.3112666541242368,
+          "MAE_E_pp": 3.8098485118354235
+        },
+        "ideal_mass_action": {
+          "evaluated_count": 35,
+          "RMSE_log10_D": 0.3059118787525361,
+          "MAE_E_pp": 3.6073801506438943
+        }
+      },
+      "locked_acidity_transfer": {
+        "epcsaft": {
+          "evaluated_count": 25,
+          "RMSE_log10_D": 0.33743979611473435,
+          "MAE_E_pp": 5.669646089129938
+        },
+        "ideal_mass_action": {
+          "evaluated_count": 25,
+          "RMSE_log10_D": 0.332479884273718,
+          "MAE_E_pp": 5.23958472239758
+        }
+      },
+      "locked_salt_transfer": {
+        "epcsaft": {
+          "evaluated_count": 6,
+          "RMSE_log10_D": 0.3611713159814051,
+          "MAE_E_pp": 17.624659281499312
+        },
+        "ideal_mass_action": {
+          "evaluated_count": 6,
+          "RMSE_log10_D": 0.11166654100217792,
+          "MAE_E_pp": 6.186027062902132
+        }
+      }
+    },
+    "limitations": "Held & Sadowski (2009) Table 1 gives kg/mol while Eq. 6 uses a_ip / (a_cat^2 a_an), leaving the association convention ambiguous. The adopted 1:1 pairing model does not reproduce Table 3 mean-activity accuracy for Na2SO4/H2SO4 (Na2SO4 12.95% vs 6.43%).",
+    "limits": [
+      "Temperature and pressure depart from Held v4 reference 298.15 K, 1 bar. Off-temperature comparisons are extrapolations.",
+      "Conditional property model only. Equilibrated feed volumes use the same EOS. No measured outlet enters carrier preparation.",
+      "Densities conditioned on loading are not extraction tests. Infeasible organic inventories have no prediction. Aqueous comparison remains conditional on reported transfer.",
+      "No interval verdict for alpha or Guendouzi phi and calculated gamma. Dilute ZnSO4 below 0.2 mol/kg, mixed electrolytes, independent sulfate densities and higher complexes undecided.",
+      "Unverified 298 K vapor pressure, independent X volume and complex structure, isododecane dimerization and commercial reagent effects. No combined parameter uncertainty available."
+    ],
+    "sulfate": "Both mean coefficients fall below the tabulated series. ZnSO4 phi is low throughout. Na2SO4 water activity rises between 2 and 3 mol/kg as the paired fraction rises from 0.71 to 0.93. This contradicts stable binary dilution behavior. Do not qualify concentrated sodium transfer.",
+    "sodium_discrepancy": {
+      "flagged": true,
+      "source_rows": [
+        73,
+        74,
+        75,
+        76,
+        77,
+        78
+      ],
+      "figure": "Figure 1 caption, printed p. 7 (PDF p. 23), starting pH = 7",
+      "appendix": "Appendix B, printed p. 23 (PDF p. 39), rows 73–78, start 0.0005 M H2SO4",
+      "decision": "Use tabulated analytical feed for challenge only. Starting pH unresolved. Do not impose both or substitute equilibrium pH."
+    },
+    "stability": {
+      "scope": "Disjoint liquids, positive pressure-density slopes. No global stability claim.",
+      "undecided_rows": [
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        94,
+        98,
+        102
+      ],
+      "mechanism": "Engine charged trials outside the condensed domain of density-independent permittivity. No descent witness. Sodium stability undecided."
+    },
+    "numerical_half_widths": {
+      "D": 0.0005,
+      "E_percentage_points": 0.05,
+      "pH": 0.005,
+      "density_kg_m3": 0.05
+    },
+    "replay_fixtures": [
+      {
+        "source_row": 1,
+        "support": "sodium_free",
+        "feed_M": {
+          "znso4_0_M": 0.0001,
+          "h2so4_0_M": 0.0,
+          "d2ehpa_0_M": 0.005,
+          "na2so4_0_M": 0.0
+        },
+        "initial_volume_L": {
+          "aqueous": 1,
+          "organic": 1
+        },
+        "controls_mol": [
+          0.0001,
+          0.0,
+          0.005,
+          55.3441539617318,
+          4.347895943897612
+        ],
+        "initial_guess_mol": {
+          "water": 55.3441039617318,
+          "h": 5e-05,
+          "zn": 2.5e-05,
+          "so4": 2.5e-05,
+          "hso4": 5e-05,
+          "znso4": 2.5e-05,
+          "i": 4.347895943897612,
+          "hr": 0.0025,
+          "a": 0.001175,
+          "x": 5e-05
+        },
+        "expected": {
+          "amounts": {
+            "water": 55.34395650741317,
+            "h": 0.00019745431864774687,
+            "zn": 5.075071731309839e-07,
+            "so4": 9.847792717147809e-05,
+            "hso4": 1.5134786510526212e-06,
+            "znso4": 8.594177469264863e-09,
+            "i": 4.347895943897612,
+            "hr": 0.00026452194493609425,
+            "a": 0.0022185131795578535,
+            "x": 9.948389864939984e-05
+          },
+          "D": 192.7603919921846,
+          "D_eos": 192.7595197319499,
+          "E": 0.9948389864939984,
+          "pH": 3.7119676970294484,
+          "volume_L": {
+            "aqueous": 0.999995549545436,
+            "organic": 1.000000074646733
+          },
+          "density": {
+            "aqueous": 997.054707972733,
+            "organic": 742.2389933954541
+          }
+        }
+      },
+      {
+        "source_row": 41,
+        "support": "sodium_free",
+        "feed_M": {
+          "znso4_0_M": 0.05,
+          "h2so4_0_M": 0.0005,
+          "d2ehpa_0_M": 0.1,
+          "na2so4_0_M": 0.0
+        },
+        "initial_volume_L": {
+          "aqueous": 1,
+          "organic": 1
+        },
+        "controls_mol": [
+          0.05,
+          0.0005,
+          0.1,
+          55.27112715699956,
+          4.213568161347721
+        ],
+        "initial_guess_mol": {
+          "water": 55.26229382366623,
+          "h": 0.008833333333333334,
+          "zn": 0.020833333333333336,
+          "so4": 0.020833333333333336,
+          "hso4": 0.008833333333333334,
+          "znso4": 0.020833333333333336,
+          "i": 4.213568161347721,
+          "hr": 0.05,
+          "a": 0.0125,
+          "x": 0.008333333333333333
+        },
+        "expected": {
+          "amounts": {
+            "water": 55.25312539824265,
+            "h": 0.018001758756896913,
+            "zn": 0.024245164129882008,
+            "so4": 0.027416910097321945,
+            "hso4": 0.011658266822017038,
+            "znso4": 0.011424823080660994,
+            "i": 4.213568161347721,
+            "hr": 0.000937944854660847,
+            "a": 0.028036008388484118,
+            "x": 0.01433001278945698
+          },
+          "D": 0.40173865790513796,
+          "D_eos": 0.4016377558762682,
+          "E": 0.2866002557891396,
+          "pH": 1.8696175065302387,
+          "volume_L": {
+            "aqueous": 0.9997559596602384,
+            "organic": 1.0000071248040239
+          },
+          "density": {
+            "aqueous": 1003.1828586382222,
+            "organic": 750.8848604928893
+          }
+        }
+      },
+      {
+        "source_row": 78,
+        "support": "sodium_bearing",
+        "feed_M": {
+          "znso4_0_M": 0.05,
+          "h2so4_0_M": 0.0005,
+          "d2ehpa_0_M": 0.1,
+          "na2so4_0_M": 2.0
+        },
+        "initial_volume_L": {
+          "aqueous": 1,
+          "organic": 1
+        },
+        "controls_mol": [
+          0.05,
+          0.0005,
+          4.0,
+          0.1,
+          50.036347987144254,
+          4.213568161347721
+        ],
+        "initial_guess_mol": {
+          "water": 50.027514653810925,
+          "h": 0.008833333333333334,
+          "zn": 0.020833333333333336,
+          "so4": 1.0104166666666665,
+          "hso4": 0.008833333333333334,
+          "znso4": 0.020833333333333336,
+          "na": 2.9895833333333335,
+          "naso4": 1.0104166666666665,
+          "i": 4.213568161347721,
+          "hr": 0.05,
+          "a": 0.0125,
+          "x": 0.008333333333333333
+        },
+        "expected": {
+          "amounts": {
+            "water": 50.03118370150276,
+            "h": 0.005164285641496882,
+            "zn": 0.02807568805834257,
+            "so4": 0.4166477236811589,
+            "hso4": 0.01715597582090685,
+            "znso4": 0.011264181210455576,
+            "na": 2.3945678807125206,
+            "naso4": 1.605432119287479,
+            "i": 4.213568161347721,
+            "hr": 0.0010253799944023828,
+            "a": 0.03349711390599599,
+            "x": 0.010660130731201868
+          },
+          "D": 0.27097524545300916,
+          "D_eos": 0.2709304792330564,
+          "E": 0.21320261462403736,
+          "pH": 1.8534597024596942,
+          "volume_L": {
+            "aqueous": 0.9998400786675483,
+            "organic": 1.0000052836345417
+          },
+          "density": {
+            "aqueous": 1193.1416570137555,
+            "organic": 750.653705079804
+          }
+        }
+      }
+    ]
+  }
+}
