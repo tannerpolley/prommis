@@ -15,7 +15,12 @@ import pyomo.environ as pe
 
 import numpy as np
 
-from prommis.produced_water.finishing.finishing import FINISH, HOURS, LATENT, LCE_PER_LI
+from prommis.produced_water.finishing.finishing import (
+    FINISH,
+    HOURS,
+    LATENT,
+    LCE_PER_LI,
+)
 from prommis.produced_water.finishing.finishing import SQUARE_FINISH as SQUARE_FINISH
 from prommis.produced_water.finishing.finishing import (
     FinishingSettings,
