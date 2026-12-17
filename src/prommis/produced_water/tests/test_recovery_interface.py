@@ -8,6 +8,7 @@
 
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pyomo.environ as pe
 
@@ -24,6 +25,7 @@ from prommis.produced_water.process.routes import (
     Purchase,
     RecoveryBuild,
     RecoveryCosting,
+    RouteAdmission,
     RouteApplicability,
     RouteProjection,
     UtilityDuty,
@@ -79,9 +81,29 @@ class SyntheticRecovery:
             {},
         )
 
-    def build(self, model, feed, *, raw_l_h, square, square_solver):
+    def admit(self, handoff):
+        assessment = self.screen(handoff.source)
+        return RouteAdmission(
+            handoff,
+            assessment,
+            {"loading": 0.05},
+            {"temperature_k": 298.15},
+            ("synthetic chloride",),
+            {"delivered_l_h": handoff.liquid.volume_l_h},
+        )
+
+    def build(self, model, feed, *, raw_l_h=None, square=False, square_solver=None):
+        if isinstance(feed, RouteAdmission):
+            feed.require_current(self)
+            raw_l_h = feed.raw_l_h
+            assessment = feed.applicability
+            loading = feed.recipe["loading"]
+            feed = feed.handoff.source
+        else:
+            assessment = self.screen(feed)
+            loading = 0.05
         self.calls.append((model, feed, raw_l_h, square, square_solver))
-        model.fixture_loading = pe.Var(initialize=0.05)
+        model.fixture_loading = pe.Var(initialize=loading)
         model.fixture_loading.fix()
         model.fixture_hcl_kg_h = pe.Param(initialize=20, mutable=True)
         model.fixture_power_kw = pe.Param(initialize=7, mutable=True)
@@ -101,7 +123,7 @@ class SyntheticRecovery:
             ("Mg", "Ca", "Sr", "C", "K"),
         )
         return RecoveryBuild(
-            applicability=self.screen(feed),
+            applicability=assessment,
             liquor=liquor,
             controls={"fixture_loading": model.fixture_loading},
             duties={"power": UtilityDuty(model.fixture_power_kw, U.kW)},
@@ -116,6 +138,119 @@ class SyntheticRecovery:
                 working_volumes_m3={"fixture storage": 0.12},
             ),
         )
+
+
+@pytest.mark.unit
+def test_custom_recovery_uses_raw_throughput_after_conditioning():
+    feed = plant.BrineFeed.from_site()
+    route = SyntheticRecovery()
+    handoff = SimpleNamespace(
+        source=feed, raw_l_h=200, liquid=SimpleNamespace(volume_l_h=100)
+    )
+    (assessment,) = plant.screen_routes(feed, (route,))
+    admission = route.admit(handoff)
+    assert admission.applicability == assessment
+    model = pe.ConcreteModel()
+    result = route.build(model, admission)
+    assert result.liquor.raw_l_h == 200
+    assert V(result.liquor.species_mol_h["Li"]) == pytest.approx(10)
+    handoff.liquid.volume_l_h = 90
+    with pytest.raises(MaterialApplicabilityError, match="stale"):
+        route.build(pe.ConcreteModel(), admission)
+
+
+@pytest.mark.unit
+def test_d2_admission_requires_qualified_delivery():
+    route = feeds.D2Route()
+    feed = plant.BrineFeed.from_site()
+    handoff = route.prepare_handoff(feed, 1234.5)
+    liquid = handoff.liquid
+    for rate in (None, 0, -1, float("nan"), float("inf"), True):
+        with pytest.raises(MaterialApplicabilityError, match="raw_l_h"):
+            route.admit(replace(handoff, raw_l_h=rate))
+    with pytest.raises(MaterialApplicabilityError, match="raw_l_h"):
+        route.admit(SimpleNamespace(source=feed, liquid=liquid))
+    with pytest.raises(MaterialApplicabilityError, match="missing raw assay"):
+        route.admit(object())
+    unknown = replace(feed, ions_mg_l=dict(feed.ions_mg_l, unknown=1))
+    with pytest.raises(MaterialApplicabilityError, match="unknown"):
+        route.admit(replace(handoff, source=unknown))
+    for change in (
+        {"volume_l_h": 1234.0},
+        {"mol_h": dict(liquid.mol_h, Li=0)},
+        {"component_charge": dict(liquid.component_charge, Ca=1)},
+        {
+            "component_charge": {
+                k: v for k, v in liquid.component_charge.items() if k != "H2O"
+            }
+        },
+        {"charge_basis": "speciated solution"},
+        {"temperature_c": 30},
+        {"pressure_pa": 110000},
+    ):
+        altered = replace(handoff, liquid=replace(liquid, **change))
+        with pytest.raises(MaterialApplicabilityError) as caught:
+            route.admit(altered)
+        refusal = caught.value.applicability
+        assert refusal.operation == "admit" and refusal.disposition == "outside_domain"
+        assert refusal.actual != refusal.limit
+        assert refusal.units and refusal.basis and refusal.evidence
+        assert refusal.partial_result is altered
+
+
+@pytest.mark.unit
+def test_d2_rechecks_admission_before_build():
+    route = feeds.D2Route()
+    handoff = route.prepare_handoff(plant.BrineFeed.from_site(), 1000)
+    admission = route.admit(handoff)
+    model = pe.ConcreteModel()
+    for altered in (
+        replace(admission, recipe=dict(admission.recipe, S=0)),
+        replace(admission, evidence_ids=()),
+        replace(admission, accepted_inputs={}),
+        replace(admission, handoff=route.prepare_handoff(handoff.source, 2000)),
+        replace(
+            admission,
+            applicability=replace(admission.applicability, disposition="data_limited"),
+        ),
+        replace(
+            admission,
+            applicability=replace(
+                admission.applicability, execution_reason="boundary_undecided"
+            ),
+        ),
+    ):
+        with pytest.raises(MaterialApplicabilityError):
+            route.build(model, altered)
+    with pytest.raises(MaterialApplicabilityError):
+        replace(route, stages=3).build(model, admission)
+    handoff.liquid.mol_h["Li"] *= 0.5
+    with pytest.raises(MaterialApplicabilityError):
+        route.build(model, admission)
+    assert not model.component_map()
+
+
+@pytest.mark.component
+def test_d2_admission_matches_public_mars_hill_replay():
+    pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
+    route = feeds.D2Route(replay_mars_hill=True)
+    feed = plant.BrineFeed.from_site()
+    default = plant.build_upstream()
+    explicit = plant.build_upstream(route=route)
+    assert default.recovery.applicability == explicit.recovery.applicability
+    admission = route.admit(route.prepare_handoff(feed, 1_000_000))
+    direct = route.build(pe.ConcreteModel(), admission)
+    assert direct.applicability == default.recovery.applicability
+    for element, flow in default.recovery.liquor.species_mol_h.items():
+        assert V(explicit.recovery.liquor.species_mol_h[element]) == pytest.approx(
+            V(flow)
+        )
+        assert (
+            direct.liquor.species_mol_h[element]
+            is direct.liquor_port.flow_mol_comp[0, element]
+        )
+    assert direct.liquor.water_mol_h is direct.liquor_port.flow_mol_comp[0, "H2O"]
 
 
 @pytest.mark.component

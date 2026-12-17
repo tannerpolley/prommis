@@ -10,16 +10,26 @@ import json
 import math
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import design
 from prommis.produced_water.process import waters as brines
+from prommis.produced_water.process.preconcentration_screening import (
+    WATER,
+    CarbonateBasis,
+    FeedHandoff,
+    Liquid,
+    prepare_feed,
+)
 from prommis.produced_water.process.routes import (
     DomainCheck,
+    MaterialApplicabilityError,
+    RouteAdmission,
     RouteApplicability,
     RouteProjection,
+    require_optional,
 )
 from prommis.produced_water.thermodynamics import d2ehdtpa_buphen_species as species
 
@@ -408,6 +418,21 @@ def extraction_feed(
     return result
 
 
+class _D2Refusal(MaterialApplicabilityError, accounts.OutsideDomain):
+    """Preserve the historical exception for callers of the D2 operating window."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BypassLiquid(Liquid):
+    component_charge: dict[str, int]
+    charge_basis: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BypassHandoff(FeedHandoff):
+    raw_l_h: float
+
+
 @dataclass(frozen=True)
 class D2Route:
     """Integrated D2EHDTPA/BuPhen recovery on the estimated mixed-inlet lithium basis.
@@ -433,11 +458,189 @@ class D2Route:
     name = D2_ROUTE_NAME
     required_analytes = D2_REQUIRED_ANALYTES
 
-    def build(self, model, feed, *, raw_l_h, square=False, square_solver=None):
-        """Screen once and build the selected D2 recovery process on a supported assay."""
-        applicability, projected = self.screen_feed(feed, integrated=True)
-        if diagnostic := applicability.details["diagnostic"]:
-            raise accounts.OutsideDomain(diagnostic)
+    @staticmethod
+    def prepare_handoff(feed, raw_l_h):
+        """Prepare the charge-closed bypass on the D2 equilibrium basis."""
+        if (
+            not isinstance(raw_l_h, (float, int))
+            or isinstance(raw_l_h, bool)
+            or not math.isfinite(raw_l_h)
+            or raw_l_h <= 0
+        ):
+            raise ValueError("D2 bypass requires finite positive raw_l_h")
+        handoff = prepare_feed(
+            feed,
+            raw_l_h,
+            temperature_c=species.T - 273.15,
+            pressure_pa=species.P,
+            carbonate=CarbonateBasis(
+                (
+                    "dic"
+                    if feed.dic_mg_c_l is not None
+                    else "closed_hco3" if "HCO3" in feed.ions_mg_l else "unavailable"
+                ),
+                feed.ph,
+                "reported assay" if feed.ph is not None else "not reported",
+            ),
+        )
+        charges = brines.CHARGE | {WATER: 0}
+        liquid = _BypassLiquid(
+            **(
+                vars(handoff.liquid)
+                | {
+                    "component_charge": {e: charges[e] for e in handoff.liquid.mol_h},
+                    "charge_basis": "charge-closed raw assay",
+                }
+            )
+        )
+        return _BypassHandoff(
+            **(vars(handoff) | {"raw_l_h": raw_l_h, "liquid": liquid})
+        )
+
+    def admit(self, handoff):
+        """Qualify a live bypass against the closed assay before equipment construction."""
+        source = getattr(handoff, "source", None)
+        if not isinstance(source, brines.BrineFeed):
+            raise MaterialApplicabilityError(
+                RouteApplicability(
+                    self.name,
+                    "unknown",
+                    "data_limited",
+                    operation="admit",
+                    reason="missing raw assay",
+                    actual=source,
+                    units="mg/L",
+                    basis="raw solution",
+                    limit=self.required_analytes,
+                    evidence=("BrineFeed",),
+                    partial_result=handoff,
+                )
+            )
+        applicability, projected = self.screen_feed(source, integrated=True)
+        return self._admit(handoff, applicability, projected)
+
+    def _admit(self, handoff, applicability, projected):
+        """Check the delivery against the bypass and bind its recovery inputs."""
+        applicability.require_admissible()
+        raw_l_h = RouteAdmission.raw_rate(handoff, applicability)
+        reference = self.prepare_handoff(handoff.source, raw_l_h)
+        liquid = getattr(handoff, "liquid", None)
+        for quantity, units in (
+            ("closure", "mol/L"),
+            ("volume_l_h", "L/h"),
+            ("mol_h", "mol/h"),
+            ("component_charge", "eq/mol"),
+            ("charge_basis", "basis"),
+            ("temperature_c", "degC"),
+            ("pressure_pa", "Pa"),
+            ("density_basis", "basis"),
+            ("carbonate", "basis"),
+        ):
+            if quantity == "closure":
+                actual, expected = getattr(handoff, "closure", None), reference.closure
+            else:
+                actual, expected = getattr(liquid, quantity, None), getattr(
+                    reference.liquid, quantity
+                )
+            if actual != expected:
+                raise MaterialApplicabilityError(
+                    applicability.refusal(
+                        "admit",
+                        f"unqualified D2 bypass {quantity}",
+                        actual=actual,
+                        units=units,
+                        basis=reference.liquid.charge_basis,
+                        limit=expected,
+                        evidence=applicability.evidence,
+                        partial_result=handoff,
+                        disposition=(
+                            "data_limited" if actual is None else "outside_domain"
+                        ),
+                    )
+                )
+        evidence = applicability.evidence
+        replay = None
+        recipe = applicability.details["square_recipe"]
+        if self.replay_mars_hill:
+            if (
+                handoff.source != brines.site_assay("MarsHill")
+                or self.case != "base"
+                or self.stages != 4
+                or self.solvent != "D2EHDTPA-Figiel"
+            ):
+                raise MaterialApplicabilityError(
+                    applicability.refusal(
+                        "admit",
+                        "Mars Hill replay requires the four-stage Mars Hill base case",
+                        actual=(
+                            handoff.source.name,
+                            self.case,
+                            self.stages,
+                            self.solvent,
+                        ),
+                        units="recipe",
+                        basis="retained replay",
+                        limit=("MarsHill", "base", 4, "D2EHDTPA-Figiel"),
+                        evidence=evidence,
+                        partial_result=handoff,
+                    )
+                )
+            replay = design.mars_hill_replay()
+            recipe = replay["fixed_design"]
+            evidence += (design.MARS_HILL_RECORD.name,)
+        return RouteAdmission(
+            handoff,
+            applicability,
+            recipe,
+            asdict(self),
+            evidence,
+            {
+                "projected": projected,
+                "replay": replay,
+                "delivered_mol_h": dict(handoff.liquid.mol_h),
+            },
+        )
+
+    def build(self, model, feed, *, raw_l_h=None, square=False, square_solver=None):
+        """Build an admitted delivery or prepare the historical raw-feed bypass."""
+        if isinstance(feed, RouteAdmission):
+            if raw_l_h is not None:
+                raise ValueError("An admission already specifies raw_l_h")
+            admission = feed
+            admission.require_current(self)
+            require_optional("epcsaft")
+        else:
+            feed = resolve_brine(feed)
+            applicability, projected = self.screen_feed(feed, integrated=True)
+            if applicability.reasons:
+                raise _D2Refusal(applicability)
+            require_optional("epcsaft")
+            if isinstance(feed, dict):
+                assay = feed.get("assay")
+                if (
+                    assay is None
+                    or feed["mol"] != brines.charge_closure(assay).closed_mol_l
+                    or feed.get("water_kg") != assay.water_kg_per_l
+                ):
+                    raise MaterialApplicabilityError(
+                        applicability.refusal(
+                            "admit",
+                            "legacy inventory requires a matching raw assay",
+                            actual=feed["mol"],
+                            units="mol/L",
+                            basis="raw solution",
+                            limit=applicability.closure,
+                            evidence=("charge closure",),
+                            partial_result=feed,
+                            disposition=(
+                                "data_limited" if assay is None else "outside_domain"
+                            ),
+                        )
+                    )
+                feed = assay
+            handoff = self.prepare_handoff(feed, raw_l_h)
+            admission = self._admit(handoff, applicability, projected)
+        applicability = admission.applicability
         if applicability.disposition == "exploratory":
             warnings.warn(
                 "The selected stage count or design range extends beyond the calibrated "
@@ -447,9 +650,7 @@ class D2Route:
             )
         from prommis.produced_water.extraction.d2ehdtpa_buphen_route import build
 
-        return build(
-            self, model, applicability, projected, raw_l_h, square, square_solver
-        )
+        return build(self, model, admission, square=square, square_solver=square_solver)
 
     def _project_record(self, raw, candidate, chemistry=None):
         packet = (
@@ -536,6 +737,10 @@ class D2Route:
         gaps = required_analyte_gaps(feed)
         raw, projection_record, closure, recipe = None, None, None, None
         if isinstance(feed, brines.BrineFeed):
+            unsupported = feed.ions_mg_l.keys() - (
+                brines.CHARGE.keys() & brines.MOLAR_MASS.keys()
+            )
+            gaps.update({e: "unknown_charge_or_mass" for e in sorted(unsupported)})
             props = {
                 "name": feed.name,
                 "tds_mg_l": feed.tds_mg_l,
@@ -569,6 +774,11 @@ class D2Route:
                 except accounts.OutsideDomain as exc:
                     diagnostic = str(exc)
             disposition = "outside_domain" if diagnostic else "inside_domain"
+
+        if recipe is not None and self.physical_water and props.get("water_kg") is None:
+            diagnostic = "Physical extraction water requires a measured water mass"
+            disposition = "data_limited"
+            recipe = None
 
         extrapolated = recipe is not None and _expanded_design(
             self.stages, self.design_range, limits, calibrated
@@ -634,26 +844,76 @@ class D2Route:
             "design_range_extrapolated": extrapolated,
             "diagnostic": diagnostic,
         }
-        return (
-            RouteApplicability(
-                route=self.name,
-                feed=assay.name if assay is not None else props.get("name") or "custom",
-                disposition=disposition,
-                reasons=(diagnostic,) if diagnostic else (),
-                limitations=tuple(dict.fromkeys(limits_notes)),
-                checks=_domain_checks(details, self.stages, calibrated, limits),
-                missing_analytes=tuple(gaps),
-                assumptions={"internal_organic_recycle_assumed": recycle},
-                closure=closure,
-                projection=(
-                    projection_record["route_projection"]
-                    if projection_record is not None
-                    else None
-                ),
-                details=details,
+        evidence = ("mars_hill/d2_case.json",)
+        if projection_record is not None:
+            calibration = projection_record["route_projection"].calibration
+            evidence += (calibration["packet_id"] or calibration["package"],)
+        assessment = RouteApplicability(
+            route=self.name,
+            feed=assay.name if assay is not None else props.get("name") or "custom",
+            disposition=disposition,
+            reasons=(),
+            limitations=tuple(dict.fromkeys(limits_notes)),
+            checks=_domain_checks(details, self.stages, calibrated, limits),
+            missing_analytes=tuple(gaps),
+            assumptions={"internal_organic_recycle_assumed": recycle},
+            closure=closure,
+            projection=(
+                projection_record["route_projection"]
+                if projection_record is not None
+                else None
             ),
-            projection_record,
+            details=details,
+            evidence=evidence,
         )
+        if diagnostic:
+            if gaps:
+                actual, unit, basis, limit = (
+                    gaps,
+                    "reporting state",
+                    "raw assay",
+                    self.required_analytes,
+                )
+            elif stage_diagnostic or self.stages not in limits["stages"]:
+                actual, unit, basis, limit = (
+                    self.stages,
+                    "count",
+                    "extraction stages",
+                    tuple(limits["stages"]),
+                )
+            elif disposition == "data_limited":
+                actual, unit, basis, limit = (
+                    None,
+                    "kg/L",
+                    "physical water",
+                    "positive water mass",
+                )
+            elif self.design_point:
+                actual, unit, basis, limit = (
+                    self.design_point,
+                    "recipe",
+                    "D2 design point",
+                    limits,
+                )
+            else:
+                actual, unit, basis, limit = (
+                    details["fresh_li_mg_l"],
+                    "mg/L",
+                    "fresh lithium",
+                    details["adjustable"]["fresh_mg_l"],
+                )
+            assessment = assessment.refusal(
+                "screen",
+                diagnostic,
+                actual=actual,
+                units=unit,
+                basis=basis,
+                limit=limit,
+                evidence=evidence,
+                partial_result=assessment.projection,
+                disposition=disposition,
+            )
+        return assessment, projection_record
 
 
 def _expanded_design(stages, override, limits, calibrated):

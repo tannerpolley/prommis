@@ -235,13 +235,15 @@ def test_screening_and_preflight_without_optional_dependencies():
     script = """
 import sys
 import warnings
-for package in ("epcsaft", "epcsaft_pse", "reaktoro", "watertap"):
+optional = ("epcsaft", "epcsaft_pse", "reaktoro", "watertap", "cyipopt")
+for package in optional:
     sys.modules[package] = None
 
 import pyomo.environ as pe
 from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import OutsideDomain
 from prommis.produced_water.process.feeds import D2Route
+from prommis.produced_water.process.routes import require_optional
 
 from idaes.core import FlowsheetBlock
 from prommis.produced_water import (
@@ -299,7 +301,26 @@ def no_recycle(caught):
 for site in ("MarsHill", "MS2", "Westmoreland", "115557"):
     assay = plant.BrineFeed.from_site(site)
     assert route.project(assay).model_mol_l["Li"] > 0
+    assert plant.screen_routes(assay) == plant.screen_routes(assay, (route,))
     assert plant.screen_routes(assay)[0].projection is not None
+
+for package in optional:
+    try:
+        require_optional(package)
+    except ModuleNotFoundError as exc:
+        assert exc.name == package and exc.execution_reason == "missing_dependency"
+        assert package in str(exc) and "lithium_setup.md" in str(exc)
+    else:
+        raise AssertionError(package)
+
+model = pe.ConcreteModel()
+try:
+    route.build(model, plant.BrineFeed.from_site(), raw_l_h=1000)
+except ModuleNotFoundError as exc:
+    assert exc.name == "epcsaft" and "lithium_setup.md" in str(exc)
+    assert not model.component_map()
+else:
+    raise AssertionError("D2 construction requires ePC-SAFT")
 
 ions = dict(Li=10, Na=16200, Ca=2980, Mg=212)
 cases = (
@@ -375,6 +396,7 @@ with warnings.catch_warnings(record=True) as caught:
                 assert not model.component_map()
     no_recycle(caught)
 
+assert "prommis.produced_water.extraction.d2ehdtpa_buphen_route" not in sys.modules
 assert "prommis.produced_water.extraction.d2ehdtpa_buphen_stage" not in sys.modules
 assert "prommis.produced_water.finishing.unified_flowsheet" not in sys.modules
 """
@@ -456,3 +478,16 @@ def test_preprojected_stage_reconciles_packet_identity():
         overridden.case.physical_feed["route_projection"].calibration["packet_id"]
         == FIGIEL
     )
+
+
+@pytest.mark.unit
+def test_optional_dependency_guard_preserves_import_failures(monkeypatch):
+    from prommis.produced_water.process import routes
+
+    def broken_import(package):
+        raise ModuleNotFoundError("missing internal dependency", name="internal")
+
+    monkeypatch.setattr(routes, "import_module", broken_import)
+    with pytest.raises(ModuleNotFoundError) as caught:
+        routes.require_optional("watertap")
+    assert caught.value.name == "internal"
