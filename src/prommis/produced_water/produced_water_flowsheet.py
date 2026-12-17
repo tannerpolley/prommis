@@ -99,7 +99,10 @@ from prommis.produced_water.plotting import (
     plot_flowsheet,
     plot_purge_tradeoff,
 )
-from prommis.produced_water.process.routes import MARS_HILL_CAKE_REPLAY
+from prommis.produced_water.process.routes import (
+    MARS_HILL_CAKE_REPLAY,
+    require_optional,
+)
 from prommis.produced_water.process.waters import BrineFeed as BrineFeed
 
 
@@ -301,12 +304,48 @@ def _square_solver():
     )
 
 
+def condition_feed(feed, raw_l_h, *, conditioning="bypass", **options):
+    """Prepare a bypass, whole-water softening or a TrainConfiguration delivery.
+
+    Softening accepts the recipe and service arguments of softened_handoff.
+    Trains accept run_train options, including an optional scaling screen.
+    """
+    from prommis.produced_water.process.preconcentration_screening import (
+        CarbonateBasis,
+        prepare_feed,
+    )
+
+    if not math.isfinite(raw_l_h) or raw_l_h <= 0:
+        raise ValueError("Raw water flow must be finite and positive")
+    if conditioning == "softening":
+        from prommis.produced_water.process.softening import softened_handoff
+
+        return softened_handoff(feed, raw_l_h, **options)
+    conditions = {
+        "temperature_c": feed.temperature_c,
+        "pressure_pa": None,
+        "carbonate": CarbonateBasis.from_assay(feed),
+    } | options
+    if conditioning == "bypass":
+        return prepare_feed(feed, raw_l_h, **conditions)
+    from prommis.produced_water.process.preconcentration import (
+        TrainConfiguration,
+        run_train,
+    )
+
+    if not isinstance(conditioning, TrainConfiguration):
+        raise ValueError(f"Unknown feed conditioning: {conditioning}")
+    return run_train(feed, raw_l_h, conditioning, delivery=True, **conditions)
+
+
 def build_upstream(
     model=None,
     *,
     brine=None,
     site="MarsHill",
     route=None,
+    conditioning=None,
+    conditioning_options=None,
     solvent=None,
     stages=None,
     capacity_m3_h=1000,
@@ -321,7 +360,9 @@ def build_upstream(
     With an explicit route, configure D2-only solvent, stages, design point and
     physical-water settings on that route. The default selects the Mars Hill D2
     benchmark recipe for the default assay and solvent. Capacity changes resize
-    the equipment on that chemistry basis.
+    the equipment on that chemistry basis. An admitted route defaults to bypass
+    unless it declares conditioning. Pass "softening" or a TrainConfiguration
+    and supply operating and service inputs in conditioning_options.
     """
     from prommis.produced_water.process.feeds import D2Route, resolve_brine
 
@@ -362,14 +403,54 @@ def build_upstream(
     if not math.isfinite(capacity_m3_h) or capacity_m3_h <= 0:
         raise ValueError("Plant capacity must be finite and positive")
     raw_l_h = capacity_m3_h * 1000
+    if isinstance(route, D2Route):
+        assessment = route.screen(feed, integrated=True)
+    else:
+        assessment = route.screen(feed)
+    assessment.require_admissible()
+    options = dict(getattr(route, "conditioning_options", {})) | (
+        conditioning_options or {}
+    )
+    if conditioning is None:
+        conditioning = getattr(route, "conditioning", "bypass")
+    handoff = None
+    if hasattr(route, "admit") and isinstance(feed, BrineFeed):
+        require_optional("epcsaft")
+        if conditioning == "bypass" and isinstance(route, D2Route) and not options:
+            handoff = route.prepare_handoff(feed, raw_l_h)
+        else:
+            if conditioning == "softening":
+                options.setdefault(
+                    "unit_prices", (objective_inputs or {}).get("unit_prices")
+                )
+            handoff = condition_feed(
+                feed, raw_l_h, conditioning=conditioning, **options
+            )
+        delivery = route.admit(handoff)
+        delivery.applicability.require_admissible()
+        build_options = {}
+    else:
+        # Raw-only routes and historical molar records perform their own admission.
+        if conditioning != "bypass" or options:
+            raise ValueError(
+                "Conditioning requires a BrineFeed and live route admission"
+            )
+        delivery = feed
+        build_options = {"raw_l_h": raw_l_h}
     model = pe.ConcreteModel() if model is None else model
+    if handoff is not None:
+        model.feed_handoff = handoff
+        if handoff.treatment_accounts:
+            model.softening = handoff.treatment_accounts["washed"]
+            model.water_allocation = handoff.treatment_accounts["allocation"]
+            model.water_service = handoff.treatment_accounts["water_service"]
     with costing_output(), equilibrium_output():
         model.recovery = recovery = route.build(
             model,
-            feed,
-            raw_l_h=raw_l_h,
+            delivery,
             square=square_start,
             square_solver=square_solver,
+            **build_options,
         )
         if recovery.liquor.raw_l_h != raw_l_h:
             raise ValueError(
@@ -431,6 +512,8 @@ def build(
     brine=None,
     site="MarsHill",
     route=None,
+    conditioning=None,
+    conditioning_options=None,
     solvent=None,
     stages=None,
     finishing_return_route="none",
@@ -467,6 +550,8 @@ def build(
         brine=brine,
         site=site,
         route=route,
+        conditioning=conditioning,
+        conditioning_options=conditioning_options,
         solvent=solvent,
         stages=stages,
         capacity_m3_h=capacity_m3_h,

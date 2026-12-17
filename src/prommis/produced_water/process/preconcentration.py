@@ -23,7 +23,7 @@ from prommis.produced_water.extraction.stage import MolarFlowParameters
 from prommis.produced_water.process.cleanup_and_evaporation import add_mvr_separator
 from prommis.produced_water.process.costing import mvr_power_kw
 
-from .pitzer_scaling import liquid_scaling_state
+from .pitzer_scaling import ScalingScreen, liquid_scaling_state, screen_stage
 from .preconcentration_screening import (
     CLOSURE_RTOL,
     WATER,
@@ -69,7 +69,14 @@ def balances(feed, *outlets):
             "mol_h": residual,
             "relative": residual / scale if scale else 0.0,
         }
-    charge = {stream.name: charge_record(stream.mol_h) for stream in (feed, *outlets)}
+    streams = (feed, *outlets)
+    charges = [charge_record(s.mol_h, s.component_charge) for s in streams]
+    charge = {s.name: c for s, c in zip(streams, charges, strict=True)}
+    same_charges = all(
+        stream.component_charge[e] == feed.component_charge.get(e)
+        for stream in outlets
+        for e in stream.mol_h
+    )
     mass_out = math.fsum(out.mass_kg_h for out in outlets)
     mass_in = feed.mass_kg_h
     mass_scale = max(mass_in, mass_out)
@@ -81,9 +88,13 @@ def balances(feed, *outlets):
     nonnegative = all(
         n >= 0 for stream in (feed, *outlets) for n in stream.mol_h.values()
     )
-    passed = nonnegative and all(
-        abs(r["relative"]) <= CLOSURE_RTOL
-        for r in (mass, *components.values(), *charge.values())
+    passed = (
+        nonnegative
+        and same_charges
+        and all(
+            abs(r["relative"]) <= CLOSURE_RTOL
+            for r in (mass, *components.values(), *charges)
+        )
     )
     return dict(
         passed=passed,
@@ -91,6 +102,7 @@ def balances(feed, *outlets):
         mass=mass,
         components=components,
         charge=charge,
+        consistent_charges=same_charges,
     )
 
 
@@ -122,7 +134,8 @@ class Stage:
                 for e, n in self.feed.mol_h.items()
                 if n > 0
             },
-            "scaling": scaling.stage(
+            "scaling": screen_stage(
+                scaling,
                 bulk=tuple(liquid_scaling_state(liq.name, liq) for liq in bulk),
                 limiting=tuple(
                     liquid_scaling_state(liq.name, liq) for liq in self.limiting_liquids
@@ -144,6 +157,11 @@ def _mcas_liquid(name, state, ions, *, pressure=None):
         value(state.pressure) if pressure is None else pressure,
         NO_CARBON,
         "WaterTAP MCAS dissolved component flow",
+        component_charge={
+            e: 0 if e == WATER else value(state.params.charge_comp[j])
+            for e, j in ions.items()
+        },
+        charge_basis="WaterTAP MCAS dissolved components",
         molar_mass_g_mol={
             e: 1000 * value(state.params.mw_comp[j]) for e, j in ions.items()
         },
@@ -463,6 +481,8 @@ def mvr(feed, *, evaporation_kg_h, product_density_kg_l, vapor_rating_kg_h=None)
         NO_CARBON,
         "IDAES water evaporation; zero entrainment scenario",
         molar_mass_g_mol=feed.molar_mass_g_mol,
+        component_charge=feed.component_charge,
+        charge_basis=feed.charge_basis,
     )
     actual = vapor.water_kg_h
     exceeds_rating = vapor_rating_kg_h is not None and actual > vapor_rating_kg_h
@@ -510,11 +530,19 @@ def run_train(
     temperature_c,
     pressure_pa,
     carbonate,
-    scaling,
+    scaling=None,
+    delivery=False,
     chemistry_evidence=(),
     membrane_replays=None,
+    stage_builders=None,
 ):
-    """Compare trains on fresh solution throughput with coverage and physics reported separately."""
+    """Report comparisons, or return a qualified handoff for live route admission."""
+    if scaling is None:
+        scaling = ScalingScreen()
+    if tuple(config.stages) != tuple(
+        s for s in ("NF", "RO", "MVR") if s in config.stages
+    ):
+        raise ValueError("Use an ordered subset of NF, RO and MVR")
     feed = prepare_feed(
         assay,
         fresh_l_h,
@@ -527,7 +555,14 @@ def run_train(
     stop = None
     for technology in config.stages:
         try:
-            if technology in ("NF", "RO"):
+            builder = (stage_builders or {}).get(technology)
+            if builder is not None:
+                stage = builder(forward, config)
+                if stage.name != technology or stage.feed != forward:
+                    raise StageStop(
+                        "outside_domain", "Stage does not match the delivered inlet"
+                    )
+            elif technology in ("NF", "RO"):
                 require_watertap()
                 stage = (membrane_replays or {}).get(technology)
                 if stage is None or not _matches_replay(technology, forward, stage):
@@ -536,12 +571,13 @@ def run_train(
                         f"{technology} membrane and solute transport coverage is unavailable "
                         "for the supplied assay and operating conditions",
                     )
-                if forward.closure_only_analytes:
-                    stage = _retain_replay_provenance(stage, forward)
             elif technology == "MVR":
                 stage = _mvr_stage(forward, config)
             else:
                 raise ValueError(f"Unknown pre-concentration stage: {technology}")
+            if forward.closure_only_analytes:
+                stage = _retain_replay_provenance(stage, forward)
+            record = stage.record(scaling)
         except StageStop as exc:
             stop = {
                 "stage": technology,
@@ -562,7 +598,6 @@ def run_train(
                 "reason": f"{type(exc).__name__}: {exc}",
             }
             break
-        record = stage.record(scaling)
         stages.append(record)
         forward = stage.forward
         sides.append(stage.side)
@@ -571,6 +606,28 @@ def run_train(
                 "stage": technology,
                 "disposition": "balance_failure",
                 "reason": "Stage balance tolerance exceeded",
+            }
+        elif stage.details.get("engine_driving_pressure_positive") is False or any(
+            p is not None and p <= 0
+            for p in stage.details.get("net_driving_pressure_pa", {}).values()
+        ):
+            stop = {
+                "stage": technology,
+                "disposition": "outside_domain",
+                "reason": "Nonpositive net driving pressure",
+                "net_driving_pressure_pa": stage.details.get(
+                    "net_driving_pressure_pa",
+                    stage.details.get("min_engine_net_driving_pressure_pa"),
+                ),
+            }
+        elif stage.details.get("engine_driving_pressure_positive", True) is None or any(
+            p is None or not math.isfinite(p)
+            for p in stage.details.get("net_driving_pressure_pa", {}).values()
+        ):
+            stop = {
+                "stage": technology,
+                "disposition": "data_limited",
+                "reason": "Unresolved osmotic reference state",
             }
         elif record["scaling"]["blocks"]:
             feed_blocks = [
@@ -588,15 +645,39 @@ def run_train(
         elif stage.coverage != "supported" or record["scaling"]["unresolved"]:
             stop = {
                 "stage": technology,
-                "disposition": stage.coverage,
-                "reason": stage.details.get(
-                    "limits",
-                    ["Unit replay alone does not establish transport coverage"],
+                "disposition": (
+                    stage.coverage if stage.coverage != "supported" else "data_limited"
+                ),
+                "reason": (
+                    "Unresolved scaling screen"
+                    if stage.coverage == "supported"
+                    else stage.details.get(
+                        "limits",
+                        ["Unit replay alone does not establish transport coverage"],
+                    )
                 ),
                 "scaling_unresolved": record["scaling"]["unresolved"],
             }
         if stop:
             break
+    balance = balances(feed.liquid, forward, *sides)
+    if not stop and not balance["passed"]:
+        stop = {
+            "stage": config.name,
+            "disposition": "balance_failure",
+            "reason": "Train balance tolerance exceeded",
+        }
+    if delivery:
+        handoff = replace(
+            feed,
+            liquid=forward,
+            conditioning_operations=tuple(s["name"] for s in stages),
+            side_streams={s.name: s for s in sides},
+            qualification_findings=tuple(stages),
+        )
+        if stop:
+            _refuse_delivery(config, handoff, stop, balance)
+        return handoff
     receiver = screen_receiver(feed, forward, chemistry_evidence=chemistry_evidence)
     if not config.stages and receiver.disposition != "inside_domain":
         stop = {
@@ -620,10 +701,45 @@ def run_train(
         stop=stop,
         stages=stages,
         receivers=receiver.record(),
-        balance=balances(feed.liquid, forward, *sides),
+        balance=balance,
         li_retention=li_retention,
         solution_volume_removal_fraction=volume_recovery,
         requested_train_completed=len(stages) == len(config.stages),
+    )
+
+
+def _refuse_delivery(config, handoff, stop, balance):
+    from .routes import MaterialApplicabilityError, RouteApplicability
+
+    status = stop["disposition"]
+    execution = {
+        "model_or_solve_error": "numerical_failure",
+        "numerical_failure": "numerical_failure",
+        "balance_failure": "numerical_failure",
+        "missing_dependency": "missing_dependency",
+        "boundary_undecided": "boundary_undecided",
+    }.get(status)
+    raise MaterialApplicabilityError(
+        RouteApplicability(
+            config.name,
+            handoff.source.name,
+            (
+                "outside_domain"
+                if status
+                in ("outside_domain", "scaling_block", "invalid_specification")
+                else "data_limited"
+            ),
+            closure=handoff.closure,
+            operation=stop["stage"],
+            reason=str(stop["reason"]),
+            actual=stop,
+            units="stage record",
+            basis="delivered liquid",
+            limit="supported stage with closed balances and resolved, clear scaling",
+            evidence=config.stages,
+            partial_result={"handoff": handoff, "balance": balance},
+            execution_reason=execution,
+        )
     )
 
 
@@ -632,6 +748,10 @@ def _matches_replay(technology, liquid, stage):
     return (
         stage.name == technology
         and liquid.mol_h.keys() == stage.feed.mol_h.keys()
+        and all(
+            liquid.component_charge[e] == stage.feed.component_charge[e]
+            for e in liquid.mol_h
+        )
         and liquid.volume_l_h is not None
         and math.isclose(liquid.volume_l_h, stage.feed.volume_l_h, rel_tol=CLOSURE_RTOL)
         and liquid.temperature_c == stage.feed.temperature_c

@@ -756,3 +756,91 @@ def test_flowsheet_cards_follow_built_unit_class():
         True,
     )
     assert plotting._as_built(spec, None) == spec
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("host_paid", [False, True])
+def test_conditioning_precedes_admission_and_costing(monkeypatch, host_paid):
+    _require_finishing_engine()
+    pytest.importorskip("reaktoro")
+    pytest.importorskip("watertap")
+    from prommis.produced_water.process import softening
+    from prommis.produced_water.tests.test_recovery_interface import SyntheticRecovery
+
+    calls = []
+    soften = softening.soften_water
+
+    class AdmittedRecovery(SyntheticRecovery):
+        def build(self, model, admission, **options):
+            assert admission.handoff is model.feed_handoff
+            assert admission.accepted_inputs["delivered_l_h"] == pytest.approx(
+                model.softening["feed_l"] * 60000
+            )
+            return super().build(model, admission, **options)
+
+    def counted(feed, **options):
+        calls.append(feed)
+        return soften(feed, **options)
+
+    monkeypatch.setattr(softening, "soften_water", counted)
+    feed = plant.BrineFeed.from_site("MS2")
+    model = plant.build_upstream(
+        brine=feed,
+        route=AdmittedRecovery(),
+        capacity_m3_h=100,
+        conditioning="softening",
+        conditioning_options={
+            "service_fraction": 0.4,
+            "period_h": 8,
+            "host_paid": host_paid,
+        },
+    )
+    assert calls == [feed]
+    handoff = model.feed_handoff
+    assert (
+        handoff.source is feed
+        and handoff.raw_l_h == model.recovery.liquor.raw_l_h == 100000
+    )
+    assert handoff.liquid.volume_l_h == pytest.approx(model.softening["feed_l"] * 60000)
+    assert model.water_service is handoff.treatment_accounts["water_service"]
+    purchases = model.plant_inputs["purchases"]
+    water = model.fs.cleanup.water
+    downstream = (
+        100
+        * pe.value(water["fresh_wash_water_kg"] + water["concentrator_trim_water_kg"])
+        + pe.value(model.fs.carbonation.cake_water_kg_h) / 1000
+    )
+    if host_paid:
+        assert not any(k.startswith("softening_") for k in purchases)
+        wash = 0
+    else:
+        assert pe.value(purchases["softening_sludge"][0]) == pytest.approx(
+            model.softening["wet_sludge_kg"] * 100000
+        )
+        wash = model.softening["wash_water_mol"] * 0.018016 * 100
+    assert pe.value(purchases["purchased_water"][0]) == pytest.approx(downstream + wash)
+    assert pe.value(purchases["sludge"][0]) == pytest.approx(
+        pe.value(model.fs.cleanup.wet_sludge_kg) * 100000
+    )
+
+
+@pytest.mark.unit
+def test_screen_refusal_precedes_conditioning_and_imports(monkeypatch):
+    from prommis.produced_water.process.routes import (
+        MaterialApplicabilityError,
+        RouteApplicability,
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Rejected assay reached conditioning or dependency preflight")
+
+    monkeypatch.setattr(plant, "condition_feed", unexpected)
+    monkeypatch.setattr(plant, "require_optional", unexpected)
+    route = SimpleNamespace(
+        screen=lambda feed: RouteApplicability(
+            "fixture", feed.name, "data_limited", ("missing evidence",)
+        ),
+        admit=unexpected,
+    )
+    with pytest.raises(MaterialApplicabilityError, match="missing evidence"):
+        plant.build_upstream(route=route, conditioning="softening")

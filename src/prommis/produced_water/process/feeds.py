@@ -17,10 +17,7 @@ from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import design
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.preconcentration_screening import (
-    WATER,
     CarbonateBasis,
-    FeedHandoff,
-    Liquid,
     prepare_feed,
 )
 from prommis.produced_water.process.routes import (
@@ -422,17 +419,6 @@ class _D2Refusal(MaterialApplicabilityError, accounts.OutsideDomain):
     """Preserve the historical exception for callers of the D2 operating window."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class _BypassLiquid(Liquid):
-    component_charge: dict[str, int]
-    charge_basis: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class _BypassHandoff(FeedHandoff):
-    raw_l_h: float
-
-
 @dataclass(frozen=True)
 class D2Route:
     """Integrated D2EHDTPA/BuPhen recovery on the estimated mixed-inlet lithium basis.
@@ -468,33 +454,12 @@ class D2Route:
             or raw_l_h <= 0
         ):
             raise ValueError("D2 bypass requires finite positive raw_l_h")
-        handoff = prepare_feed(
+        return prepare_feed(
             feed,
             raw_l_h,
             temperature_c=species.T - 273.15,
             pressure_pa=species.P,
-            carbonate=CarbonateBasis(
-                (
-                    "dic"
-                    if feed.dic_mg_c_l is not None
-                    else "closed_hco3" if "HCO3" in feed.ions_mg_l else "unavailable"
-                ),
-                feed.ph,
-                "reported assay" if feed.ph is not None else "not reported",
-            ),
-        )
-        charges = brines.CHARGE | {WATER: 0}
-        liquid = _BypassLiquid(
-            **(
-                vars(handoff.liquid)
-                | {
-                    "component_charge": {e: charges[e] for e in handoff.liquid.mol_h},
-                    "charge_basis": "charge-closed raw assay",
-                }
-            )
-        )
-        return _BypassHandoff(
-            **(vars(handoff) | {"raw_l_h": raw_l_h, "liquid": liquid})
+            carbonate=CarbonateBasis.from_assay(feed),
         )
 
     def admit(self, handoff):
@@ -693,9 +658,11 @@ class D2Route:
         raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
         return self._project_record(raw, design.d2_case())["route_projection"]
 
-    def screen(self, feed):
+    def screen(self, feed, *, integrated=False):
         """Screen within calibrated stage counts and any explicit range override."""
-        result, _ = self.screen_feed(feed)
+        result, _ = self.screen_feed(feed, integrated=integrated)
+        if integrated and result.reasons:
+            raise _D2Refusal(result)
         return result
 
     def screen_feed(self, feed, *, integrated=False):

@@ -16,6 +16,7 @@ from prommis.produced_water.process.preconcentration_screening import (
     CarbonateBasis,
     ChemistryCheck,
     SolidPhase,
+    charge_record,
     prepare_feed,
     screen_receiver,
 )
@@ -240,3 +241,16 @@ def test_measured_bicarbonate_is_part_of_total_dic_once():
     assert feed.inlet_record()["post_charge_closure_adjustments_mol_l"][
         "CO2"
     ] == pytest.approx(-0.001)
+
+
+def test_component_charge_requires_declared_neutrals():
+    feed = prepare(BrineFeed.from_site("MS2"))
+    liquid = feed.liquid
+    for e in ("H2O", "CO2", "B"):
+        assert liquid.component_charge[e] == 0
+        charges = dict(liquid.component_charge)
+        del charges[e]
+        with pytest.raises(ValueError, match=e):
+            replace(liquid, component_charge=charges).record()
+    with pytest.raises(ValueError, match="unknown"):
+        charge_record({"unknown": 0.0})

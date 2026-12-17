@@ -80,7 +80,59 @@ def value_unit(duty, unit):
     return u.convert_value(1.0, from_units=duty.units, to_units=unit) * duty.quantity
 
 
-def build(model, scenario, *, crude_dryer):
+def conditioning_purchases(handoff):
+    """Reconcile period accounts to the whole-water ledger before hourly costing."""
+    if handoff is None or "softening" not in handoff.conditioning_operations:
+        return {}, 0.0
+    from prommis.produced_water.process.softening import softening_masses
+
+    accounts = handoff.treatment_accounts
+    if not {"washed", "water_service"} <= accounts.keys():
+        raise ValueError("Missing whole-water treatment accounts")
+    washed, service = accounts["washed"], accounts["water_service"]
+    period = service["period_h"]
+    raw_l = period * handoff.raw_l_h
+    masses = softening_masses(washed)
+    quantities = service["gross_treatment_kg"]
+    prices = service["treatment_prices_usd_kg"]
+    if (
+        not math.isfinite(period)
+        or period <= 0
+        or masses.keys() != quantities.keys()
+        or masses.keys() != prices.keys()
+        or any(not math.isclose(quantities[k], n * raw_l) for k, n in masses.items())
+        or not math.isclose(service["wash_water_mol"], washed["wash_water_mol"] * raw_l)
+    ):
+        raise ValueError("Incomplete or inconsistent whole-water treatment ledger")
+    if service["treatment_payer"] == "host":
+        return {}, 0.0
+    if service["treatment_payer"] != "project":
+        raise ValueError("Unknown treatment payer")
+    purchases = {
+        ("softening_sludge" if k == "sludge" else k): Purchase(
+            n / period * u.kg / u.hr,
+            prices[k] * costing.usd_per(u.kg),
+            "waste" if k == "sludge" else "chemical",
+        )
+        for k, n in quantities.items()
+    }
+    wash_m3_h = service["wash_water_mol"] / period * brines.WATER_MOLAR_MASS_KG / 1000
+    return purchases, wash_m3_h
+
+
+def merge_purchases(conditioning, recovery, common):
+    """Each chemical or waste account has exactly one owner."""
+    merged = {}
+    reserved = {"purchased_power", "purchased_water", "purchased_heat"}
+    for purchases in (conditioning, recovery, common):
+        duplicates = (merged.keys() | reserved) & purchases.keys()
+        if duplicates:
+            raise ValueError(f"Duplicate purchase accounts {sorted(duplicates)}")
+        merged.update(purchases)
+    return merged
+
+
+def build(model, scenario, *, crude_dryer, handoff=None):
     fs, q = model.fs, scenario["capacity_m3_h"]
     carbon = fs.carbonation
     annual_hours = scenario["operating_hours"]
@@ -97,7 +149,8 @@ def build(model, scenario, *, crude_dryer):
         if (duty := recovery.duties.get(name)) is not None
     }
     power = duties.get("power", 0)
-    water = duties.get("fresh_water", 0)
+    conditioning, wash_m3_h = conditioning_purchases(handoff)
+    water = duties.get("fresh_water", 0) + wash_m3_h
     basis = load_screening_cost_assumptions()
 
     def duty(name, expression):
@@ -302,13 +355,8 @@ def build(model, scenario, *, crude_dryer):
         )
         for name, rate in common_rates.items()
     }
-    route_purchases = recovery.costing.purchases
-    duplicates = (
-        common.keys() | {"purchased_power", "purchased_water", "purchased_heat"}
-    ) & route_purchases.keys()
-    if duplicates:
-        raise ValueError(f"Duplicate purchase accounts {sorted(duplicates)}")
-    for name, purchase in (dict(route_purchases) | common).items():
+    purchases = merge_purchases(conditioning, recovery.costing.purchases, common)
+    for name, purchase in purchases.items():
         if purchase.price is None:
             raise ValueError(f"Missing purchase price for {name}")
         buys[name] = (purchase.rate, purchase.price)

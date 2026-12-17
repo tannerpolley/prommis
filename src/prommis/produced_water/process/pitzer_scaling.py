@@ -10,7 +10,7 @@ import json
 import math
 from importlib import import_module
 
-from prommis.produced_water.process.waters import CHARGE
+from prommis.produced_water.process.preconcentration_screening import ASSAY_CHARGE
 
 BALANCE_LIMIT = 1e-9  # mol per evaluation basis
 MASS_BALANCE_LIMIT = 1e-9  # kg per evaluation basis
@@ -244,7 +244,11 @@ def liquid_scaling_state(location, liquid):
         pressure_pa=liquid.pressure_pa,
         carbonate=liquid.carbonate,
         amount_basis=basis,
-    ) | {"closure_only_analytes": liquid.closure_only_analytes}
+    ) | {
+        "closure_only_analytes": liquid.closure_only_analytes,
+        "component_charge": liquid.component_charge,
+        "charge_basis": liquid.charge_basis,
+    }
 
 
 class ScalingScreen:
@@ -324,7 +328,7 @@ class ScalingScreen:
                     mol.keys() - _AQUEOUS_SPECIES.keys()
                 )
                 diagnostics["projected_charge_eq"] = math.fsum(
-                    CHARGE.get(e, 0) * n
+                    state.get("component_charge", ASSAY_CHARGE)[e] * n
                     for e, n in mol.items()
                     if _AQUEOUS_SPECIES.get(e) in species
                 )
@@ -357,7 +361,11 @@ class ScalingScreen:
                     continue
                 si = diagnostics.get(phase)
                 status = "data_limited"
-                if diagnostics["accepted"] and isinstance(si, (int, float)):
+                if (
+                    diagnostics["accepted"]
+                    and isinstance(si, (int, float))
+                    and math.isfinite(si)
+                ):
                     status = "blocked" if si >= 0 else "below_saturation"
                 phases[phase] = {"state": status, "si": si}
         # The extracted kernel retains the audit keys. Here values refer to amount_basis.
@@ -369,30 +377,76 @@ class ScalingScreen:
 
     def stage(self, *, bulk, limiting=()):
         results = [self.evaluate(state) for state in (*bulk, *limiting)]
-        blocks = [
-            {"location": result["location"], "phase": phase, "si": check["si"]}
-            for result in results
-            for phase, check in result["phases"].items()
-            if check["state"] == "blocked"
-        ]
-        gaps = [
-            {"location": result["location"], "phase": phase}
-            for result in results
-            for phase, check in result["phases"].items()
-            if check["state"] == "data_limited"
-        ]
-        if not limiting:
+        return _scaling_result(results, limiting)
+
+
+def _scaling_result(results, limiting, *, bulk=(), unresolved=()):
+    blocks = [
+        {"location": result["location"], "phase": phase, "si": check["si"]}
+        for result in results
+        for phase, check in result["phases"].items()
+        if check["state"] == "blocked"
+    ]
+    gaps = [
+        {"location": result["location"], "phase": phase}
+        for result in results
+        for phase, check in result["phases"].items()
+        if check["state"] == "data_limited"
+    ]
+    for gap in unresolved:
+        if gap not in gaps:
+            gaps.append(gap)
+    evaluated = {result["location"] for result in results if result["phases"]}
+    for state in (*bulk, *limiting):
+        if state["location"] not in evaluated:
             gaps.append(
-                {
-                    "location": "equipment limit",
-                    "reason": "No specified local limiting state",
-                }
+                {"location": state["location"], "reason": "Missing scaling state"}
             )
-        return {
-            "disposition": (
-                "blocked" if blocks else "data_limited" if gaps else "below_saturation"
-            ),
-            "states": results,
-            "blocks": blocks,
-            "unresolved": gaps,
-        }
+    if not limiting:
+        gaps.append(
+            {
+                "location": "equipment limit",
+                "reason": "No specified local limiting state",
+            }
+        )
+    return {
+        "disposition": (
+            "blocked" if blocks else "data_limited" if gaps else "below_saturation"
+        ),
+        "states": results,
+        "blocks": blocks,
+        "unresolved": gaps,
+    }
+
+
+def screen_stage(screen, *, bulk, limiting):
+    """Apply the same unrounded saturation criterion to an injected screen."""
+    result = screen.stage(bulk=bulk, limiting=limiting)
+    if type(screen) is ScalingScreen:
+        return result
+    states = []
+    for state in result["states"]:
+        phases = {}
+        for mineral, check in state["phases"].items():
+            status = check.get("status", check.get("state"))
+            si = check.get("si")
+            if status == "zero_reactant":
+                check = check | {"state": "below_saturation", "si": None}
+            elif (
+                status in ("resolved", "ok", "success", "blocked", "below_saturation")
+                and si is not None
+                and math.isfinite(si)
+            ):
+                check = check | {"state": "blocked" if si >= 0 else "below_saturation"}
+            else:
+                check = check | {"state": "data_limited"}
+            phases[mineral] = check
+        states.append(state | {"phases": phases})
+    summary = _scaling_result(
+        states, limiting, bulk=bulk, unresolved=result["unresolved"]
+    )
+    for block in result["blocks"]:
+        if block not in summary["blocks"]:
+            summary["blocks"].append(block)
+            summary["disposition"] = "blocked"
+    return result | summary

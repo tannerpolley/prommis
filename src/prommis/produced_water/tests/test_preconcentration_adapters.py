@@ -18,6 +18,8 @@ from prommis.produced_water.process.preconcentration_screening import (
     CarbonateBasis,
     Liquid,
 )
+from prommis.produced_water.process.routes import MaterialApplicabilityError
+from prommis.produced_water.process.waters import BrineFeed
 
 
 def test_optional_dependency_dispatch(monkeypatch):
@@ -118,6 +120,20 @@ def test_native_ro_free_chloride_and_specification_validation():
     assert ro.details["within_watertap_range"] and ro.details["within_membrane_range"]
     assert min(ro.details["net_driving_pressure_pa"].values()) > 0
     assert ro.forward.name == "RO retentate" and ro.side.name == "RO permeate"
+    for stream in (ro.feed, ro.forward, ro.side):
+        assert stream.component_charge == {
+            "H2O": 0,
+            "Na": 1,
+            "Cl": -1,
+            "Ca": 2,
+            "SO4": -2,
+        }
+    # Reference feed is 1000 kg/h before the dependent chloride adjustment.
+    for ion, kg_h in (("Na", 11.122), ("Ca", 0.382), ("SO4", 2.136)):
+        for streams in ((ro.feed,), (ro.forward, ro.side)):
+            assert sum(
+                s.mol_h[ion] * s.mass_g_mol(ion) / 1000 for s in streams
+            ) == pytest.approx(kg_h, rel=pc.CLOSURE_RTOL)
     closure = pc.balances(ro.feed, ro.forward, ro.side)
     assert closure["passed"] and closure["nonnegative"]
     assert abs(closure["charge"]["RO permeate"]["eq_h"]) < 1e-8
@@ -189,3 +205,101 @@ def test_mvr_missing_water_is_distinct_from_known_zero_water(water, expected):
             replace(feed, mol_h=amounts), evaporation_kg_h=0, product_density_kg_l=1.03
         )
     assert exc.value.disposition == expected
+
+
+def _split(inlet, config):
+    def outlet(name, fraction):
+        return replace(
+            inlet,
+            name=name,
+            mol_h={e: fraction * n for e, n in inlet.mol_h.items()},
+            volume_l_h=fraction * inlet.volume_l_h,
+        )
+
+    return pc.Stage(
+        config.stages[0],
+        inlet,
+        outlet("permeate", 0.6),
+        outlet("reject", 0.4),
+        {},
+        "supported",
+        {},
+        (replace(inlet, name="interface"),),
+    )
+
+
+@pytest.mark.parametrize("raw_l_h", (1234.5, 100000))
+def test_live_train_delivery_and_no_failed_predecessor_bypass(raw_l_h):
+    assay = BrineFeed(
+        "chloride",
+        {"Li": 694.1, "Na": 22989.8, "Mg": 0, "Ca": 0, "SO4": 0, "Ba": 0},
+        water_kg_per_l=0.95,
+    )
+    conditions = dict(
+        temperature_c=25,
+        pressure_pa=101325,
+        carbonate=CarbonateBasis("unavailable", 6, "imposed"),
+        delivery=True,
+    )
+    config = pc.TrainConfiguration("NF split", ("NF",))
+    handoff = pc.run_train(
+        assay, raw_l_h, config, stage_builders={"NF": _split}, **conditions
+    )
+    assert handoff.raw_l_h == raw_l_h and handoff.source is assay
+    assert handoff.conditioning_operations == ("NF",)
+    assert handoff.liquid.volume_l_h == pytest.approx(0.6 * raw_l_h)
+    assert handoff.liquid.mol_h["Li"] == pytest.approx(0.06 * raw_l_h)
+    assert handoff.liquid.mol_l["Li"] == pytest.approx(0.1)
+    assert handoff.side_streams["reject"].water_kg_h == pytest.approx(0.38 * raw_l_h)
+    (record,) = handoff.qualification_findings
+    assert record["closure"]["passed"]
+    assert record["scaling"]["states"][0]["phases"]["Gypsum"]["si"] is None
+
+    def rejected(feed, config):
+        raise pc.StageStop(
+            "outside_domain", "Nonpositive net driving pressure", ndp_pa=-78372
+        )
+
+    def unexpected(*args):
+        pytest.fail("RO ran after a rejected NF stage")
+
+    with pytest.raises(MaterialApplicabilityError) as failure:
+        pc.run_train(
+            assay,
+            raw_l_h,
+            replace(config, stages=("NF", "RO")),
+            stage_builders={"NF": rejected, "RO": unexpected},
+            **conditions
+        )
+    assessment = failure.value.applicability
+    assert assessment.operation == "NF" and assessment.actual["ndp_pa"] == -78372
+    assert assessment.partial_result["handoff"].liquid.volume_l_h == raw_l_h
+    assert assessment.disposition == "outside_domain"
+
+
+def test_conditional_mvr_retains_split_without_delivery():
+    assay = BrineFeed.from_site("MS2")
+    config = pc.TrainConfiguration(
+        "single effect",
+        ("MVR",),
+        0.5,
+        1.15,
+        60,
+        20000,
+        CarbonateBasis("unavailable", None, "not measured"),
+    )
+    with pytest.raises(MaterialApplicabilityError) as failure:
+        pc.run_train(
+            assay,
+            10,
+            config,
+            temperature_c=25,
+            pressure_pa=101325,
+            carbonate=CarbonateBasis.from_assay(assay),
+            delivery=True,
+        )
+    assessment = failure.value.applicability
+    assert assessment.operation == "MVR" and assessment.disposition == "data_limited"
+    assert assessment.partial_result["balance"]["passed"]
+    handoff = assessment.partial_result["handoff"]
+    assert handoff.side_streams["MVR vapor"].water_kg_h == pytest.approx(0.5)
