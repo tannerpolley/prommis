@@ -24,6 +24,13 @@ from idaes.models.unit_models.separator import EnergySplittingType, SplittingTyp
 import numpy as np
 
 from prommis.produced_water.process.design import MASS_KG_PER_MOL
+from prommis.produced_water.process.preconcentration_screening import (
+    CLOSURE_RTOL,
+    CarbonateBasis,
+    FeedHandoff,
+    Liquid,
+    charge_record,
+)
 from prommis.produced_water.process.waters import (
     MOLAR_MASS,
     PROCESS_PH,
@@ -630,6 +637,11 @@ def split_washed(washed, service_fraction):
     """Allocate the same washed outlet to water service and extraction, per raw L."""
     if not 0 <= service_fraction <= 1:
         raise ValueError("Water-service fraction must be between zero and one")
+    charges = washed["physical_component_charge"]
+    physical = washed["physical_component_mol"]
+    charge = charge_record(physical, charges)
+    if abs(charge["relative"]) > CLOSURE_RTOL:
+        raise ValueError("Washed physical components are not electroneutral")
     inventories = ("aqueous_mol", "physical_component_mol", "aqueous_species_mol")
     sx, service = (
         {
@@ -637,24 +649,21 @@ def split_washed(washed, service_fraction):
             for key in inventories
         }
         | {
-            "charge_eq_per_raw_l": math.fsum(
-                n * washed["physical_component_charge"][j] * fraction
-                for j, n in washed["physical_component_mol"].items()
-            ),
             "feed_l": fraction * washed["feed_l"],
             "actual_water_mol": fraction * washed["water"]["washed_mol"],
         }
         for fraction in (1 - service_fraction, service_fraction)
     )
+    for branch in (sx, service):
+        branch["charge_eq_per_raw_l"] = charge_record(
+            branch["physical_component_mol"], charges
+        )["eq_h"]
     elements = ("Li", "Ca", "Mg", "Sr", "Ba")
     inlet = {e: washed["aqueous_mol"][e] for e in elements}
     inlet.update(
         actual_water_mol=washed["water"]["washed_mol"],
         feed_l=washed["feed_l"],
-        charge_eq_per_raw_l=math.fsum(
-            n * washed["physical_component_charge"][j]
-            for j, n in washed["physical_component_mol"].items()
-        ),
+        charge_eq_per_raw_l=charge["eq_h"],
     )
     ionic_equivalents = math.fsum(
         abs(n * washed["physical_component_charge"][j])
@@ -672,6 +681,20 @@ def split_washed(washed, service_fraction):
             "signed": residual,
             "relative": abs(residual) / scale if scale else 0.0,
         }
+    for e, amount in physical.items():
+        residual = math.fsum(
+            (
+                amount,
+                -sx["physical_component_mol"][e],
+                -service["physical_component_mol"][e],
+            )
+        )
+        split[f"physical_{e}"] = {
+            "signed": residual,
+            "relative": abs(residual) / amount if amount else 0.0,
+        }
+    if any(item["relative"] > CLOSURE_RTOL for item in split.values()):
+        raise ValueError(f"Washed outlet split does not close: {split}")
     boundary = {}
     for e in (*elements, "H", "O"):
         incoming = math.fsum(
@@ -806,3 +829,77 @@ def water_service_accounts(
         "unqualified_to_disposal_m3": volume - qualified_volume,
         "unclaimed_qualified_to_disposal_m3": qualified_volume - credited_volume,
     }
+
+
+def softened_handoff(
+    feed,
+    raw_l_h,
+    *,
+    service_fraction=0.0,
+    process_ph=PROCESS_PH,
+    moisture=0.70,
+    wash_volumes=1.0,
+    soda_multiple=1.20,
+    **service_options,
+):
+    """Treat the whole feed once and deliver the washed extraction share in mol/h."""
+    if not 0 <= service_fraction < 1:
+        raise ValueError("Recovery requires a water-service fraction in [0, 1)")
+    washed = soften_water(
+        feed,
+        process_ph=process_ph,
+        moisture=moisture,
+        wash_volumes=wash_volumes,
+        soda_multiple=soda_multiple,
+    )
+    allocation = split_washed(washed, service_fraction)
+    service = water_service_accounts(
+        washed, allocation["water_service"], raw_l_h=raw_l_h, **service_options
+    )
+    masses = washed["aqueous_component_molar_masses_kg"]
+
+    def liquid(name, branch):
+        amounts = branch["physical_component_mol"]
+        return Liquid(
+            name,
+            {e: n * raw_l_h for e, n in amounts.items()},
+            branch["feed_l"] * raw_l_h,
+            "washed solution volume",
+            25.0,
+            101325.0,
+            CarbonateBasis("dic", washed["pH"], "washed aqueous equilibrium"),
+            "Physical components reconstructed from washed aqueous elements",
+            molar_mass_g_mol={
+                e: 1000 * masses["H2O" if e == "water" else e] for e in amounts
+            },
+            component_charge=washed["physical_component_charge"],
+            charge_basis="washed physical components",
+            solvent_water_mol_h=branch["actual_water_mol"] * raw_l_h,
+        )
+
+    sides = {}
+    if service_fraction:
+        sides["water_service"] = liquid(
+            "Washed water service", allocation["water_service"]
+        )
+    return FeedHandoff(
+        feed,
+        charge_closure(feed),
+        liquid("Washed extraction feed", allocation["sx"]),
+        (
+            "Physical water component and speciated solvent water are separate inventories.",
+        ),
+        raw_l_h,
+        conditioning_operations=("softening",),
+        side_streams=sides,
+        qualification_findings=(
+            (service["receiving_use_qualification"],)
+            if service["receiving_use_qualification"]
+            else ()
+        ),
+        treatment_accounts={
+            "washed": washed,
+            "allocation": allocation,
+            "water_service": service,
+        },
+    )

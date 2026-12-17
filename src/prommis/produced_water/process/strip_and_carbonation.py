@@ -58,32 +58,43 @@ def connect(fs, assumptions, retained):
     an IDAES ``Flash`` on ``fs.carbonation_properties`` when the installed IDAES routes each
     phase to its own outlet, else a ``Precipitator`` whose split follows a state of that package.
     """
+    assessment = carbonation.assessment_for(fs)
+    assessment.require_admissible()
+    temperature = float(assumptions["carbonation_temperature_k"])
+    filename = carbonation.fit_filename(assumptions)
+    for quantity, actual, qualified, unit in (
+        (
+            "temperature",
+            temperature,
+            flowsheet.case_assumptions("base")["carbonation_temperature_k"],
+            "K",
+        ),
+        (
+            "pressure",
+            assumptions.get("carbonation_pressure_pa", carbonation.PRESSURE_PA),
+            carbonation.PRESSURE_PA,
+            "Pa",
+        ),
+        ("fit", filename, carbonation.ASSUMPTIONS["carbonation_fit"], "fit file"),
+    ):
+        if actual != qualified:
+            _refuse_carbonation(
+                fs, f"unsupported_carbonation_{quantity}", actual, qualified, unit
+            )
     properties = carbonation.backend()
     from prommis.produced_water.thermodynamics.li2co3_solubility import (
         EXCESS_CARBONATE_MOL_KG,
     )
 
-    model, solid = carbonation.fitted_model(carbonation.fit_filename(assumptions))
+    model, solid = carbonation.fitted_model(filename)
     water = model.parameters.molar_masses[model.component_ids.index("water")]
     liquor_properties(fs)
     concentrate = fs.concentration.concentrate_state[0].flow_mol_comp
-    assessment = getattr(fs.model(), "carbonation_applicability", None)
-    salt = carbonation.check_salt_domain(
-        properties.salt_coordinate(concentrate["Cl"], concentrate["H2O"] * water),
-        assessment,
-        "evaporator concentrate",
-    )
+    salt = _check_liquor_salt(fs, concentrate, "evaporator concentrate", water)
     if retained is not None:
         carbonation.check_salt_domain(
             retained["mother_nacl_mol_kg"], assessment, "retained reactor mixed inlet"
         )
-    temperature = float(assumptions["carbonation_temperature_k"])
-    if (
-        assessment is not None
-        and temperature
-        != flowsheet.case_assumptions("base")["carbonation_temperature_k"]
-    ):
-        _refuse_carbonation(fs, "unsupported_carbonation_temperature")
     options = properties.carbonation_sle(
         model,
         solid,
@@ -199,45 +210,75 @@ def connect(fs, assumptions, retained):
             )
 
 
-def _refuse_carbonation(fs, reason, **details):
-    assessment = fs.model().carbonation_applicability
+def _refuse_carbonation(fs, reason, actual, limit, units_label, **details):
+    assessment = carbonation.assessment_for(fs)
     raise MaterialApplicabilityError(
-        replace(
-            assessment,
-            disposition="outside_domain",
-            reasons=(*assessment.reasons, reason),
-            details=dict(assessment.details) | details,
+        replace(assessment, details=dict(assessment.details) | details).refusal(
+            "carbonation",
+            reason,
+            actual=actual,
+            units=units_label,
+            basis="crude carbonate reactor",
+            limit=limit,
+            evidence=(carbonation.ASSUMPTIONS["carbonation_fit"],),
         )
     )
 
 
+def _equilibrium_states(carbon):
+    if FLASH:
+        cv = carbon.reactor.control_volume
+        return cv.properties_in[0], cv.properties_out[0]
+    return (carbon.equilibrium[0],)
+
+
+def _check_liquor_salt(fs, flows, basis, water_mass):
+    water = value(flows["H2O"] * water_mass)
+    if water <= 0:
+        _refuse_carbonation(
+            fs, "nonpositive_solvent_water", water, "> 0", "kg/raw L", stream=basis
+        )
+    return carbonation.check_salt_domain(
+        carbonation.backend().salt_coordinate(flows["Cl"], water),
+        carbonation.assessment_for(fs),
+        basis,
+    )
+
+
 def check_carbonation_domain(fs):
-    """Check the actual concentrate and mixed inlet on the fitted salt basis."""
-    properties = carbonation.backend()
-    assessment = getattr(fs.model(), "carbonation_applicability", None)
-    water = fs.carbonation.water_molar_mass_kg
-    mixer = fs.carbonation.mixer
+    """Check both fresh and circulating inventories before evaluating the fit."""
+    assessment = carbonation.assessment_for(fs)
+    carbon = fs.carbonation
+    mixer = carbon.mixer
     checks = []
     for state, basis in (
         (fs.concentration.concentrate_state[0], "evaporator concentrate"),
         (mixer.mixed_state[0], "reactor mixed inlet"),
+        (carbon.splitter.mixed_state[0], "mother liquor"),
+        (carbon.splitter.purge_state[0], "mother liquor purge"),
+        (carbon.splitter.recycle_state[0], "mother liquor recycle"),
+        (mixer.recycle_state[0], "reactor recycle inlet"),
     ):
         n = state.flow_mol_comp
-        checks.append(
-            carbonation.check_salt_domain(
-                properties.salt_coordinate(n["Cl"], n["H2O"] * water),
-                assessment,
-                basis,
-            )
+        if state in (carbon.splitter.recycle_state[0], mixer.recycle_state[0]) and all(
+            value(flow) == 0 for flow in n.values()
+        ):
+            continue
+        checks.append(_check_liquor_salt(fs, n, basis, carbon.water_molar_mass_kg))
+    # The equilibrium state can still hold a different initial guess from
+    # the mixer until the connecting balances close.
+    for state in _equilibrium_states(carbon):
+        _check_liquor_salt(
+            fs, state.flow_mol_comp, state.name, carbon.water_molar_mass_kg
         )
-    if assessment is not None:
-        fs.model().carbonation_applicability = replace(
-            assessment,
-            checks=tuple(
-                c for c in assessment.checks if c.quantity != "nacl_equivalent"
-            )
-            + tuple(checks),
-        )
+    # The two feed checks are part of the public inlet assay. Retain discharge
+    # and recycle checks separately from those coordinates.
+    fs.model().carbonation_applicability = replace(
+        assessment,
+        checks=tuple(c for c in assessment.checks if c.quantity != "nacl_equivalent")
+        + tuple(checks[:2]),
+        details=dict(assessment.details) | {"mother_liquor_checks": tuple(checks[2:])},
+    )
 
 
 def check_carbonation_solution(fs):
@@ -273,6 +314,9 @@ def partition_cake(fs, liquor, moisture, reference, destination, return_fraction
             _refuse_carbonation(
                 fs,
                 "crude_cake_exceeds_available_water",
+                value(carbon.cake_draw_fraction),
+                1,
+                "fraction",
                 cake_draw_fraction=value(carbon.cake_draw_fraction),
             )
         carbon.available_mother_water = Constraint(expr=carbon.cake_draw_fraction <= 1)
@@ -322,12 +366,7 @@ def seed_equilibrium(fs):
     """Start the carbonation equilibrium at the Engine value for the current flows."""
     check_carbonation_domain(fs)
     carbon = fs.carbonation
-    if FLASH:
-        cv = carbon.reactor.control_volume
-        states = (cv.properties_in[0], cv.properties_out[0])
-    else:
-        states = (carbon.equilibrium[0],)
-    for state in states:
+    for state in _equilibrium_states(carbon):
         # The upstream solve can leave a finite balance residual in the free
         # Na guess. Its port balance still determines Na in the coupled solve.
         sodium = state.flow_mol_comp["Na"]
@@ -350,24 +389,32 @@ def initialize(fs, recycle):
         + concentrate["Li"] / 2
         - concentrate["C"]
     )
-    if carbonate < 0 and hasattr(fs.model(), "carbonation_applicability"):
+    if carbonate < 0:
         _refuse_carbonation(
-            fs, "negative_carbonate_reagent", soda_ash_mol_raw_l=carbonate
+            fs,
+            "negative_carbonate_reagent",
+            carbonate,
+            ">= 0",
+            "mol/raw L",
+            soda_ash_mol_raw_l=carbonate,
         )
     soda = {"H2O": 0.0, "Li": 0.0, "Na": 2 * carbonate, "Cl": 0.0, "C": carbonate}
-    if FLASH:
-        state = carbon.reactor.control_volume.properties_out[0]
-    else:
-        state = carbon.equilibrium[0]
+    state = _equilibrium_states(carbon)[-1]
+    _check_liquor_salt(
+        fs, concentrate, "reactor concentrate inlet", carbon.water_molar_mass_kg
+    )
     for e in LIQUOR:
         state.flow_mol_comp[e].set_value(concentrate[e] + soda[e])
     state.initialize_state()
     purge = {e: value(state.flow_mol_phase_comp["Liq", e] / RATE) for e in LIQUOR}
     product = value(state.flow_mol_phase_comp["Sol", "C"] / RATE)
-    if product <= 0 and hasattr(fs.model(), "carbonation_applicability"):
+    if product <= 0:
         _refuse_carbonation(
             fs,
             "insufficient_lithium_for_precipitation",
+            product,
+            "> 0",
+            "mol/raw L",
             product_mol_raw_l=product,
             fresh_li_mol_raw_l=concentrate["Li"],
             dissolved_li_mol_raw_l=purge["Li"],
@@ -519,8 +566,12 @@ def mix(model, fraction, purge):
     loop.conditioned = Expression(tuple(pretreated), initialize=pretreated)
     # All liquor acidified for the extraction feed, which sizes the conditioning tanks and acid.
     # A finishing bleed returned to extraction adds its share in ``return_bleed``.
+    # Use the specified split directly for equipment sizing. At zero return
+    # the tank load is identically zero, even during infeasible solver trials
+    # where the translated inlet can be negative under a fractional cost power.
+    incoming = condition(loop.splitter.mixed_state[0].flow_mol_comp)
     loop.conditioning_load = Expression(
-        tuple(pretreated), initialize=lambda _, k: loop.conditioned[k]
+        tuple(incoming), initialize=lambda _, k: loop.fraction * incoming[k]
     )
     element = _liquor_element(fs)
     loop.conditioner.acidified = Constraint(

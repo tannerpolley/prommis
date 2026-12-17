@@ -16,23 +16,21 @@ from tempfile import TemporaryDirectory
 from prommis.produced_water.extraction import hbta_topo_chemistry as chemistry
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import waters as brines
+from prommis.produced_water.process.preconcentration_screening import charge_record
 from prommis.produced_water.process.routes import (
     DomainCheck,
     FirstFill,
     LiquorState,
     MaterialApplicabilityError,
+    MissingDependency,
     Purchase,
     RecoveryBuild,
     RecoveryCosting,
+    RouteAdmission,
     RouteApplicability,
     RouteProjection,
     SideStream,
     UtilityDuty,
-)
-from prommis.produced_water.process.softening import (
-    soften_water,
-    split_washed,
-    water_service_accounts,
 )
 from prommis.produced_water.process.waters import (
     ANALYTES,
@@ -43,10 +41,14 @@ from prommis.produced_water.process.waters import (
 )
 
 REPLAY = "MS-2 base"
+LOADING_LIMIT = 0.72
 WASHED_RECORD = REPO_ROOT / "hbta_topo/ms2_conditioned_feed.json"
 LIMITATIONS = (
     "Numerical replay. Transfer to physical washed brine at its pH and salinity is unresolved.",
     "Hardness competition, loaded scrub/strip and organic losses lack physical validation.",
+    "The 0.72 Li/pair cap is a design assumption. MS-2 capacity remains unresolved.",
+    "Independent cascade fit: Li passed 7/11 Seo, 5/6 Shan and 5/7 Ni points. "
+    "Seo pH passed 0/11 with mean absolute error 1.98 pH units.",
 )
 
 
@@ -82,6 +84,17 @@ class HBTATOPORoute:
     """Three-stage countercurrent recovery for the fixed softened MS-2 assay."""
 
     name = "HBTA/TOPO"
+    conditioning = "softening"
+
+    @property
+    def conditioning_options(self):
+        return {
+            "service_fraction": self.service_fraction,
+            "process_ph": self.recipe.process_ph,
+            "moisture": self.recipe.moisture,
+            "wash_volumes": self.recipe.wash_volumes,
+            "soda_multiple": self.recipe.soda_multiple,
+        }
 
     required_analytes = tuple(e for e in ANALYTES if e != "HCO3")
 
@@ -198,6 +211,8 @@ class HBTATOPORoute:
                     )
                 else:
                     projection = self._projection(feed, closure, washed)
+        if projection is not None:
+            details["projection_basis"] = "retained washed reference"
         return RouteApplicability(
             self.name,
             feed.name,
@@ -210,6 +225,13 @@ class HBTATOPORoute:
             closure,
             projection,
             details,
+            operation="screen",
+            reason=(outside + gaps or [None])[0],
+            actual=details,
+            units="reported assay and recipe units",
+            basis=REPLAY,
+            limit=asdict(REFERENCE_RECIPE),
+            evidence=(WASHED_RECORD.name, "MS-2 raw assay"),
         )
 
     def project(self, feed: BrineFeed) -> RouteProjection:
@@ -230,21 +252,26 @@ class HBTATOPORoute:
         for key in ("feed_l", "pH", "moisture", "wash_volumes"):
             if not finite(base.get(key)):
                 raise ValueError(f"Missing or invalid {key}")
+        elements = (
+            "B",
+            "Ba",
+            "Br",
+            "C",
+            "Ca",
+            "Cl",
+            "H",
+            "K",
+            "Li",
+            "Mg",
+            "Na",
+            "S",
+            "Sr",
+        )
         required = {
-            "raw_mol": ("Li", "Ca", "Mg", "Sr", "Ba"),
-            "aqueous_mol": ("Li", "Na", "Ca", "Mg", "Sr", "Ba"),
+            "raw_mol": (*elements, "O"),
+            "aqueous_mol": (*elements, "O"),
             "aqueous_species_mol": ("H2O",),
-            "physical_component_mol": (
-                "Li",
-                "Na",
-                "Cl",
-                "H",
-                "water",
-                "Ca",
-                "Mg",
-                "Sr",
-                "Ba",
-            ),
+            "physical_component_mol": (*elements, "water"),
             "reagent_mol": ("NaOH", "Na2CO3", "HCl"),
         }
         for key, species in required.items():
@@ -269,6 +296,10 @@ class HBTATOPORoute:
             or any(not finite(z) for z in charges.values())
         ):
             raise ValueError("Incomplete physical component charges")
+        if any(charges.get(e) != z for e, z in {"C": -2, "B": -1, "S": -2}.items()):
+            raise ValueError("Invalid washed physical charge basis")
+        if abs(charge_record(base["physical_component_mol"], charges)["eq_h"]) > 1e-9:
+            raise ValueError("Unbalanced washed reference")
         return base
 
     def _projection(self, feed, closure, washed):
@@ -314,19 +345,34 @@ class HBTATOPORoute:
             LIMITATIONS,
         )
 
-    def soften(self, feed):
-        """Apply the fixed treatment recipe to the whole admitted raw flow."""
-        self.project(feed)
-        return self._soften(feed)
-
-    def _soften(self, feed):
-        recipe = self.recipe
-        return soften_water(
-            feed,
-            process_ph=recipe.process_ph,
-            moisture=recipe.moisture,
-            wash_volumes=recipe.wash_volumes,
-            soda_multiple=recipe.soda_multiple,
+    def admit(self, handoff):
+        """Bind the live washed extraction share, independently of the SX projection."""
+        assessment = self.screen(handoff.source)
+        assessment.require_admissible()
+        raw_l_h = RouteAdmission.raw_rate(handoff, assessment)
+        reference = self._reference_washed()
+        sx, residual = _check_washed(
+            handoff, assessment, reference, raw_l_h, 1 - self.service_fraction
+        )
+        projection = self._projection(handoff.source, handoff.closure, sx)
+        assessment = replace(
+            assessment,
+            projection=projection,
+            details=assessment.details
+            | {
+                "projection_basis": "live washed extraction feed",
+                "washed_charge_eq_per_raw_l": residual,
+                "charge_basis": handoff.liquid.charge_basis,
+                "service_fraction": self.service_fraction,
+            },
+        )
+        return RouteAdmission(
+            handoff,
+            assessment,
+            self.recipe,
+            self.conditioning_options,
+            assessment.evidence,
+            {"aqueous": _aqueous_state(sx), "feed_l": sx["feed_l"]},
         )
 
     def build(
@@ -334,7 +380,7 @@ class HBTATOPORoute:
         model,
         feed,
         *,
-        raw_l_h,
+        raw_l_h=None,
         square=False,
         square_solver=None,
         period_h=1.0,
@@ -349,45 +395,49 @@ class HBTATOPORoute:
         Purchase and utility rates remain hourly. Plant purchase prices override
         screening defaults in USD_2023/kg and supply solvent prices by name.
         """
-        assessment = self.screen(feed)
-        if assessment.projection is None:
-            raise MaterialApplicabilityError(assessment)
-        if not math.isfinite(raw_l_h) or raw_l_h <= 0:
-            raise ValueError("Raw water flow must be finite and positive")
+        if isinstance(feed, RouteAdmission):
+            if raw_l_h is not None:
+                raise ValueError("An admission already specifies raw_l_h")
+            admission = feed
+            admission.require_current(self)
+        else:
+            self.screen(feed).require_admissible()
         try:
             import_module("epcsaft")
         except ModuleNotFoundError as error:
             if error.name != "epcsaft":
                 raise
-            raise ModuleNotFoundError(
+            raise MissingDependency(
                 "HBTA/TOPO recovery requires ePC-SAFT", name="epcsaft"
             ) from error
 
-        from pyomo.environ import assert_optimal_termination
+        from pyomo.environ import assert_optimal_termination, value
 
         from prommis.produced_water.extraction import stage
+        from prommis.produced_water.produced_water_flowsheet import condition_feed
 
-        washed = self._soften(feed)
-        _check_washed(washed, self._reference_washed())
-        allocation = split_washed(washed, self.service_fraction)
-        sx = washed | allocation["sx"]
-        projection = self._projection(feed, assessment.closure, sx)
-        assessment = replace(assessment, projection=projection)
-        model.softening = washed
-        model.water_allocation = allocation
-        model.water_service = water_service_accounts(
-            washed,
-            allocation["water_service"],
-            raw_l_h=raw_l_h,
-            period_h=period_h,
-            requested_offtake_m3=requested_offtake_m3,
-            unit_value_usd_m3=unit_value_usd_m3,
-            qualification=qualification,
-            host_paid=host_paid,
-            unit_prices=unit_prices,
-        )
-        contacts = chemistry.build_cascade(model, _aqueous_state(sx), self.recipe)
-        model.fs.washed_feed_l_per_raw_l.set_value(sx["feed_l"])
+        if not isinstance(feed, RouteAdmission):
+            handoff = condition_feed(
+                feed,
+                raw_l_h,
+                conditioning=self.conditioning,
+                **self.conditioning_options,
+                period_h=period_h,
+                requested_offtake_m3=requested_offtake_m3,
+                unit_value_usd_m3=unit_value_usd_m3,
+                qualification=qualification,
+                host_paid=host_paid,
+                unit_prices=unit_prices,
+            )
+            admission = self.admit(handoff)
+        handoff = admission.handoff
+        model.feed_handoff = handoff
+        model.softening = handoff.treatment_accounts["washed"]
+        model.water_allocation = handoff.treatment_accounts["allocation"]
+        model.water_service = handoff.treatment_accounts["water_service"]
+        inputs = admission.accepted_inputs
+        contacts = chemistry.build_cascade(model, inputs["aqueous"], self.recipe)
+        model.fs.washed_feed_l_per_raw_l.set_value(inputs["feed_l"])
 
         if square_solver is not None:
             assert_optimal_termination(square_solver.solve(model))
@@ -398,8 +448,20 @@ class HBTATOPORoute:
         model.hbta_stage_errors_mol_l = chemistry.certify_cascade(
             model, self.recipe, contacts
         )
+        loading = {
+            k: value(model.fs.stage[k].outlet["lithium-carrier"])
+            / self.recipe.organic_to_aqueous_ratio
+            for k in model.fs.stages
+        }
+        # The benchmark formulates both ligands at the same concentration.
+        assessment = check_loading(
+            admission.applicability,
+            loading,
+            self.recipe.extractant_mol_l,
+            self.recipe.extractant_mol_l,
+        )
         return _connect_recovery(
-            model.fs, self.recipe, assessment, raw_l_h, unit_prices or {}
+            model.fs, self.recipe, assessment, admission.raw_l_h, unit_prices or {}
         )
 
 
@@ -424,26 +486,152 @@ def _aqueous_state(washed):
     }
 
 
-def _check_washed(washed, reference):
-    differences = {
-        f"{key}/{e}": washed[key].get(e, 0.0) - reference[key].get(e, 0.0)
-        for key in ("raw_mol", "physical_component_mol", "aqueous_mol", "reagent_mol")
-        for e in washed[key].keys() | reference[key].keys()
-    }
-    differences.update(
-        {
-            k: washed[k] - reference[k]
-            for k in ("feed_l", "pH", "moisture", "wash_volumes")
-        }
+def _check_washed(handoff, assessment, reference, raw_l_h, share):
+    """Verify the whole treatment ledger and the delivered branch per raw litre."""
+
+    def check(name, actual, expected, units):
+        if isinstance(expected, (float, int)):
+            valid = actual is not None and math.isclose(
+                actual, expected, rel_tol=0, abs_tol=1e-9
+            )
+        else:
+            valid = actual == expected
+        if not valid:
+            raise MaterialApplicabilityError(
+                assessment.refusal(
+                    "softening",
+                    f"Unqualified washed MS-2 {name}",
+                    actual=actual,
+                    units=units,
+                    basis=REPLAY,
+                    limit=expected,
+                    evidence=assessment.evidence,
+                    partial_result=handoff,
+                    disposition="data_limited" if actual is None else "outside_domain",
+                )
+            )
+
+    check("conditioning", handoff.conditioning_operations, ("softening",), "operations")
+    check("raw charge closure", handoff.closure, assessment.closure, "mol/raw L")
+    check(
+        "raw charge",
+        charge_record(handoff.closure.closed_mol_l, brines.CHARGE)["eq_h"],
+        0,
+        "eq/raw L",
     )
-    differences["actual_water_mol"] = (
-        washed["water"]["washed_mol"] - reference["aqueous_species_mol"]["H2O"]
+    accounts = handoff.treatment_accounts
+    for key in ("washed", "allocation", "water_service"):
+        if not accounts.get(key):
+            check(key, None, "required", "ledger")
+    washed = accounts["washed"]
+    for key in ("raw_mol", "physical_component_mol", "aqueous_mol", "reagent_mol"):
+        ledger = washed.get(key, {})
+        for e, expected in reference[key].items():
+            check(f"{key}/{e}", ledger.get(e), expected, "mol/raw L")
+        check(key, ledger.keys(), reference[key].keys(), "components")
+    for key, unit in (
+        ("feed_l", "L/raw L"),
+        ("pH", "pH"),
+        ("moisture", "mass fraction"),
+        ("wash_volumes", "wash volumes"),
+    ):
+        check(key, washed.get(key), reference[key], unit)
+    # Stage 1 reports the soda dose, not a second copy of the recipe.
+    basis = math.fsum(washed["raw_mol"][e] for e in ("Ca", "Sr", "Ba"))
+    check(
+        "soda multiple",
+        washed["reagent_mol"]["Na2CO3"] / basis,
+        REFERENCE_RECIPE.soda_multiple,
+        "mol/mol",
     )
-    failures = {
-        k: n for k, n in differences.items() if not math.isfinite(n) or abs(n) > 1e-9
-    }
-    if failures:
-        raise ValueError(f"Live conditioning differs from the MS-2 replay: {failures}")
+    water = reference["aqueous_species_mol"]["H2O"]
+    check("water", washed.get("water", {}).get("washed_mol"), water, "mol/raw L")
+    check(
+        "aqueous water",
+        washed.get("aqueous_species_mol", {}).get("H2O"),
+        water,
+        "mol/raw L",
+    )
+    charges = reference["physical_component_charge"]
+    check(
+        "whole-water charges",
+        washed.get("physical_component_charge"),
+        charges,
+        "eq/mol",
+    )
+    check(
+        "whole-water charge",
+        charge_record(washed["physical_component_mol"], charges)["eq_h"],
+        0,
+        "eq/raw L",
+    )
+    liquid = handoff.liquid
+    check("charge basis", liquid.charge_basis, "washed physical components", "basis")
+    check("component charges", liquid.component_charge, charges, "eq/mol")
+    check("temperature", liquid.temperature_c, chemistry.TEMPERATURE_K - 273.15, "degC")
+    check("pressure", liquid.pressure_pa, chemistry.PRESSURE_PA, "Pa")
+    check("delivered pH", liquid.carbonate.ph, reference["pH"], "pH")
+    volume = liquid.volume_l_h / raw_l_h if liquid.volume_l_h is not None else None
+    solvent = liquid.solvent_water_mol_h
+    check("delivered volume", volume, share * reference["feed_l"], "L/raw L")
+    check(
+        "solvent water",
+        solvent / raw_l_h if solvent is not None else None,
+        share * water,
+        "mol/raw L",
+    )
+    physical = {e: n / raw_l_h for e, n in liquid.mol_h.items()}
+    for e, n in reference["physical_component_mol"].items():
+        check(f"delivered {e}", physical.get(e), share * n, "mol/raw L")
+    check("delivered components", physical.keys(), charges.keys(), "components")
+    residual = charge_record(physical, liquid.component_charge)["eq_h"]
+    check("charge", residual, 0, "eq/raw L")
+    return {
+        "feed_l": volume,
+        "pH": liquid.carbonate.ph,
+        "physical_component_mol": physical,
+        "aqueous_mol": physical,
+        "aqueous_species_mol": {"H2O": solvent / raw_l_h},
+    }, residual
+
+
+def check_loading(assessment, li_mol_l, hbta_mol_l, topo_mol_l):
+    """Apply the assumed Li/pair ceiling to solved stages on an organic litre basis."""
+    pairs = min(hbta_mol_l, topo_mol_l)
+    controlling = max(li_mol_l, key=li_mol_l.get)
+    limit = LOADING_LIMIT * pairs
+    check = DomainCheck(
+        "organic Li",
+        li_mol_l[controlling],
+        0,
+        limit,
+        "mol/L organic",
+        f"stage {controlling}, formulated ligand pair",
+    )
+    result = replace(
+        assessment,
+        checks=(*assessment.checks, check),
+        details=assessment.details
+        | {
+            "stage_li_per_pair": {k: n / pairs for k, n in li_mol_l.items()},
+            "controlling_stage": controlling,
+            "loading_limit_li_per_pair": LOADING_LIMIT,
+        },
+    )
+    if not check.inside:
+        raise MaterialApplicabilityError(
+            result.refusal(
+                "extraction",
+                "Organic lithium exceeds assumed loading capacity",
+                actual=check.value,
+                units=check.unit,
+                basis=check.basis,
+                limit=limit,
+                evidence=("Assumed 0.72 Li per formulated pair",),
+                partial_result=dict(li_mol_l),
+            )
+        )
+    return result
 
 
 def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
@@ -596,7 +784,7 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
         e: volume * raffinate[s] - projection.model_mol_l[e]
         for e, s in AQUEOUS_LABELS.items()
     }
-    charges = fs.model().softening["physical_component_charge"] | {"OH": -1, "BTA": -1}
+    charges = fs.model().feed_handoff.liquid.component_charge | {"OH": -1, "BTA": -1}
     charge_change = math.fsum(charges[e] * value(n) for e, n in model_delta.items())
     if abs(charge_change) > 1e-12:
         raise RuntimeError(
@@ -614,6 +802,15 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
         / (recipe.organic_to_aqueous_ratio * recipe.extractant_mol_l)
     )
 
+    for fraction, reference in (
+        (recovery.li_extraction_fraction, 0.95761003),
+        (recovery.hbta_dissolved_loss_fraction, 0.03760626),
+    ):
+        if not math.isclose(value(fraction), reference, rel_tol=0, abs_tol=1e-6):
+            raise RuntimeError(
+                f"Set C replay {fraction.name} = {value(fraction)}, expected {reference}"
+            )
+
     def hourly(amounts):
         return {e: n * raw_l_h for e, n in amounts.items()}
 
@@ -623,14 +820,13 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
     def aqueous_stream(amounts):
         return SideStream("aqueous", hourly(amounts), units.mol / units.hr)
 
-    liquor = LiquorState(
-        output["H2O"],
-        {e: output[e] for e in STRIP_LABELS},
-        recovery.strip_water_kg * raw_l_h / 1000,
-        recipe.temperature_k,
-        recipe.pressure_pa,
-        raw_l_h,
-        "Acid-recovered strip ions with nominal strip water before neutralization.",
+    liquor = LiquorState.from_port(
+        translator.outlet,
+        volume_m3_h=recovery.strip_water_kg * raw_l_h / 1000,
+        temperature_k=recipe.temperature_k,
+        pressure_pa=recipe.pressure_pa,
+        raw_l_h=raw_l_h,
+        species_basis="Acid-recovered strip ions with nominal strip water before neutralization.",
         absent_species=(*HARDNESS, "C", "K"),
         unquantified=("recovered_acid_water",),
     )
@@ -683,37 +879,49 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
     fill_kg = {
         s: 1000 * sum(volumes.values()) * n * mass[s] for s, n in initial.items()
     }
-    service = fs.model().water_service
-    period = service["period_h"]
-    treatment_kg_h = {k: n / period for k, n in service["gross_treatment_kg"].items()}
-    wash_mol_h = service["wash_water_mol"] / period
-    project_treatment = service["treatment_payer"] == "project"
-    # Use nominal strip water and charge cake-wash water to the treatment payer.
-    fresh_water = liquor.volume_m3_h
-    if project_treatment:
-        fresh_water += wash_mol_h * brines.WATER_MOLAR_MASS_KG / 1000
     # Strip neutralization belongs to the downstream liquor cleanup.
     rates = makeup_kg_h | {
         "scrub_HCl31": acid * raw_l_h * MASS_KG_PER_MOL["HCl31"],
         "strip_HCl31": liquor.species_mol_h["Cl"] * MASS_KG_PER_MOL["HCl31"],
         "saponification_NaOH": saponification * raw_l_h * MASS_KG_PER_MOL["NaOH"],
     }
-    treatment_prices = service["treatment_prices_usd_kg"]
-    if project_treatment:
-        rates.update(
-            {k: n for k, n in treatment_kg_h.items() if k != "sludge"},
-            softening_sludge=treatment_kg_h["sludge"],
-        )
-    prices = (
-        {
-            "scrub_HCl31": screening.hcl_31pct_solution_price,
-            "strip_HCl31": screening.hcl_31pct_solution_price,
-            "saponification_NaOH": screening.naoh_price,
-        }
-        | unit_prices
-        | treatment_prices
-        | {"softening_sludge": treatment_prices["sludge"]}
+    prices = {
+        "scrub_HCl31": screening.hcl_31pct_solution_price,
+        "strip_HCl31": screening.hcl_31pct_solution_price,
+        "saponification_NaOH": screening.naoh_price,
+    } | unit_prices
+    assessment = replace(
+        assessment,
+        details=assessment.details
+        | {
+            "reference_max_stage_balance_mol_per_raw_l": 3.24e-16,
+            "stage_balance_mol_per_raw_l": fs.model().hbta_stage_balance_mol_per_raw_l,
+            "extraction_charge_change_eq_per_raw_l": charge_change,
+            "solvent_makeup_economics": "data_limited",
+            "unknown_solvent_losses": (
+                "mechanical entrainment",
+                "TOPO/diluent solubility",
+                "degradation",
+            ),
+        },
     )
+
+    def require_complete_makeup():
+        # Screening losses cannot support a complete plant operating cost.
+        raise MaterialApplicabilityError(
+            assessment.refusal(
+                "solvent makeup",
+                "Incomplete solvent loss evidence",
+                actual=assessment.details["unknown_solvent_losses"],
+                units="kg/h",
+                basis="operating solvent inventory",
+                limit="quantified or bounded losses",
+                evidence=assessment.evidence,
+                partial_result=makeup_kg_h,
+                disposition="data_limited",
+            )
+        )
+
     recovery.unquantified_water_transfers = (
         "recovered_acid_water",
         "scrub_dilution",
@@ -721,6 +929,7 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
     )
     return RecoveryBuild(
         applicability=assessment,
+        initialize=require_complete_makeup,
         liquor=liquor,
         liquor_port=translator.outlet,
         unit_prices=unit_prices,
@@ -733,7 +942,7 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
                         if (price := prices.get(k)) is not None
                         else None
                     ),
-                    "waste" if k == "softening_sludge" else "chemical",
+                    "chemical",
                 )
                 for k, n in rates.items()
             },
@@ -747,9 +956,6 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
                 for name, amounts in losses.items()
             },
             "raffinate": aqueous_stream(physical),
-            "water_service": aqueous_stream(
-                fs.model().water_allocation["water_service"]["physical_component_mol"]
-            ),
             "scrub_waste": aqueous_stream(ion_flows(scrub.aqueous_out)),
             "strip_to_acid_recovery": aqueous_stream(ion_flows(strip.aqueous_out)),
             "recovered_hcl": aqueous_stream(ion_flows(recovered)),
@@ -764,17 +970,12 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
             **power,
             "power": UtilityDuty(sum(d.quantity for d in power.values()), units.kW),
             "heat": UtilityDuty(0.0, units.MJ / units.hr),
-            "fresh_water": UtilityDuty(fresh_water, units.m**3 / units.hr),
+            "fresh_water": UtilityDuty(liquor.volume_m3_h, units.m**3 / units.hr),
             **{
                 f"{s}_makeup": UtilityDuty(n, units.kg / units.hr)
                 for s, n in makeup_kg_h.items()
             },
             **{f"{s}_first_fill": UtilityDuty(n, units.kg) for s, n in fill_kg.items()},
-            **{
-                k: UtilityDuty(n, units.kg / units.hr)
-                for k, n in treatment_kg_h.items()
-            },
-            "softening_wash_water": UtilityDuty(wash_mol_h, units.mol / units.hr),
             "scrub_hcl": UtilityDuty(acid * raw_l_h, units.mol / units.hr),
             "strip_gross_hcl": UtilityDuty(
                 recovery.gross_hcl_mol * raw_l_h, units.mol / units.hr

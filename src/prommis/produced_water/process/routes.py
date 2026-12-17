@@ -8,8 +8,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from importlib import import_module
+from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from prommis.produced_water.process.waters import BrineFeed, ChargeClosure
@@ -18,6 +21,39 @@ if TYPE_CHECKING:
     from pyomo.core.expr.numeric_expr import NumericValue
     from pyomo.environ import ConcreteModel, Var
     from pyomo.network import Port
+
+    from prommis.produced_water.process.preconcentration_screening import FeedHandoff
+
+
+_OPTIONAL_PACKAGES = {
+    "epcsaft": "epcsaft",
+    "epcsaft_pse": "epcsaft-pse",
+    "watertap": "watertap",
+    "reaktoro": "reaktoro",
+    "cyipopt": "cyipopt",
+}
+
+
+class MissingDependency(ModuleNotFoundError):
+    """An optional package required for the selected operation is absent."""
+
+    execution_reason = "missing_dependency"
+
+
+def require_optional(*packages: str) -> None:
+    """Import only requested capabilities. Let errors inside installed packages propagate."""
+    for package in packages:
+        distribution = _OPTIONAL_PACKAGES[package]
+        try:
+            import_module(package)
+        except ModuleNotFoundError as exc:
+            if exc.name != package:
+                raise
+            raise MissingDependency(
+                f"Missing {package}. Install {distribution} in the lithium tutorial "
+                "environment (lithium_setup.md).",
+                name=package,
+            ) from exc
 
 
 @dataclass(frozen=True)
@@ -79,14 +115,131 @@ class RouteApplicability:
     disposition: Literal[
         "inside_domain", "exploratory", "outside_domain", "data_limited"
     ]
-    reasons: tuple[str, ...]
-    limitations: tuple[str, ...]
-    checks: tuple[DomainCheck, ...]
-    missing_analytes: tuple[str, ...]
-    assumptions: Mapping[str, bool]
-    closure: ChargeClosure | None
-    projection: RouteProjection | None
-    details: Mapping[str, object]
+    reasons: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+    checks: tuple[DomainCheck, ...] = ()
+    missing_analytes: tuple[str, ...] = ()
+    assumptions: Mapping[str, bool] = field(default_factory=dict)
+    closure: ChargeClosure | None = None
+    projection: RouteProjection | None = None
+    details: Mapping[str, object] = field(default_factory=dict)
+    operation: str | None = None
+    reason: str | None = None
+    actual: object = None
+    units: str | None = None
+    basis: str | None = None
+    limit: object = None
+    evidence: tuple[str, ...] = ()
+    partial_result: object = None
+    execution_reason: (
+        Literal["numerical_failure", "boundary_undecided", "missing_dependency"] | None
+    ) = None
+
+    def require_admissible(self):
+        """An unresolved execution cannot authorize equipment construction."""
+        if (
+            self.disposition not in ("inside_domain", "exploratory")
+            or self.execution_reason
+        ):
+            raise MaterialApplicabilityError(self)
+
+    def refusal(
+        self,
+        operation,
+        reason,
+        *,
+        actual,
+        units,
+        basis,
+        limit,
+        evidence,
+        partial_result=None,
+        disposition="outside_domain",
+    ):
+        """Keep the original checks, projection and observations on refusal."""
+        return replace(
+            self,
+            disposition=disposition,
+            reasons=(*self.reasons, reason),
+            operation=operation,
+            reason=reason,
+            actual=actual,
+            units=units,
+            basis=basis,
+            limit=limit,
+            evidence=tuple(evidence),
+            partial_result=partial_result,
+        )
+
+
+@dataclass(frozen=True)
+class RouteAdmission:
+    """Qualified live delivery and the recipe and evidence used to construct it."""
+
+    handoff: FeedHandoff
+    applicability: RouteApplicability
+    recipe: object
+    operating_conditions: Mapping[str, object]
+    evidence_ids: tuple[str, ...]
+    accepted_inputs: Mapping[str, object]
+    raw_l_h: float = field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(
+            self, "raw_l_h", self.raw_rate(self.handoff, self.applicability)
+        )
+
+    @property
+    def projection(self) -> RouteProjection | None:
+        return self.applicability.projection
+
+    @staticmethod
+    def raw_rate(handoff, applicability):
+        """Never infer raw throughput from the conditioned solution volume."""
+        rate = getattr(handoff, "raw_l_h", None)
+        if (
+            isinstance(rate, bool)
+            or not isinstance(rate, Real)
+            or not math.isfinite(rate)
+            or rate <= 0
+        ):
+            raise MaterialApplicabilityError(
+                applicability.refusal(
+                    "admit",
+                    "positive raw_l_h required",
+                    actual=rate,
+                    units="L/h",
+                    basis="raw solution",
+                    limit="finite and positive",
+                    evidence=("feed handoff",),
+                    partial_result=handoff,
+                    disposition="data_limited" if rate is None else "outside_domain",
+                )
+            )
+        return float(rate)
+
+    def require_current(self, route: RecoveryRoute) -> None:
+        """Recheck live inputs, including mutable inventories and recipe mappings."""
+        self.applicability.require_admissible()
+        if self.applicability.route != route.name:
+            actual, expected = self.applicability.route, route.name
+        else:
+            current = route.admit(self.handoff)
+            if current == self:
+                return
+            actual, expected = self, current
+        raise MaterialApplicabilityError(
+            self.applicability.refusal(
+                "build",
+                "stale or mismatched recovery admission",
+                actual=actual,
+                units="admission",
+                basis="live handoff",
+                limit=expected,
+                evidence=self.evidence_ids,
+                partial_result=self,
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -105,6 +258,12 @@ class LiquorState:
     species_basis: str
     absent_species: tuple[str, ...] = ()
     unquantified: tuple[str, ...] = ()
+
+    @classmethod
+    def from_port(cls, port: Port, *, time=0, **conditions):
+        """View the hourly aqueous outlet directly, without copying numeric values."""
+        flows = {e: n for (t, e), n in port.flow_mol_comp.items() if t == time}
+        return cls(water_mol_h=flows.pop("H2O"), species_mol_h=flows, **conditions)
 
 
 @dataclass(frozen=True)
@@ -125,7 +284,12 @@ class MaterialApplicabilityError(ValueError):
 
     def __init__(self, applicability):
         self.applicability = applicability
-        super().__init__(f"{applicability.route}: {', '.join(applicability.reasons)}")
+        reasons = applicability.reasons or (
+            applicability.reason
+            or applicability.execution_reason
+            or applicability.disposition,
+        )
+        super().__init__(f"{applicability.route}: {', '.join(reasons)}")
 
 
 @dataclass(frozen=True)
@@ -331,13 +495,14 @@ class RecoveryRoute(Protocol):
 
     def project(self, feed: BrineFeed) -> RouteProjection: ...
     def screen(self, feed: BrineFeed) -> RouteApplicability: ...
+    def admit(self, handoff: FeedHandoff) -> RouteAdmission: ...
 
     def build(
         self,
         model: ConcreteModel,
-        feed: BrineFeed,
+        feed: RouteAdmission | BrineFeed,
         *,
-        raw_l_h: float,
+        raw_l_h: float | None = None,
         square: bool = False,
         square_solver=None,
     ) -> RecoveryBuild: ...

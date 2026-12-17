@@ -7,9 +7,18 @@
 """Result-level checks on the whole-water conditioning and reuse ledger."""
 
 import math
+from dataclasses import replace
+
+from pyomo.environ import value
 
 import pytest
 
+from prommis.produced_water.process import plant_duties, softening
+from prommis.produced_water.process.preconcentration_screening import (
+    ASSAY_CHARGE,
+    CLOSURE_RTOL,
+    charge_record,
+)
 from prommis.produced_water.process.softening import (
     soften_water,
     split_washed,
@@ -115,3 +124,92 @@ def test_reuse_volume_cap_value_and_payer(washed_ms2):
         == at["gross_treatment_kg"]
         == above["gross_treatment_kg"]
     )
+
+
+@pytest.mark.component
+def test_physical_and_speciated_charge(washed_ms2):
+    physical = washed_ms2["physical_component_mol"]
+    charges = washed_ms2["physical_component_charge"]
+    assert (charges["C"], charges["B"], charges["S"]) == (-2, -1, -2)
+    result = charge_record(physical, charges)
+    assert abs(result["relative"]) < CLOSURE_RTOL
+    assert result["eq_h"] == pytest.approx(-4.97e-11, abs=1e-12)
+    assert charge_record(
+        washed_ms2["aqueous_species_mol"], washed_ms2["aqueous_species_charge"]
+    )["eq_h"] == pytest.approx(result["eq_h"], abs=1e-12)
+    with pytest.raises(ValueError, match="Missing component charges"):
+        charge_record(physical)
+    wrong = ASSAY_CHARGE | {"C": 0, "S": 0}
+    assert charge_record(physical, wrong)["relative"] == pytest.approx(
+        0.03904, abs=5e-6
+    )
+    with pytest.raises(ValueError, match="electroneutral"):
+        split_washed(washed_ms2 | {"physical_component_charge": wrong}, 0.4)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("raw_l_h", [1234.5, 100000])
+def test_whole_water_hourly_purchases(washed_ms2, monkeypatch, raw_l_h):
+    monkeypatch.setattr(softening, "soften_water", lambda *args, **kwargs: washed_ms2)
+    handoff = softening.softened_handoff(
+        BrineFeed.from_site("MS2"),
+        raw_l_h,
+        service_fraction=0.4,
+        period_h=8,
+    )
+    sx, service = handoff.liquid, handoff.side_streams["water_service"]
+    for e, n in washed_ms2["physical_component_mol"].items():
+        assert sx.mol_h[e] == pytest.approx(n * 0.6 * raw_l_h, rel=CLOSURE_RTOL)
+        assert (sx.mol_h[e] + service.mol_h[e]) / raw_l_h == pytest.approx(
+            n, rel=CLOSURE_RTOL
+        )
+    assert sx.mol_l["Li"] == pytest.approx(
+        washed_ms2["aqueous_mol"]["Li"] / washed_ms2["feed_l"]
+    )
+    assert sx.water_kg_h == pytest.approx(
+        washed_ms2["aqueous_species_mol"]["H2O"] * 0.018016 * 0.6 * raw_l_h
+    )
+    assert abs(sx.record()["charge"]["relative"]) < CLOSURE_RTOL
+    assert handoff.inlet_record()["assay_to_model_adjustments_mol_h"][
+        "Li"
+    ] == pytest.approx(sx.mol_h["Li"] - handoff.closure.reported_mol_l["Li"] * raw_l_h)
+    chemical = washed_ms2["reagent_mol"]
+    expected = {
+        "softening_NaOH": chemical["NaOH"] * 0.039997,
+        "softening_Na2CO3": chemical["Na2CO3"] * 0.105988,
+        "softening_HCl31": chemical["HCl"] * 0.036461 / 0.31,
+        "softening_sludge": washed_ms2["dry_sludge_kg"] + washed_ms2["cake_liquor_kg"],
+    }
+    purchases, wash = plant_duties.conditioning_purchases(handoff)
+    assert {k: value(p.rate) / raw_l_h for k, p in purchases.items()} == pytest.approx(
+        expected
+    )
+    assert wash == pytest.approx(
+        washed_ms2["wash_water_mol"] * 0.018016 * raw_l_h / 1000
+    )
+    accounts = handoff.treatment_accounts
+    ledger = accounts["water_service"]
+    host = replace(
+        handoff,
+        treatment_accounts=accounts
+        | {"water_service": ledger | {"treatment_payer": "host"}},
+    )
+    assert plant_duties.conditioning_purchases(host) == ({}, 0)
+    del ledger["gross_treatment_kg"]["sludge"]
+    with pytest.raises(ValueError, match="whole-water"):
+        plant_duties.conditioning_purchases(handoff)
+
+
+@pytest.mark.unit
+def test_purchase_collisions():
+    for name in ("purchased_power", "purchased_heat", "purchased_water"):
+        for owner in range(3):
+            sources = [{}, {}, {}]
+            sources[owner][name] = None
+            with pytest.raises(ValueError, match=name):
+                plant_duties.merge_purchases(*sources)
+    for left, right in ((0, 1), (0, 2), (1, 2)):
+        sources = [{}, {}, {}]
+        sources[left]["softening_sludge"] = sources[right]["softening_sludge"] = None
+        with pytest.raises(ValueError, match="softening_sludge"):
+            plant_duties.merge_purchases(*sources)

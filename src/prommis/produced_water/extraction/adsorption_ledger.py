@@ -303,6 +303,31 @@ class Cycle:
             "boundary_gaps": boundary_gaps,
         }
 
+    def recipe_gaps(self, collected):
+        """Check the operating sequence and hydraulic basis before scaling a cycle."""
+        steps = ("loading", "displacement", "elution", "regeneration")
+        names = tuple(stage.name for stage in self.stages)
+        if (
+            tuple(name for name in names if name in steps) != steps
+            or names[0] != "loading"
+        ):
+            yield "Missing ordered loading, displacement, elution and regeneration recipe"
+        if self.bed_l is None or self.sorbent_kg is None:
+            yield "Missing bed volume or sorbent inventory for hydraulic scaling"
+        for stage in self.stages:
+            if stage.name not in steps:
+                continue
+            if not stage.start or not stage.end:
+                yield f"{stage.name}: missing bed inventories"
+            if stage.name == "elution" and collected not in stage.outlets:
+                yield f"{collected}: missing elution cut"
+            for group in (stage.inlets, stage.outlets):
+                if not group:
+                    yield f"{stage.name}: missing cycle streams"
+                for name, stream in group.items():
+                    if stream.phase == "aqueous" and not stream.inventory.solution_l:
+                        yield f"{stage.name}/{name}: missing hydraulic volume"
+
     def scale(self, raw_l_h):
         """Parallel equivalent beds at constant per-bed loading, including downtime."""
         if not isfinite(raw_l_h) or raw_l_h <= 0:

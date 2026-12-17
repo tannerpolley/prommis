@@ -459,7 +459,12 @@ def attach_levelized(model, obj, *, crude_dryer):
     if frozen:
         for key in ("mvr_configuration", "dryer_configuration"):
             scenario[key] = frozen[key]
-    inputs = plant_duties.build(model, scenario, crude_dryer=crude_dryer)
+    inputs = plant_duties.build(
+        model,
+        scenario,
+        crude_dryer=crude_dryer,
+        handoff=getattr(model, "feed_handoff", None),
+    )
     if frozen:
         # Keep actual duties live for the overload report, and cost the charged
         # hardware. A limiting duty must not suppress a closed chemistry result.

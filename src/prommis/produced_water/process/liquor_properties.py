@@ -22,6 +22,13 @@ MASSES = json.loads(
 )["molar_masses_kg_mol"]
 
 
+def excess_chloride(flows):
+    """Free HCl by electroneutrality on the supplied chloride-liquor basis."""
+    return flows["Cl"] - sum(
+        charge * flows[e] for e, charge in CATION_CHARGES.items() if e in flows
+    )
+
+
 def liquor_properties(fs):
     """Add ``fs.liquor_properties`` and the Li2CO3 ``fs.product_properties`` once."""
     if hasattr(fs, "liquor_properties"):

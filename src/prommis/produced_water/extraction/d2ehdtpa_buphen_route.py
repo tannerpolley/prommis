@@ -23,6 +23,7 @@ from pyomo.environ import (
 )
 from pyomo.environ import units as pyunits
 from pyomo.environ import value
+from pyomo.network import Port
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 from pyomo.util.subsystems import TemporarySubsystemManager, create_subsystem_block
 
@@ -482,21 +483,17 @@ def optimize(model, solve_system):
         model.del_component(ceiling)
 
 
-def build(route, model, applicability, projected, raw_l_h, square, square_solver):
+def build(route, model, admission, *, square=False, square_solver=None):
     """Assemble the existing cascade, strip and solvent recycle."""
     from prommis.produced_water.produced_water_flowsheet import _square_solver
 
-    if route.replay_mars_hill and (
-        projected["raw_brine"].get("assay") != brines.site_assay("MarsHill")
-        or route.case != "base"
-        or route.stages != 4
-        or route.solvent != "D2EHDTPA-Figiel"
-    ):
-        raise ValueError("Mars Hill replay requires the four-stage Mars Hill base case")
-    record = flowsheet.mars_hill_replay() if route.replay_mars_hill else None
+    applicability = admission.applicability
+    projected = admission.accepted_inputs["projected"]
+    raw_l_h = admission.raw_l_h
+    record = admission.accepted_inputs["replay"]
     reference = record["full_process"] if record is not None else None
+    settings = admission.recipe
     recipe = applicability.details["square_recipe"]
-    settings = record["fixed_design"] if record is not None else recipe
     chemistry = projected["recovery_chemistry"]
     design_range = projected["recovery_design_range"]
     fresh_li = projected["raw_brine"]["mol"]["Li"]
@@ -681,21 +678,29 @@ def build(route, model, applicability, projected, raw_l_h, square, square_solver
     reference_equipment = (
         rating if raw_l_h / 1000 == rating.get("capacity_m3_h") else {}
     )
+    outlet = hourly(converted)
+    outlet["H2O"] = (
+        strip.preparation["strip_liquor_water_kg"]
+        * raw_l_h
+        / brines.WATER_MOLAR_MASS_KG
+    )
+    strip.liquor_mol_h = Expression(
+        fs.time, tuple(outlet), rule=lambda b, t, e: outlet[e]
+    )
+    strip.liquor_outlet = Port(initialize={"flow_mol_comp": strip.liquor_mol_h})
     return RecoveryBuild(
         applicability=applicability,
-        liquor=LiquorState(
-            strip.preparation["strip_liquor_water_kg"]
-            * raw_l_h
-            / brines.WATER_MOLAR_MASS_KG,
-            hourly(converted),
-            strip.preparation["outlet_volume_l"] * raw_l_h / 1000,
+        liquor_port=strip.liquor_outlet,
+        liquor=LiquorState.from_port(
+            strip.liquor_outlet,
+            volume_m3_h=strip.preparation["outlet_volume_l"] * raw_l_h / 1000,
             # Nominal ambient strip conditioning; the strip has no energy or momentum balance.
-            298.15,
-            101325.0,
-            raw_l_h,
-            projected["route_projection"].calibration["package"],
+            temperature_k=298.15,
+            pressure_pa=101325.0,
+            raw_l_h=raw_l_h,
+            species_basis=projected["route_projection"].calibration["package"],
             # The fresh acid and stripped complexes supply no K or carbon.
-            (*absent, "C", "K"),
+            absent_species=(*absent, "C", "K"),
         ),
         controls=controls,
         side_streams=sides,

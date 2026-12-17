@@ -216,3 +216,51 @@ def test_ionic_strength_outside_coverage_preserves_diagnostic_si(screen):
     assert not coverage["within_ionic_strength_range"]
     assert result["phases"]["Barite"]["state"] == "data_limited"
     assert result["phases"]["Barite"]["si"] is None
+
+
+@pytest.mark.parametrize(
+    "status,si,expected",
+    [
+        ("resolved", -1e-14, "below_saturation"),
+        ("resolved", 0, "blocked"),
+        ("resolved", 1e-14, "blocked"),
+        ("boundary_undecided", -0.01, "data_limited"),
+        ("numerical_failure", 0.1, "data_limited"),
+        ("zero_reactant", None, "below_saturation"),
+    ],
+)
+def test_injected_screen_uses_unrounded_limiting_si(status, si, expected):
+    class Alternative:
+        def stage(self, *, bulk, limiting=()):
+            assert [s["location"] for s in bulk] == ["feed", "reject"]
+            assert limiting[0]["component_charge"]["H2O"] == 0
+            return {
+                "states": [
+                    {
+                        "location": s["location"],
+                        "phases": {
+                            "Barite": (
+                                {"status": status, "si": si}
+                                if s in limiting
+                                else {"status": "resolved", "si": -1}
+                            )
+                        },
+                    }
+                    for s in (*bulk, *limiting)
+                ],
+                "blocks": [],
+                "unresolved": [],
+            }
+
+    feed = state("feed", 55.5, 1e-5, 25, 101325)
+    stage = Stage(
+        "NF",
+        feed,
+        replace(feed, name="permeate"),
+        replace(feed, name="reject", mol_h={}, volume_l_h=None),
+        {},
+        "supported",
+        {},
+        (replace(feed, name="interface"),),
+    )
+    assert stage.record(Alternative())["scaling"]["disposition"] == expected

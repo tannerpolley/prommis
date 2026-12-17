@@ -430,9 +430,8 @@ _FINISHING_GROUPS = (
 )
 
 
-def _box(path):
-    """Return the (x0, y0, x1, y1) equipment box of unit ``path``."""
-    u = PFD_UNIT_REGISTRY[path]
+def _box(u):
+    """Return the (x0, y0, x1, y1) equipment box of a unit."""
     if u.icon in _BODY:
         hw, top, bottom = _BODY[u.icon]
     else:
@@ -447,7 +446,7 @@ def _edge(path, side, offset=0.0):
     sides, up from the flow line on the east and west sides.
     """
     u = PFD_UNIT_REGISTRY[path]
-    x0, y0, x1, y1 = _box(path)
+    x0, y0, x1, y1 = _box(u)
     if side in ("e", "w"):
         return (x1 if side == "e" else x0, u.y + offset)
     return (u.x + offset, y1 if side == "n" else y0)
@@ -1092,6 +1091,163 @@ def _streams(draw_bleed=False):
 
 PFD_STREAMS = {s.key: s for s in _streams()}
 
+
+def _hbta_declarations():
+    """Washed MS-2 feed through the recovery liquor handoff."""
+    extraction = "fs.extraction"
+    scrub = "fs.hbta_recovery.scrub.unit"
+    strip = "fs.hbta_recovery.strip.unit"
+    split = "fs.hbta_recovery.acid_recovery"
+    receiver = "fs.hbta_recovery.strip_liquid"
+    y = _Y_SX
+    units = {
+        extraction: PFD_UNIT_REGISTRY[extraction],
+        scrub: replace(PFD_UNIT_REGISTRY["fs.strip.unit"], label="Acid scrub", x=6.4),
+        strip: replace(PFD_UNIT_REGISTRY["fs.strip.unit"], x=9.65),
+        split: PfdUnit(
+            "Acid recovery", "Separator", "IDAES", "strip", 12.7, y, "separator"
+        ),
+        receiver: PfdUnit(
+            "Liquor handoff", "Translator", "IDAES", "strip", 15.3, y, "translator"
+        ),
+    }
+
+    def run(src, dst):
+        return ((_box(units[src])[2], y), (_box(units[dst])[0], y))
+
+    streams = [
+        PfdStream(
+            "washed_feed",
+            None,
+            extraction,
+            "feed",
+            ((0.15, y), (_box(units[extraction])[0], y)),
+            False,
+            ports=(extraction + ".aqueous_inlet",),
+        ),
+        PfdStream(
+            "loaded_organic",
+            extraction,
+            scrub,
+            "organic",
+            run(extraction, scrub),
+            False,
+            "Loaded organic",
+            (4.78, y),
+            (extraction + ".organic_outlet", scrub + ".organic_inlet"),
+        ),
+        PfdStream(
+            "fs.hbta_recovery.strip.scrubbed",
+            scrub,
+            strip,
+            "organic",
+            run(scrub, strip),
+            label="Scrubbed organic",
+            label_at=(8.025, y),
+        ),
+        PfdStream(
+            split + ".feed",
+            strip,
+            split,
+            "main",
+            run(strip, split),
+            label="Strip liquor",
+            label_at=(11.4, y),
+        ),
+        PfdStream(receiver + ".feed", split, receiver, "main", run(split, receiver)),
+        PfdStream(
+            "recovery_liquor",
+            receiver,
+            None,
+            "main",
+            ((_box(units[receiver])[2], y), (16.55, y)),
+            False,
+            ports=(receiver + ".outlet",),
+        ),
+    ]
+    for path, inlet, outlet, style in (
+        (extraction, "HBTA/TOPO", "Raffinate", "organic"),
+        (scrub, "Scrub HCl", "Spent scrub", "utility"),
+        (strip, "Strip HCl", "Stripped organic", "utility"),
+    ):
+        x = units[path].x
+        _, bottom, _, top = _box(units[path])
+        streams.append(
+            PfdStream(
+                path + ".feed",
+                None,
+                path,
+                style,
+                ((x + 0.35, y + 1.05), (x + 0.35, top)),
+                False,
+                inlet,
+                (x + 0.35, y + 1.22),
+                (
+                    path
+                    + (".organic_inlet" if path == extraction else ".aqueous_inlet"),
+                ),
+            )
+        )
+        streams.append(
+            PfdStream(
+                path + ".discharge",
+                path,
+                None,
+                "organic" if path == strip else "main",
+                ((x + 0.45, bottom), (x + 0.45, y - 1.05)),
+                False,
+                outlet,
+                (x + 0.45, y - 1.22),
+                (path + (".organic_outlet" if path == strip else ".aqueous_outlet"),),
+            )
+        )
+    x = units[split].x
+    streams.append(
+        PfdStream(
+            "recovered_acid",
+            split,
+            None,
+            "utility",
+            ((x, _box(units[split])[3]), (x, y + 1.05)),
+            False,
+            "Recovered HCl",
+            (x, y + 1.22),
+            (split + ".recovered",),
+        )
+    )
+    return units, {s.key: s for s in streams}
+
+
+def pfd_declarations(route="d2", *, native=True, show_bleed_return=False):
+    """Return unit and stream dictionaries for D2 or HBTA/TOPO recovery.
+
+    Set ``native=False`` for D2 on IDAES without Flash phase routing.
+    """
+    if route == "hbta":
+        if show_bleed_return:
+            raise ValueError("HBTA recovery has no finishing bleed")
+        return _hbta_declarations()
+    if route != "d2":
+        raise ValueError(f"Unknown PFD route {route!r}")
+    units = PFD_UNIT_REGISTRY.copy()
+    streams = {s.key: s for s in _streams(show_bleed_return)}
+    if not native:
+        for path, cls in {
+            "fs.carbonation.reactor": "Precipitator",
+            "fs.bicarbonation": "ReactiveElectrolyteFlash",
+            "fs.decarbonation": "ReactiveElectrolyteFlash",
+            "fs.economizer": "SensibleEconomizer",
+        }.items():
+            units[path] = replace(
+                units[path], cls=cls, library="PrOMMiS", new_unit=cls != "Precipitator"
+            )
+        streams["fs.crude_feed"] = replace(
+            streams["fs.crude_feed"],
+            ports=("fs.carbonation.reactor.precipitate_outlet",),
+        )
+    return units, streams
+
+
 # Numbered streams of ``detailed_stream_table`` stamped on the solved PFD.
 _STREAM_TAGS = {
     "S1": (0.6, _Y_SX),
@@ -1360,11 +1516,11 @@ def _color(key):
     return _FINISH if key == "finish" else _PALETTE[key]
 
 
-def _spotlight(highlight):
+def _spotlight(highlight, registry):
     """Return the highlighted unit paths and stream keys, or ``None`` for the full PFD.
 
     ``highlight`` may name unit paths, stream keys, the unit ``group`` keys of
-    ``PFD_UNIT_REGISTRY``, ``"finishing"`` or ``"upstream"``.
+    ``registry``, ``"finishing"`` or ``"upstream"``.
     """
     if not highlight:
         return None, None
@@ -1372,11 +1528,10 @@ def _spotlight(highlight):
     for name in highlight:
         groups = {
             "finishing": _FINISHING_GROUPS,
-            "upstream": {u.group for u in PFD_UNIT_REGISTRY.values()}
-            - set(_FINISHING_GROUPS),
+            "upstream": {u.group for u in registry.values()} - set(_FINISHING_GROUPS),
         }.get(name, {name})
-        units |= {p for p, u in PFD_UNIT_REGISTRY.items() if u.group in groups}
-        if name in PFD_UNIT_REGISTRY:
+        units |= {p for p, u in registry.items() if u.group in groups}
+        if name in registry:
             units.add(name)
     return units, keys
 
@@ -1419,9 +1574,9 @@ def _draw_junction(ax, unit, x, y, active, gid):
     )
 
 
-def _draw_caption(ax, path, unit, active, eos):
+def _draw_caption(ax, unit, active, eos):
     """Label a unit with its noun, unit-model class and new-unit star."""
-    x0, y0, x1, y1 = _box(path)
+    x0, y0, x1, y1 = _box(unit)
     card = unit.kind in ("eos", "alg")
     gap = 0.08
     # Agitator motors stand above the vessel tops.
@@ -1496,7 +1651,7 @@ def _draw_unit(ax, path, unit, active, spotlight):
         fill = _PALETTE["eos_fill"] if eos else "#F1F4F5"
     else:
         color, fill = _PALETTE["dim_ink"], _PALETTE["dim_fill"]
-    x0, y0, x1, y1 = _box(path)
+    x0, y0, x1, y1 = _box(unit)
     if active and spotlight:
         ax.add_patch(
             Rectangle(
@@ -1514,7 +1669,7 @@ def _draw_unit(ax, path, unit, active, spotlight):
         )
     )
     _draw_equipment_icon(ax, unit.icon, unit.x, unit.y, color, fill, lw=1.1, zorder=4)
-    _draw_caption(ax, path, unit, active, eos)
+    _draw_caption(ax, unit, active, eos)
 
 
 def _draw_star(ax, x, y, color):
@@ -1532,7 +1687,7 @@ def _draw_star(ax, x, y, color):
     )
 
 
-def _draw_legend(ax, x0, y0, draw_bleed):
+def _draw_legend(ax, x0, y0, draw_bleed, recovery_only):
     """One-row legend: unit styles, junction badges and stream kinds."""
     from matplotlib.patches import Rectangle
 
@@ -1560,24 +1715,28 @@ def _draw_legend(ax, x0, y0, draw_bleed):
         )
         label(x + 0.4, text)
         x += 0.4 + 0.075 * len(text) + 0.3
-    _draw_star(ax, x + 0.08, y0, _PALETTE["new_unit"])
-    label(x + 0.25, "New generic PrOMMiS unit")
-    x += 0.25 + 0.075 * 25 + 0.3
+    if not recovery_only:
+        _draw_star(ax, x + 0.08, y0, _PALETTE["new_unit"])
+        label(x + 0.25, "New generic PrOMMiS unit")
+        x += 0.25 + 0.075 * 25 + 0.3
     for kind, text in (
         ("mixer", "Mixer"),
         ("separator", "Separator"),
         ("translator", "Translator"),
     ):
+        if recovery_only and kind == "mixer":
+            continue
         _draw_junction(
             ax, PfdUnit("", "", "", "", 0, 0, kind), x + 0.15, y0, True, None
         )
         label(x + 0.38, text)
         x += 0.38 + 0.075 * len(text) + 0.25
     streams = [
-        ("main", "Shared backbone"),
+        ("main", "Aqueous" if recovery_only else "Shared backbone"),
         ("organic", "Organic"),
-        ("finish", "Finishing train"),
     ]
+    if not recovery_only:
+        streams.append(("finish", "Finishing train"))
     if draw_bleed:
         streams.append(("bleed", "Bleed return"))
     for style, text in streams:
@@ -1593,6 +1752,8 @@ def plot_flowsheet(
     highlight=None,
     *,
     show_bleed_return=False,
+    route=None,
+    native=True,
     title=None,
     subtitle=None,
     feed_label="Raw produced\nwater",
@@ -1603,9 +1764,13 @@ def plot_flowsheet(
     model=None,
     row=None,
 ):
-    """Render the 24-unit produced-water lithium PFD with optional spotlighting.
+    """Render the D2 plant or HBTA/TOPO recovery PFD with optional spotlighting.
 
-    The upstream plant runs left to right above the plant gate and the finishing train
+    Use ``route="hbta"`` for the washed-feed recovery diagram. A built HBTA
+    model selects this diagram automatically. For D2 without a model, use
+    ``native=False`` to show the released IDAES substitutions.
+
+    In D2 the upstream plant runs left to right above the plant gate and the finishing train
     left to right below it. Every unit model on ``m.fs`` is drawn from
     ``PFD_UNIT_REGISTRY`` as an equipment glyph (blue for ePC-SAFT equilibrium units) or,
     for IDAES mixers, separators and translators, as an M, S or T badge. A gold star marks
@@ -1625,9 +1790,18 @@ def plot_flowsheet(
     import matplotlib.pyplot as plt
     from matplotlib.patches import FancyBboxPatch
 
-    hl_units, hl_keys = _spotlight(highlight)
+    if model is not None:
+        built_route = "hbta" if hasattr(model.fs, "hbta_recovery") else "d2"
+        if route is not None and route != built_route:
+            raise ValueError("PFD route does not match the built model")
+        route = built_route
+    recovery_only = route == "hbta"
+    draw_bleed = bool(show_bleed_return or (highlight and "bleed_return" in highlight))
+    registry, streams = pfd_declarations(
+        route or "d2", native=native, show_bleed_return=draw_bleed
+    )
+    hl_units, hl_keys = _spotlight(highlight, registry)
     spotlight = hl_units is not None
-    draw_bleed = bool(show_bleed_return or (spotlight and "bleed_return" in hl_keys))
 
     def unit_active(path):
         return not spotlight or path in hl_units
@@ -1640,7 +1814,11 @@ def plot_flowsheet(
     x_min, x_max = 0.0, 19.35
     y_min = 0.55 if model is None else -0.75
     y_max = 11.15
-    if model is not None and title and subtitle is None and row:
+    if recovery_only:
+        y_min, y_max = 6.1, 10.05
+        feed_label = "Softened, washed\nMS-2 brine"
+        product_label = "Recovery liquor\nfs.strip_liquid.outlet"
+    elif model is not None and title and subtitle is None and row:
         subtitle = (
             f"Delivered cost {_usd(row['total_usd_t'])}/t LCE  ·  "
             f"{row['purity_pct']:.3f} wt% Li₂CO₃  ·  {row['Na_ppm']:.1f} ppm Na"
@@ -1684,59 +1862,60 @@ def plot_flowsheet(
                     parse_math=False,
                 )
 
-        # Plant gate between the upstream plant and the finishing train
-        ax.plot(
-            [x_min + 0.05, x_max - 0.05],
-            [_Y_GATE, _Y_GATE],
-            color=_PALETTE["ink"],
-            lw=1.0,
-            ls=(0, (7, 3, 1.5, 3)),
-            zorder=1.2,
-        )
-        ax.text(
-            0.12,
-            _Y_GATE + 0.1,
-            "Plant gate",
-            fontsize=7.6,
-            fontweight="bold",
-            color=_PALETTE["ink"],
-            ha="left",
-            va="bottom",
-            parse_math=False,
-        )
-
-        # Tinted frame around the extraction-agnostic finishing train
-        fin_units = {
-            p for p, u in PFD_UNIT_REGISTRY.items() if u.group in _FINISHING_GROUPS
-        }
-        fin_on = not spotlight or bool(fin_units & hl_units)
-        fx0, fy0, fx1, fy1 = _FIN_FRAME
-        ax.add_patch(
-            FancyBboxPatch(
-                (fx0, fy0),
-                fx1 - fx0,
-                fy1 - fy0,
-                boxstyle="round,pad=0.0,rounding_size=0.14",
-                facecolor="#F1F7F6",
-                edgecolor=_FINISH if fin_on else _PALETTE["rule_strong"],
-                linewidth=0.9,
-                linestyle=(0, (4, 3)),
-                zorder=1.0,
+        if not recovery_only:
+            # Plant gate between the upstream plant and the finishing train
+            ax.plot(
+                [x_min + 0.05, x_max - 0.05],
+                [_Y_GATE, _Y_GATE],
+                color=_PALETTE["ink"],
+                lw=1.0,
+                ls=(0, (7, 3, 1.5, 3)),
+                zorder=1.2,
             )
-        )
-        ax.text(
-            fx1 - 0.12,
-            fy0 + 0.12,
-            "Finishing train (extraction-agnostic)",
-            fontsize=7.2,
-            fontweight="bold",
-            color=_FINISH if fin_on else _PALETTE["dim_ink"],
-            ha="right",
-            va="bottom",
-            parse_math=False,
-        )
+            ax.text(
+                0.12,
+                _Y_GATE + 0.1,
+                "Plant gate",
+                fontsize=7.6,
+                fontweight="bold",
+                color=_PALETTE["ink"],
+                ha="left",
+                va="bottom",
+                parse_math=False,
+            )
 
-        for path, unit in PFD_UNIT_REGISTRY.items():
+            # Tinted frame around the extraction-agnostic finishing train
+            fin_units = {
+                p for p, u in PFD_UNIT_REGISTRY.items() if u.group in _FINISHING_GROUPS
+            }
+            fin_on = not spotlight or bool(fin_units & hl_units)
+            fx0, fy0, fx1, fy1 = _FIN_FRAME
+            ax.add_patch(
+                FancyBboxPatch(
+                    (fx0, fy0),
+                    fx1 - fx0,
+                    fy1 - fy0,
+                    boxstyle="round,pad=0.0,rounding_size=0.14",
+                    facecolor="#F1F7F6",
+                    edgecolor=_FINISH if fin_on else _PALETTE["rule_strong"],
+                    linewidth=0.9,
+                    linestyle=(0, (4, 3)),
+                    zorder=1.0,
+                )
+            )
+            ax.text(
+                fx1 - 0.12,
+                fy0 + 0.12,
+                "Finishing train (extraction-agnostic)",
+                fontsize=7.2,
+                fontweight="bold",
+                color=_FINISH if fin_on else _PALETTE["dim_ink"],
+                ha="right",
+                va="bottom",
+                parse_math=False,
+            )
+
+        for path, unit in registry.items():
             if model is not None:
                 unit = _as_built(unit, model.find_component(path))
             active = unit_active(path)
@@ -1744,18 +1923,19 @@ def plot_flowsheet(
                 _draw_unit(ax, path, unit, active, spotlight)
             else:
                 _draw_junction(ax, unit, unit.x, unit.y, active, path)
-                _draw_caption(ax, path, unit, active, False)
+                _draw_caption(ax, unit, active, False)
 
-        gas_on = not spotlight or stream_active(PFD_STREAMS["fs.co2_recycle"])
-        _draw_compressor(
-            ax,
-            7.85,
-            _Y_GAS,
-            _FINISH if gas_on else _PALETTE["dim_ink"],
-            "#F1F4F5" if gas_on else _PALETTE["dim_fill"],
-        )
+        if not recovery_only:
+            gas_on = not spotlight or stream_active(PFD_STREAMS["fs.co2_recycle"])
+            _draw_compressor(
+                ax,
+                7.85,
+                _Y_GAS,
+                _FINISH if gas_on else _PALETTE["dim_ink"],
+                "#F1F4F5" if gas_on else _PALETTE["dim_fill"],
+            )
 
-        for s in _streams(draw_bleed):
+        for s in streams.values():
             active = stream_active(s)
             color_key, lw, dash = _STREAM_STYLE[s.style]
             color = _color(color_key) if active else _PALETTE["dim_pipe"]
@@ -1813,11 +1993,17 @@ def plot_flowsheet(
                     zorder=2.7,
                 )
 
-        for text, x, y, ha, va, key in (
+        labels = (
             (feed_label, 0.12, _Y_SX + 0.12, "left", "bottom", "raw_brine"),
             (product_label, 17.75, _Y_FIN, "left", "center", "product"),
-        ):
-            active = stream_active(PFD_STREAMS[key])
+        )
+        if recovery_only:
+            labels = (
+                (feed_label, 0.15, _Y_SX + 0.12, "left", "bottom", "washed_feed"),
+                (product_label, 16.65, _Y_SX, "left", "center", "recovery_liquor"),
+            )
+        for text, x, y, ha, va, key in labels:
+            active = stream_active(streams[key])
             ax.text(
                 x,
                 y,
@@ -1831,9 +2017,11 @@ def plot_flowsheet(
                 parse_math=False,
             )
 
-        _draw_legend(ax, 0.3, 0.85, draw_bleed)
+        _draw_legend(
+            ax, 0.3, 6.45 if recovery_only else 0.85, draw_bleed, recovery_only
+        )
 
-        if model is not None:
+        if model is not None and not recovery_only:
             _annotate_streams(ax, model, row)
 
         fig.subplots_adjust(left=0.004, right=0.996, top=0.994, bottom=0.006)

@@ -117,8 +117,39 @@ def test_square_baseline_organic_loop():
     row = plant.solve_system(model)
     check_structure(model.fs)
     assert round(row["total_usd_t"], 2) == 26638.88
+    assert round(row["total_usd_t"], 6) == 26638.878045
     assert round(row["purity_pct"], 3) == 99.993
     assert round(row["Na_ppm"], 1) == 26.3
     assert round(row["overall_pct"], 2) == 92.01
     check_closure(model.fs)
     check_solvent_purchases(model)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "mode, cost, pressure",
+    [
+        ("matched_pressure", 26638.878045, 0.90029764655),
+        ("fixed_offset", 26635.810776, 0.89948809235),
+    ],
+)
+def test_square_eos_finishing(mode, cost, pressure):
+    pytest.importorskip("cyipopt")
+    from prommis.produced_water import native_flowsheet as native
+
+    model = native.build(
+        square_start=True, saturation_model="eos", pressure_mode=mode, solver="cyipopt"
+    )
+    plant.set_operating_conditions(model)
+    plant.set_scaling(model)
+    plant.initialize_system(model)
+    row = native.solve_system(model)
+    assert row["dof"] == 0
+    assert row["diagnostics"]["hessian_evaluations"] > 0
+    assert round(row["total_usd_t"], 6) == cost
+    assert row["hot_total_bar"] == pytest.approx(pressure, abs=1e-10)
+    table = native.detailed_stream_table(model, row)
+    assert table.at["Pressure (bar)", "S11 Finishing purge"] == pytest.approx(
+        pressure, abs=1e-10
+    )
+    check_closure(model.fs)

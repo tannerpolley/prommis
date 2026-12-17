@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -26,8 +27,10 @@ if TYPE_CHECKING:
     from prommis.produced_water.process.waters import AnalyteState, ChargeClosure
 
 WATER = "H2O"
+ASSAY_CHARGE = CHARGE | {WATER: 0}
 MASS_G_MOL = MOLAR_MASS | {
     WATER: 1000 * WATER_MOLAR_MASS_KG,
+    "water": 1000 * WATER_MOLAR_MASS_KG,
     "CO2": MOLAR_MASS["C"] + 2 * MOLAR_MASS["O"],
     "OH": MOLAR_MASS["O"] + MOLAR_MASS["H"],
 }
@@ -35,8 +38,16 @@ MASS_G_MOL = MOLAR_MASS | {
 CLOSURE_RTOL = 1e-7
 
 
-def charge_record(mol):
-    equivalents = [CHARGE.get(ion, 0) * amount for ion, amount in mol.items()]
+def charge_record(mol_h, component_charge=None):
+    """Return charge on the declared coordinates, including explicit neutrals."""
+    if component_charge is None:
+        component_charge = ASSAY_CHARGE
+    missing = mol_h.keys() - component_charge.keys()
+    if missing:
+        raise ValueError(f"Missing component charges for {sorted(missing)}")
+    equivalents = [component_charge[ion] * amount for ion, amount in mol_h.items()]
+    if not all(map(math.isfinite, equivalents)):
+        raise ValueError("Nonfinite component charge or flow")
     charge = math.fsum(equivalents)
     throughput = math.fsum(map(abs, equivalents))
     return {"eq_h": charge, "relative": charge / throughput if throughput else 0.0}
@@ -49,6 +60,17 @@ class CarbonateBasis:
     carbon: str  # "dic", "closed_hco3", or "unavailable"
     ph: float | None
     ph_basis: str
+
+    @classmethod
+    def from_assay(cls, feed):
+        carbon = (
+            "dic"
+            if feed.dic_mg_c_l is not None
+            else ("closed_hco3" if "HCO3" in feed.ions_mg_l else "unavailable")
+        )
+        return cls(
+            carbon, feed.ph, "reported assay" if feed.ph is not None else "not reported"
+        )
 
     def __post_init__(self):
         if self.carbon not in {"dic", "closed_hco3", "unavailable"}:
@@ -75,8 +97,17 @@ class Liquid:
     molar_mass_g_mol: dict[str, float] | None = None
     conditions_basis: str = "specified operating conditions"
     closure_only_analytes: dict[str, AnalyteState] = field(default_factory=dict)
+    component_charge: Mapping[str, float] = field(default_factory=ASSAY_CHARGE.copy)
+    charge_basis: str = "aqueous assay components"
+    solvent_water_mol_h: float | None = None
 
     def __post_init__(self):
+        if self.solvent_water_mol_h is not None and (
+            not math.isfinite(self.solvent_water_mol_h) or self.solvent_water_mol_h < 0
+        ):
+            raise ValueError("Invalid speciated water flow")
+        if not self.charge_basis:
+            raise ValueError("A component charge basis is required")
         for e, n in self.mol_h.items():
             if e not in MASS_G_MOL or not math.isfinite(n) or n < 0:
                 raise ValueError(f"{self.name}: unsupported or invalid {e} flow {n}")
@@ -97,7 +128,11 @@ class Liquid:
     def mol_l(self):
         if self.volume_l_h is None:
             return None
-        return {e: n / self.volume_l_h for e, n in self.mol_h.items() if e != WATER}
+        return {
+            e: n / self.volume_l_h
+            for e, n in self.mol_h.items()
+            if e not in (WATER, "water")
+        }
 
     def mass_g_mol(self, species):
         if self.molar_mass_g_mol is not None:
@@ -110,6 +145,8 @@ class Liquid:
 
     @property
     def water_kg_h(self):
+        if self.solvent_water_mol_h is not None:
+            return self.solvent_water_mol_h * WATER_MOLAR_MASS_KG
         if WATER in self.mol_h:
             return self.mol_h[WATER] * self.mass_g_mol(WATER) / 1000
         return None
@@ -117,7 +154,9 @@ class Liquid:
     def record(self):
         mol = self.mol_l
         dic = None
-        if mol is not None and self.carbonate.carbon == "dic" and "CO2" in mol:
+        if mol is not None and self.carbonate.carbon == "dic" and "C" in mol:
+            dic = mol["C"] * MOLAR_MASS["C"] * 1000
+        elif mol is not None and self.carbonate.carbon == "dic" and "CO2" in mol:
             dic = (mol["CO2"] + mol.get("HCO3", 0.0)) * MOLAR_MASS["C"] * 1000
         masses = (
             None
@@ -158,7 +197,7 @@ class Liquid:
                     "basis": self.carbonate.carbon,
                 }
             },
-            "charge": charge_record(self.mol_h),
+            "charge": charge_record(self.mol_h, self.component_charge),
         }
 
     def screening_input(self):
@@ -166,7 +205,10 @@ class Liquid:
             raise ValueError(
                 "Quantitative receiver handoff requires solution volume and solvent water"
             )
-        if abs(charge_record(self.mol_h)["relative"]) > CLOSURE_RTOL:
+        if (
+            abs(charge_record(self.mol_h, self.component_charge)["relative"])
+            > CLOSURE_RTOL
+        ):
             raise ValueError("Modeled outlet is not electroneutral")
         record = self.record()
         return {
@@ -184,21 +226,30 @@ class FeedHandoff:
     closure: ChargeClosure
     liquid: Liquid
     projection_notes: tuple[str, ...]
+    raw_l_h: float
+    conditioning_operations: tuple[str, ...] = ()
+    side_streams: Mapping[str, object] = field(default_factory=dict)
+    qualification_findings: tuple[object, ...] = ()
+    treatment_accounts: Mapping[str, object] = field(default_factory=dict)
 
     def inlet_record(self):
-        volume = self.liquid.volume_l_h
         source_closed = self.closure.closed_mol_l
-        projected = self.liquid.mol_l
+        projected = {
+            e: n / self.raw_l_h
+            for e, n in self.liquid.mol_h.items()
+            if e not in (WATER, "water")
+        }
         changes = {
             e: projected.get(e, 0.0) - source_closed.get(e, 0.0)
             for e in sorted(projected.keys() | source_closed.keys())
             if projected.get(e, 0.0) != source_closed.get(e, 0.0)
         }
         return {
+            "raw_l_h": self.raw_l_h,
             "charge_closure": asdict(self.closure),
             "assay_to_model_adjustments_mol_h": {
                 e: (projected.get(e, 0.0) - self.closure.reported_mol_l.get(e, 0.0))
-                * volume
+                * self.raw_l_h
                 for e in sorted(projected.keys() | self.closure.reported_mol_l.keys())
                 if projected.get(e, 0.0) != self.closure.reported_mol_l.get(e, 0.0)
             },
@@ -250,8 +301,10 @@ def prepare_feed(assay: BrineFeed, fresh_l_h, *, temperature_c, pressure_pa, car
         "PrOMMiS charge-closure ledger on reported assay",
         "assay_derived",
         closure_only_analytes=closure_only,
+        component_charge={e: ASSAY_CHARGE[e] for e in mol_h},
+        charge_basis="charge-closed raw assay",
     )
-    return FeedHandoff(assay, closure, liquid, tuple(notes))
+    return FeedHandoff(assay, closure, liquid, tuple(notes), fresh_l_h)
 
 
 @dataclass(frozen=True)
@@ -540,19 +593,23 @@ def _screen_carbonation(feed, outlet, solids):
     from prommis.produced_water.process.routes import LiquorState
     from prommis.produced_water.process.whole_process import qualify_liquor
 
-    species = {e: n for e, n in outlet.mol_h.items() if e != WATER}
+    species = {e: n for e, n in outlet.mol_h.items() if e not in (WATER, "water")}
     absent = (
         ("C",)
         if outlet.carbonate.carbon == "dic" and outlet.record()["dic_mg_c_l"] == 0
         else ()
     )
     liquor = LiquorState(
-        outlet.mol_h[WATER],
+        (
+            outlet.solvent_water_mol_h
+            if outlet.solvent_water_mol_h is not None
+            else outlet.mol_h[WATER]
+        ),
         species,
         outlet.volume_l_h / 1000,
         outlet.temperature_c + 273.15,
         outlet.pressure_pa,
-        feed.liquid.volume_l_h,
+        feed.raw_l_h,
         outlet.derivation,
         absent,
     )

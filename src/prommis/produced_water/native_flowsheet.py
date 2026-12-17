@@ -371,9 +371,81 @@ def add_native_mother_return(fs, retained):
     return view(cold, "recycle_in", **_liquor_view(fs, cooled, hot_props)), returned
 
 
-def build(model=None, **kwargs):
-    """Build the produced-water plant with the native finishing flashes and economizer."""
-    # pylint: disable-next=import-outside-toplevel
+def build(
+    model=None,
+    *,
+    saturation_model="antoine",
+    pressure_mode="fixed_offset",
+    solver="ipopt",
+    square_start=False,
+    finishing_return_route="none",
+    bleed_return=None,
+    crude_cake_mother_mol_kg=None,
+    crude_cake_hardness_kg_kg=None,
+    **upstream,
+):
+    """Build a plant using the installed IDAES flash capabilities.
+
+    For the square recipe, EOS can retain either the pressure offset or the
+    total Antoine pressure. A no-return historical replay seeds total pressure.
+    Use :func:`solve_system` to run the selected solver after initialization.
+    """
+    from prommis.produced_water import produced_water_flowsheet as plant
+    from prommis.produced_water.finishing.unified_flowsheet import add_finishing_package
+    from prommis.produced_water.process.routes import require_optional
+
+    if solver == "cyipopt":
+        require_optional("cyipopt")
+    model = plant.build_upstream(model, square_start=square_start, **upstream)
+    with plant.costing_output(), plant.equilibrium_output():
+        _, controls = add_finishing_package(
+            model,
+            square=square_start,
+            bleed_return=bleed_return or finishing_return_route,
+            crude_cake_mother_mol_kg=crude_cake_mother_mol_kg,
+            crude_cake_hardness_kg_kg=crude_cake_hardness_kg_kg,
+            saturation_model=saturation_model,
+            pressure_mode=pressure_mode,
+            solver=solver,
+        )
+    model.operating_controls = controls
+    model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
+    return model
+
+
+def solve_system(model):
+    """Solve the initialized coupled plant with the selected finishing solver."""
+    from idaes.core.util.model_statistics import degrees_of_freedom
+
+    from prommis.produced_water import produced_water_flowsheet as plant
+    from prommis.produced_water.finishing.finishing import failed_checks, solve_model
+    from prommis.produced_water.process.routes import MARS_HILL_CAKE_REPLAY
+
+    if model.finishing_solver == "ipopt":
+        return plant.solve_system(model)
+    with plant.equilibrium_output():
+        row, costs, diagnostics = solve_model(model, solver=model.finishing_solver)
+    if errors := failed_checks(row, diagnostics):
+        raise ValueError(", ".join(errors))
+    dof = degrees_of_freedom(model)
+    if model.finishing_cake.source == MARS_HILL_CAKE_REPLAY and dof == 0:
+        model.replay_square_solved = True
+    return row | {
+        "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
+        "dof": dof,
+        "ipopt_iterations": diagnostics["ipopt_iterations"],
+        "finishing_accounts": costs,
+        "diagnostics": diagnostics,
+    }
+
+
+def detailed_stream_table(model, row=None):
+    """Report the solved hot flash pressure at the finishing purge."""
     from prommis.produced_water import produced_water_flowsheet as plant
 
-    return plant.build(model, flash_builder=add_native_flash, **kwargs)
+    table = plant.detailed_stream_table(model, row)
+    pressure = model.fs.decarbonation.pressure
+    table.at["Pressure (bar)", "S11 Finishing purge"] = pe.value(
+        u.convert(pressure, to_units=u.bar)
+    )
+    return table

@@ -24,6 +24,7 @@ from prommis.produced_water.extraction.adsorption_ledger import (
 )
 from prommis.produced_water.process.design import case_assumptions
 from prommis.produced_water.process.plant_duties import UTILITY_UNITS
+from prommis.produced_water.process.preconcentration_screening import ASSAY_CHARGE
 from prommis.produced_water.process.routes import (
     FirstFill,
     LiquorState,
@@ -31,6 +32,7 @@ from prommis.produced_water.process.routes import (
     Purchase,
     RecoveryBuild,
     RecoveryCosting,
+    RouteAdmission,
     RouteApplicability,
     RouteProjection,
     SideStream,
@@ -66,13 +68,30 @@ class AdsorptionIXRoute:
     limitations: tuple[str, ...] = ()
     evidence_gaps: tuple[str, ...] = ()
     known_incompatibilities: tuple[str, ...] = ()
+    loading_evidence_ids: tuple[str, ...] = ()
+    elution_transfer_evidence_ids: tuple[str, ...] = ()
+    formulation_id: str | None = None
+    recipe_id: str | None = None
+    validation_record: dict | None = None
     required_analytes = ANALYTES
 
-    def _admit(self, feed, *, raw_l_h, delivery=None):
+    def __post_init__(self):
+        for ids in (self.loading_evidence_ids, self.elution_transfer_evidence_ids):
+            if not isinstance(ids, tuple) or any(
+                not isinstance(key, str) or not key.strip() for key in ids
+            ):
+                raise ValueError("Evidence IDs must be tuples of nonblank strings")
+
+    @property
+    def conditioning_options(self):
+        """Use the declared loading pressure for the raw bypass."""
+        inlet = self.cycle.stages[0].inlets.get("raw_feed") if self.cycle else None
+        return {"pressure_pa": inlet.inventory.pressure_pa} if inlet else {}
+
+    def _assess(self, feed, *, raw_l_h, delivery=None):
         assay_label = "Raw assay" if delivery is None else "Delivered assay"
         missing = [e for e in self.required_analytes if feed.state(e) != MEASURED]
         gaps = [f"{assay_label} {e}: {feed.state(e)}" for e in missing]
-        gaps.extend(self.evidence_gaps)
         outside = list(self.known_incompatibilities)
         cut_gaps = []
         delivered_l_h = raw_l_h if delivery is None else delivery.volume_l_h
@@ -80,10 +99,6 @@ class AdsorptionIXRoute:
             gaps.append("Delivered assay solution volume is unquantified")
         if delivery is not None and delivery.pressure_pa is None:
             gaps.append("Delivered assay pressure is unquantified")
-        if raw_l_h is None:
-            gaps.append("Original raw flow is unquantified")
-        elif not isfinite(raw_l_h) or raw_l_h <= 0:
-            outside.append("Raw flow must be finite and positive")
         if feed.water_kg_per_l is None:
             gaps.append(f"{assay_label} solvent water is unavailable")
             missing.append("water")
@@ -118,8 +133,61 @@ class AdsorptionIXRoute:
         matched = self.matched_feed is not None and feed == self.matched_feed
         if delivery is not None:
             matched = not gaps and self._matches_delivery(feed, delivery, raw)
-        if not matched:
-            gaps.extend(TRANSFER_GAPS)
+        if self.cycle is None and (feed.ph is None or not isfinite(feed.ph)):
+            gaps.append(f"{assay_label} pH is unquantified")
+        if feed.temperature_c is None or not isfinite(feed.temperature_c):
+            gaps.append(f"{assay_label} temperature is unquantified")
+        matched = matched and not gaps
+        if self.cycle:
+            cut_gaps.extend(self.cycle.recipe_gaps(self.collected))
+            inlet = self.cycle.stages[0].inlets.get("raw_feed")
+            ph_gap = _feed_ph_gap(inlet, feed.ph, assay_label)
+            if ph_gap:
+                cut_gaps.append(ph_gap)
+                matched = False
+            if inlet is None:
+                cut_gaps.append(
+                    f"{self.cycle.basis}: raw_feed loading inventory is unquantified"
+                )
+                matched = False
+            elif inlet.inventory.pressure_pa is None:
+                cut_gaps.append("Missing loading pressure")
+                matched = False
+            elif matched:
+                reported = {e: raw[e] for e in REQUIRED_CUT if e in raw} | {"C": dic}
+                if inlet.inventory.water_kg is None or any(
+                    inlet.inventory.amount(e) is None for e in reported
+                ):
+                    cut_gaps.append("Incomplete raw_feed loading inventory")
+                    matched = False
+                else:
+                    mismatches = _feed_mismatches(
+                        inlet.inventory, self.cycle.raw_l, reported, feed, delivery
+                    )
+                    if mismatches:
+                        outside.append(
+                            f'Cycle fresh feed differs from reported assay: {", ".join(mismatches)}'
+                        )
+                        matched = False
+        loading = matched and bool(self.loading_evidence_ids)
+        elution = matched and bool(self.elution_transfer_evidence_ids)
+        unreleased = tuple(
+            gap
+            for gap, released in zip(TRANSFER_GAPS, (loading, elution), strict=True)
+            if not released
+        )
+        effective = tuple(dict.fromkeys((*self.evidence_gaps, *unreleased)))
+        gaps.extend(effective)
+        details.update(
+            formulation_id=self.formulation_id,
+            recipe_id=self.recipe_id,
+            validation_record=self.validation_record,
+            loading_evidence_ids=self.loading_evidence_ids,
+            elution_transfer_evidence_ids=self.elution_transfer_evidence_ids,
+            loading_evidence_released=loading,
+            elution_transfer_evidence_released=elution,
+            effective_evidence_gaps=effective,
+        )
         if self.duty_recipe is None:
             cut_gaps.append("Missing physical duty recipe")
 
@@ -205,27 +273,6 @@ class AdsorptionIXRoute:
                 cut_gaps.append(f"{cycle.basis}: unquantified stage/cycle inventory")
             if ledger["status"] == "failed":
                 outside.append(f"{cycle.basis}: failed stage/cycle balance")
-            inlet = cycle.stages[0].inlets.get("raw_feed")
-            ph_gap = _feed_ph_gap(inlet, feed.ph, assay_label)
-            if ph_gap:
-                cut_gaps.append(ph_gap)
-                matched = False
-            if matched and not (gaps or cut_gaps or outside):
-                if inlet is None:
-                    cut_gaps.append(
-                        f"{cycle.basis}: raw_feed loading inventory is unquantified"
-                    )
-                else:
-                    reported = {e: raw[e] for e in REQUIRED_CUT if e in raw} | {
-                        "C": dic
-                    }
-                    mismatches = _feed_mismatches(
-                        inlet.inventory, cycle.raw_l, reported, feed, delivery
-                    )
-                    if mismatches:
-                        outside.append(
-                            f'Cycle fresh feed differs from reported assay: {", ".join(mismatches)}'
-                        )
             gaps.extend(dict.fromkeys(cut_gaps))
             if matched and not gaps and not outside:
                 try:
@@ -297,7 +344,7 @@ class AdsorptionIXRoute:
             feed.name,
             (
                 "data_limited"
-                if cut_gaps or self.evidence_gaps or missing
+                if cut_gaps or effective or missing
                 else (
                     "outside_domain"
                     if outside
@@ -312,6 +359,13 @@ class AdsorptionIXRoute:
             closure,
             projection,
             details,
+            operation="adsorption cycle",
+            reason=(outside + gaps or [None])[0],
+            actual=details,
+            units="mol, kg solvent and L per cycle",
+            basis=self.cycle.basis if self.cycle else feed.name,
+            limit="matched loading and elution, closed periodic material and duty recipe",
+            evidence=self.loading_evidence_ids + self.elution_transfer_evidence_ids,
         )
         return assessment, liquor, rates
 
@@ -326,6 +380,10 @@ class AdsorptionIXRoute:
         extra_species = delivery.mol_h.keys() - raw.keys() - {"H2O"}
         return (
             raw.keys() == reference.keys()
+            and all(
+                delivery.component_charge.get(e) == ASSAY_CHARGE.get(e)
+                for e in delivery.mol_h
+            )
             and all(
                 isclose(n, reference[e], rel_tol=0.0, abs_tol=BALANCE_TOL)
                 for e, n in raw.items()
@@ -342,13 +400,38 @@ class AdsorptionIXRoute:
         )
 
     def screen(self, feed):
-        return self._admit(feed, raw_l_h=1.0)[0]
+        return self._assess(feed, raw_l_h=1.0)[0]
 
     def screen_delivery(
         self, feed, delivered, *, upstream_stop=None, upstream_scaling=()
     ):
         """Assess a conditioned brine while retaining the original throughput and losses."""
-        record = delivered.record()
+        return self._delivery(
+            replace(feed, liquid=delivered),
+            upstream_stop=upstream_stop,
+            upstream_scaling=upstream_scaling,
+        )[0]
+
+    def _delivery(self, feed, *, upstream_stop=None, upstream_scaling=()):
+        delivered = feed.liquid
+        preliminary = self.screen(feed.source)
+        original_raw_l_h = RouteAdmission.raw_rate(feed, preliminary)
+        try:
+            record = delivered.record()
+        except ValueError as error:
+            raise MaterialApplicabilityError(
+                preliminary.refusal(
+                    "admit",
+                    str(error),
+                    actual=delivered.component_charge,
+                    units="eq/mol",
+                    basis=delivered.charge_basis,
+                    limit="complete charge ledger",
+                    evidence=preliminary.evidence,
+                    partial_result=feed,
+                    disposition="data_limited",
+                )
+            ) from error
         mol_l = record["mol_l"] or {}
         assay = replace(
             feed.source,
@@ -369,8 +452,9 @@ class AdsorptionIXRoute:
             temperature_c=delivered.temperature_c,
             water_basis=delivered.density_basis,
         )
-        original_raw_l_h = feed.liquid.volume_l_h
-        assessment = self._admit(assay, raw_l_h=original_raw_l_h, delivery=delivered)[0]
+        assessment, liquor, rates = self._assess(
+            assay, raw_l_h=original_raw_l_h, delivery=delivered
+        )
         projection = assessment.projection
         original_water = feed.source.water_kg_per_l
         if projection is not None:
@@ -390,12 +474,15 @@ class AdsorptionIXRoute:
                 + ("Model feed reflects delivered material per original raw litre.",),
             )
         original_li = (
-            feed.liquid.mol_h.get("Li") if feed.source.state("Li") == MEASURED else None
+            feed.closure.reported_mol_l["Li"] * original_raw_l_h
+            if feed.source.state("Li") == MEASURED
+            else None
         )
         delivered_li = delivered.mol_h.get("Li")
-        return replace(
+        assessment = replace(
             assessment,
             projection=projection,
+            closure=feed.closure,
             details=assessment.details
             | {
                 "raw_assay": asdict(feed.source),
@@ -416,17 +503,58 @@ class AdsorptionIXRoute:
             },
         )
 
+        return assessment, liquor, rates
+
+    def admit(self, handoff):
+        """Bind the periodic recipe to the delivered flow and original raw capacity."""
+        assessment, liquor, rates = self._delivery(handoff)
+        assessment.require_admissible()
+        closure = charge_closure(handoff.source)
+        if handoff.closure != closure:
+            raise MaterialApplicabilityError(
+                assessment.refusal(
+                    "admit",
+                    "Raw assay closure differs from source",
+                    actual=handoff.closure,
+                    units="mol/L",
+                    basis="raw assay",
+                    limit=closure,
+                    evidence=assessment.evidence,
+                    partial_result=handoff,
+                )
+            )
+        return RouteAdmission(
+            handoff,
+            assessment,
+            self.cycle,
+            {"collected": self.collected, "duties": asdict(self.duty_recipe)},
+            assessment.evidence,
+            {"liquor": liquor, "rates": rates},
+        )
+
     def project(self, feed):
         assessment = self.screen(feed)
         if assessment.projection is None:
             raise MaterialApplicabilityError(assessment)
         return assessment.projection
 
-    def build(self, model, feed, *, raw_l_h, square=False, square_solver=None):
+    def build(self, model, feed, *, raw_l_h=None, square=False, square_solver=None):
         """Scale hourly material and duties from the evidence-backed cycle."""
-        assessment, liquor, rates = self._admit(feed, raw_l_h=raw_l_h)
-        if assessment.projection is None:
-            raise MaterialApplicabilityError(assessment)
+        if isinstance(feed, RouteAdmission):
+            if raw_l_h is not None:
+                raise ValueError("An admission already specifies raw_l_h")
+            admission = feed
+            admission.require_current(self)
+        else:
+            from prommis.produced_water.produced_water_flowsheet import condition_feed
+
+            self.screen(feed).require_admissible()
+            admission = self.admit(
+                condition_feed(feed, raw_l_h, **self.conditioning_options)
+            )
+        assessment = admission.applicability
+        liquor = admission.accepted_inputs["liquor"]
+        rates = admission.accepted_inputs["rates"]
         factor = rates["cycles_h"]
         mol_h = u.mol / u.hr
         analytes = self.cycle.material_analytes
@@ -454,16 +582,12 @@ class AdsorptionIXRoute:
             name: Purchase(amount * factor * u.kg / u.hr, None, "waste")
             for name, amount in recipe.waste_kg.items()
         }
-        first_fill = {}
-        if self.cycle.sorbent_kg is not None:
-            first_fill["sorbent"] = FirstFill(
-                self.cycle.sorbent_kg * rates["equivalent_beds"], None
-            )
-        bed_volume = {}
-        if self.cycle.bed_l is not None:
-            bed_volume["sorbent_beds"] = (
-                self.cycle.bed_l * rates["equivalent_beds"] / 1000
-            )
+        first_fill = {
+            "sorbent": FirstFill(self.cycle.sorbent_kg * rates["equivalent_beds"], None)
+        }
+        bed_volume = {
+            "sorbent_beds": self.cycle.bed_l * rates["equivalent_beds"] / 1000
+        }
         costing = RecoveryCosting(
             purchases=purchases, first_fill=first_fill, working_volumes_m3=bed_volume
         )

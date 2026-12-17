@@ -18,12 +18,11 @@ from idaes.models.unit_models import Translator as Translator
 
 from prommis.produced_water.process import cleanup_and_evaporation, plant_duties
 from prommis.produced_water.process import strip_and_carbonation as downstream
-from prommis.produced_water.process.liquor_properties import CATION_CHARGES
+from prommis.produced_water.process.liquor_properties import excess_chloride
 from prommis.produced_water.process.routes import (
     MARS_HILL_CAKE_REPLAY,
     CarbonationReference,
     DomainCheck,
-    MaterialApplicabilityError,
     RouteApplicability,
     SideStream,
     validate_return,
@@ -52,17 +51,32 @@ def qualify_liquor(liquor, assumptions, *, evidence=None):
     evidence = evidence or {}
     species = liquor.species_mol_h
     optional = (*cleanup_and_evaporation.HARDNESS, "C", "K")
-    supported = {"Li", "Na", "Cl", "H", *cleanup_and_evaporation.HARDNESS, "C"}
+    supported = {"Li", "Na", "Cl", "H", *cleanup_and_evaporation.HARDNESS}
     missing = {"Li", "Na", "Cl", "H"} - species.keys()
     missing.update(
         e for e in optional if e not in species and e not in liquor.absent_species
     )
-    unknown = tuple(
-        sorted(
-            set(evidence.get("unquantified", ())) | set(liquor.unquantified) | missing
-        )
-    )
+    missing.update(evidence.get("unquantified", ()))
+    missing.update(liquor.unquantified)
+    if not liquor.species_basis:
+        missing.add("species_basis")
     reasons = []
+    refusal = {}
+
+    def refuse(reason, actual, units_label, limit):
+        reasons.append(reason)
+        if not refusal:
+            refusal.update(
+                operation="liquor qualification",
+                reason=reason,
+                actual=actual,
+                units=units_label,
+                basis=liquor.species_basis,
+                limit=limit,
+                evidence=("stoichiometric cleanup",),
+                partial_result=liquor,
+            )
+
     checks = []
     positive = {
         "water": (liquor.water_mol_h, "mol/h"),
@@ -75,65 +89,82 @@ def qualify_liquor(liquor, assumptions, *, evidence=None):
     for name, (amount, unit) in positive.items():
         v = value(amount, exception=False)
         checks.append(DomainCheck(name, v, 0, None, unit, "strictly positive"))
-        if v is None or not math.isfinite(v) or v <= 0:
-            reasons.append(f"invalid_{name}")
+        if v is None:
+            missing.add(name)
+        elif not math.isfinite(v) or v <= 0:
+            refuse(f"invalid_{name}", v, unit, "> 0")
     amounts = {e: value(n, exception=False) for e, n in species.items()}
-    if any(n is None or not math.isfinite(n) or n < 0 for n in amounts.values()):
-        reasons.append("invalid_species_flow")
-    if not missing and not reasons:
+    missing.update(e for e, n in amounts.items() if n is None)
+    if any(n is not None and (not math.isfinite(n) or n < 0) for n in amounts.values()):
+        refuse("invalid_species_flow", amounts, "mol/h", "finite and nonnegative")
+    if not missing.intersection(supported | {"raw_flow"}) and not reasons:
         if amounts["Li"] <= 0:
-            reasons.append("nonpositive_liquid_lithium")
-        equivalents = amounts["Cl"] - sum(
-            charge * amounts.get(e, 0) for e, charge in CATION_CHARGES.items()
-        )
+            refuse("nonpositive_liquid_lithium", amounts["Li"], "mol/h", "> 0")
         raw = value(liquor.raw_l_h)
-        if not math.isclose(
-            equivalents / raw, amounts["H"] / raw, rel_tol=1e-8, abs_tol=1e-12
-        ):
-            reasons.append("free_H_disagrees_with_chloride_minus_metal_equivalents")
+        equivalents = excess_chloride(amounts) / raw
+        free_h = amounts["H"] / raw
+        tolerance = {"rel_tol": 1e-8, "abs_tol": 1e-12}
+        if not math.isclose(equivalents, free_h, **tolerance):
+            refuse(
+                "free_H_disagrees_with_chloride_minus_metal_equivalents",
+                free_h,
+                "mol/raw L",
+                {"excess_chloride": equivalents, **tolerance},
+            )
     unsupported = tuple(
         sorted(
             e
-            for e in species.keys() - (supported - {"C"})
-            if not is_fixed(species[e]) or amounts[e] != 0
+            for e in species.keys() - supported
+            if amounts[e] is not None and (not is_fixed(species[e]) or amounts[e] != 0)
         )
     )
     if unsupported:
-        reasons.append("unsupported_species_without_fixed_zero")
-    if any(amounts.get(e, 0) != 0 for e in set(species) & set(liquor.absent_species)):
-        reasons.append("declared_absent_species_has_flow")
-    if evidence.get("phase", "aqueous") != "aqueous":
-        reasons.append("requires_single_aqueous_liquor")
-    if unknown:
-        reasons.append("unquantified_liquor_inventory")
-    disposition = (
-        "outside_domain"
-        if any(r != "unquantified_liquor_inventory" for r in reasons)
-        else (
-            "data_limited"
-            if unknown or not liquor.species_basis
-            else "exploratory" if evidence.get("nominal_replay") else "inside_domain"
+        refuse(
+            "unsupported_species_without_fixed_zero",
+            {e: amounts[e] for e in unsupported},
+            "mol/h",
+            "fixed zero",
         )
-    )
+    if any(amounts.get(e) not in (None, 0) for e in liquor.absent_species):
+        refuse(
+            "declared_absent_species_has_flow",
+            amounts,
+            "mol/h",
+            "zero for declared absences",
+        )
+    if evidence.get("phase", "aqueous") != "aqueous":
+        refuse("requires_single_aqueous_liquor", evidence["phase"], "phase", "aqueous")
+    unknown = tuple(sorted(missing))
+    disposition = "exploratory" if evidence.get("nominal_replay") else "inside_domain"
+    if reasons:
+        disposition = "outside_domain"
+    elif unknown:
+        disposition = "data_limited"
+    if unknown:
+        refuse(
+            "unquantified_liquor_inventory",
+            unknown,
+            "inventory names",
+            "complete inventory",
+        )
+    details = {
+        "species_basis": liquor.species_basis,
+        "volume_basis": evidence.get("volume_basis", "supplied solution volume"),
+        "water_basis": evidence.get("water_basis", "supplied solvent water"),
+        "species_mol_h": amounts,
+        "declared_absent": liquor.absent_species,
+        "unsupported_species": unsupported,
+    }
     return RouteApplicability(
         "carbonation",
         evidence.get("feed", "supplied liquor"),
         disposition,
-        tuple(reasons),
-        tuple(evidence.get("limitations", ())),
-        tuple(checks),
-        unknown,
-        {},
-        None,
-        None,
-        {
-            "species_basis": liquor.species_basis,
-            "volume_basis": evidence.get("volume_basis", "supplied solution volume"),
-            "water_basis": evidence.get("water_basis", "supplied solvent water"),
-            "species_mol_h": amounts,
-            "declared_absent": liquor.absent_species,
-            "unsupported_species": unsupported,
-        },
+        reasons=tuple(reasons),
+        limitations=tuple(evidence.get("limitations", ())),
+        checks=tuple(checks),
+        missing_analytes=unknown,
+        details=details,
+        **refusal,
     )
 
 
@@ -150,8 +181,7 @@ def connect_liquor_to_carbonation(
 ):
     """Connect qualified hourly liquor to cleanup and the shared carbonate separator."""
     assessment = qualify_liquor(liquor, assumptions, evidence=qualification_evidence)
-    if assessment.disposition not in ("inside_domain", "exploratory"):
-        raise MaterialApplicabilityError(assessment)
+    assessment.require_admissible()
     validate_return(mother_return, mother_return_fraction)
     if not 0 <= cake_moisture < 1:
         raise ValueError("Crude cake moisture must lie in [0, 1)")

@@ -39,10 +39,14 @@ from prommis.precipitate.precipitator import Precipitator
 from prommis.produced_water.extraction import stage
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.liquor_properties import (
-    CATION_CHARGES,
     LIQUOR,
     MASSES,
+    excess_chloride,
     liquor_properties,
+)
+from prommis.produced_water.process.routes import (
+    MaterialApplicabilityError,
+    RouteApplicability,
 )
 
 HARDNESS = ("Mg", "Ca", "Sr")
@@ -142,10 +146,7 @@ def build(fs, assumptions):
     c.concentrator_feed = Arc(source=c.translator.outlet, destination=evaporator.inlet)
 
     strip = c.mixer.strip_liquor_state[0].flow_mol_comp
-    c.unconsumed_hcl_mol = Expression(
-        expr=strip["Cl"]
-        - sum(CATION_CHARGES[e] * strip[e] for e in ("Li", "Na", *HARDNESS))
-    )
+    c.unconsumed_hcl_mol = Expression(expr=excess_chloride(strip))
     c.naoh_mol = Expression(expr=c.unconsumed_hcl_mol + 2 * strip["Mg"])
     c.na2co3_mol = Expression(expr=strip["Ca"] + strip["Sr"])
     # Free acid is neutralized to water; Mg leaves as Mg(OH)2 and Ca/Sr as carbonates.
@@ -243,7 +244,20 @@ def initialize_cleanup_and_evaporation(fs):
         solve_strongly_connected_components(block)
     fraction = fs.cleanup.held_liquor_fraction()
     if not 0 <= fraction < 1:
-        raise ValueError("Cake liquid exceeds available stage liquor")
+        assessment = getattr(
+            fs.model(), "carbonation_applicability", None
+        ) or RouteApplicability("cleanup", "supplied liquor", "inside_domain")
+        raise MaterialApplicabilityError(
+            assessment.refusal(
+                "cleanup",
+                "cake_liquid_exceeds_available_stage_liquor",
+                actual=fraction,
+                units="fraction",
+                basis="held liquid / stage liquor",
+                limit="[0, 1)",
+                evidence=("cleanup slurry balance",),
+            )
+        )
 
 
 def connect_cleanup_and_evaporation(fs, strip_liquor, assumptions):

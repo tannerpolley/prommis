@@ -118,3 +118,37 @@ def electrolyte_properties(engine, problem, derivatives="exact"):
         identity_component=W,
         derivatives=derivatives,
     )
+
+
+def eos_water_saturation_bar(engine, temperature_c, *, block=None):
+    """Project pure water from the flash mixture for a scalar or live pressure."""
+    # pylint: disable=import-error
+    from epcsaft.examples.li_bicarbonate.model import W
+    from epcsaft.idaes import pure_saturation_pressure
+    from epcsaft.idaes._saturation import (
+        PropertyExternalFunction,
+        asl_library,
+        property_asl_record,
+        saturation_parameters,
+    )
+
+    water, _ = saturation_parameters(engine, W)
+    if block is None:
+        result = pure_saturation_pressure(water, temperature_c + 273.15)
+        if not result.available:
+            raise RuntimeError(result.message)
+        return result.pressure_pa / 1e5
+
+    # The pressure selector supplies both T derivatives to the nonlinear solver.
+    u = pe.units
+    active = water.active_parameter_values
+    block.water_psat = PropertyExternalFunction(
+        library=str(asl_library()),
+        function="epcsaft_pure_saturation",
+        units=u.Pa,
+        arg_units=[u.K, *[u.dimensionless] * len(active), None, None],
+    )
+    pressure = block.water_psat(
+        (temperature_c + 273.15) * u.K, *active, property_asl_record(water), "0"
+    )
+    return u.convert(pressure, to_units=u.bar) / u.bar

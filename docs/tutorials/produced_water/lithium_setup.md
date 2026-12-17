@@ -2,6 +2,8 @@
 
 `lithium_produced_water_solvent_extraction-solution.ipynb` walks unit-by-unit through a 24-unit produced-water lithium plant—explicitly marking which units embed live ePC-SAFT equilibria and which use algebraic balances—then solves, costs, and optimizes the flowsheet for a given brine and solvent. Explore sodium grade limits, bleed return, BuPhen pricing, cost uncertainty, and plug-in `BrineFeed` / `SolventSystem` overrides.
 
+The route screen compares solvent extraction with adsorption and ion exchange. The washed MS-2 HBTA/TOPO example uses Reaktoro for softening and stops when the water balance around acid recovery is incomplete. The Mars Hill D2 case continues through finishing and optimization.
+
 The staged API and visualization helpers live in `prommis.produced_water.produced_water_flowsheet`, with supporting models, source data, and fitted parameters under `prommis.produced_water`. Figures under `assets/` provide the reusable flowsheet locators (`plot_flowsheet`), 33-input sensitivity, and engineering cost targets.
 
 ## Environment (64-bit Windows or Linux)
@@ -11,7 +13,7 @@ Public `epcsaft` 0.2.2 packages ship for `linux-64` and `win-64`. On macOS, use 
 Use Python 3.13. Both IDAES paths use `epcsaft` 0.2.2 and `epcsaft-pse` 0.3.0. From a Miniforge prompt in the root of the PrOMMiS Git checkout, run:
 
 ```sh
-conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.2
+conda create -n prommis-lithium -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.2 reaktoro
 conda env config vars set -n prommis-lithium PYTHONUTF8=1
 conda activate prommis-lithium
 pip install -e . "epcsaft-pse==0.3.0" "watertap>=1.8,<1.9" jupyterlab

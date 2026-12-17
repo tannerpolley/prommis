@@ -32,6 +32,7 @@ from prommis.produced_water.finishing.connections import (
 )
 from prommis.produced_water.native_properties import (
     electrolyte_properties,
+    eos_water_saturation_bar,
     set_finishing_state_bounds,
 )
 from prommis.produced_water.process.costing import CARBONATE_KG_MOL
@@ -42,6 +43,7 @@ from prommis.produced_water.process.routes import (
     MaterialApplicabilityError,
     RouteApplicability,
     SideStream,
+    require_optional,
     split_return,
     validate_return,
 )
@@ -59,6 +61,7 @@ from prommis.produced_water.unit_models.carbonate_finishing_units import (
     SolidWasherData,
 )
 
+HOT_EXCESS_BOUNDS = (0.008, 0.85)
 K_FIT = 0.2872902673678629
 V = pe.value
 u = pe.units
@@ -187,14 +190,15 @@ def _check_sodium(source, retained_na, ix_na, bleed_batches):
                 "finishing",
                 source,
                 "outside_domain",
-                (reason,),
-                (),
-                (),
-                (),
-                {},
-                None,
-                None,
-                {
+                reasons=(reason,),
+                operation="finishing",
+                reason=reason,
+                actual=available,
+                units="mol/h",
+                basis="retained cake sodium plus ion-exchange release",
+                limit=f"positive and at least {floor} mol/h",
+                evidence=("sodium balance at minimum bleed",),
+                details={
                     "retained_post_wash_Na_mol_h": retained_na,
                     "ix_released_Na_mol_h": ix_na,
                     "minimum_Na_mol_h": floor,
@@ -203,8 +207,34 @@ def _check_sodium(source, retained_na, ix_na, bleed_batches):
         )
 
 
-def water_saturation_bar(temperature_c):
-    return 10 ** (8.07131 - 1730.63 / (233.426 + temperature_c)) * 0.00133322368
+def water_saturation_bar(
+    temperature_c, *, saturation_model="antoine", engine=None, block=None
+):
+    """Water saturation in bar for the selected hot-flash pressure coordinate."""
+    if saturation_model == "antoine":
+        return 10 ** (8.07131 - 1730.63 / (233.426 + temperature_c)) * 0.00133322368
+    if saturation_model != "eos":
+        raise ValueError(f"Unknown saturation model: {saturation_model}")
+    if engine is None:
+        require_optional("epcsaft")
+        # pylint: disable-next=import-error
+        from epcsaft.examples.li_bicarbonate.model import case
+
+        engine, _ = case(
+            293.15,
+            5e5,
+            interaction=K_FIT,
+            nacl=0.025,
+            kcl=0.0002,
+            extended_temperature=True,
+        )
+    return eos_water_saturation_bar(engine, temperature_c, block=block)
+
+
+def _validate_offset(offset):
+    lo, hi = HOT_EXCESS_BOUNDS
+    if not lo <= offset <= hi:
+        raise ValueError(f"hot_excess_bar must lie in [{lo}, {hi}] bar, got {offset}")
 
 
 def _alias(block, name, target):
@@ -310,6 +340,7 @@ def flashes(
     interaction=K_FIT,
     flash_builder=None,
     *,
+    saturation_model="antoine",
     potassium=True,
     chloride=True,
     flash_start=None,
@@ -345,9 +376,15 @@ def flashes(
         kcl=0.0002 if potassium else 0,
         extended_temperature=True,
     )
+
+    def saturation(temperature, block=None):
+        return water_saturation_bar(
+            temperature, saturation_model=saturation_model, engine=model, block=block
+        )
+
     _, hp = bicarbonate_case(
         363.15,
-        (water_saturation_bar(90) + excess) * 1e5,
+        (saturation(90) + excess) * 1e5,
         interaction=interaction,
         nacl=0.025,
         kcl=0.0002 if potassium else 0,
@@ -371,10 +408,10 @@ def flashes(
     cold.tc = pe.Var(bounds=(15, 30), initialize=start.get("cold_C", 20))
     cold.pc = pe.Var(bounds=(1, 8.1), initialize=start.get("cold_total_bar", 5))
     hot.th = pe.Var(bounds=(80, 95), initialize=start.get("hot_C", 90))
-    hot.excess = pe.Var(
-        bounds=(0.008, 0.85), initialize=start.get("hot_excess_bar", excess)
-    )
-    ph = water_saturation_bar(hot.th) + hot.excess
+    initial_offset = start.get("hot_excess_bar", excess)
+    _validate_offset(initial_offset)
+    hot.excess = pe.Var(bounds=HOT_EXCESS_BOUNDS, initialize=initial_offset)
+    ph = saturation(hot.th, hot) + hot.excess
     for flash_unit, t, p in ((cold, cold.tc, cold.pc), (hot, hot.th, ph)):
         flash_unit.temperature_eq = pe.Constraint(
             expr=flash_unit.temperature == (t + 273.15) * u.K
@@ -556,6 +593,7 @@ def build_model(
     hot_pco2=None,
     *,
     model=None,
+    saturation_model="antoine",
     derivatives="first_order",
     interaction=K_FIT,
     wash_ratio=0.25,
@@ -591,6 +629,7 @@ def build_model(
         hot_pco2=hot_pco2,
         flash_start=flash_start,
         fix_controls=False,
+        saturation_model=saturation_model,
     )
 
 
@@ -604,6 +643,7 @@ def attach_finishing(
     unit_prices=None,
     flash_builder=None,
     derivatives="first_order",
+    saturation_model="antoine",
 ):
     """Attach finishing to an hourly cake inventory and fix its operating controls."""
     settings = settings or FinishingSettings()
@@ -616,6 +656,7 @@ def attach_finishing(
         unit_prices,
         bleed_return=bleed_return,
         bleed_return_fraction=bleed_return_fraction,
+        saturation_model=saturation_model,
     )
 
 
@@ -631,9 +672,11 @@ def _build_finishing(
     hot_pco2=None,
     flash_start=None,
     fix_controls=True,
+    saturation_model="antoine",
     bleed_return=None,
     bleed_return_fraction=0.0,
 ):
+    _validate_offset(settings.hot_excess_bar)
     retained_water = _qualify_cake(cake_state, settings)
     if derivatives not in ("first_order", "exact"):
         raise ValueError(f"Unsupported finishing derivative mode {derivatives!r}")
@@ -666,6 +709,7 @@ def _build_finishing(
     m = finishing_flowsheet(model)
     m.finishing_cake = cake_state
     m.finishing_derivatives = derivatives
+    m.saturation_model = saturation_model
     fs = m.fs
     c, r, vc, vh, gas, water, ph, pp = flashes(
         fs,
@@ -673,6 +717,7 @@ def _build_finishing(
         derivatives,
         interaction,
         flash_builder,
+        saturation_model=saturation_model,
         potassium=retained_water * V(mother["K"]) > 0,
         chloride=retained_water * V(mother["Cl"]) > 0,
         flash_start=flash_start,
@@ -1180,6 +1225,7 @@ def check_finishing_salts(model):
     from epcsaft.examples.li_bicarbonate.model import CL, K
 
     fs = model.fs
+    _validate_offset(V(fs.decarbonation.excess))
     cake = model.finishing_cake
     retained = (1 - V(fs.hot_wash.displacement)) * V(cake.entrained_water_kg_h)
     species = fs.bicarbonation.feed_mol_comp
@@ -1198,8 +1244,42 @@ def check_finishing_salts(model):
     _check_sodium(cake.source, retained * V(cake.mother_mol_kg.get("Na", 0)), ix_na, 0)
 
 
+def _solve_cyipopt(model, options, logfile):
+    """Use the equilibrium-aware PyNumero reader for exact second derivatives."""
+    # pylint: disable=import-error
+    from epcsaft.pynumero import EquilibriumPyomoNLP
+    from epcsaft_pse.properties import ConservedEquilibriumStateData
+    from epcsaft_pse.solver import get_coupled_cyipopt_solver
+
+    first = model.finishing_derivatives == "first_order"
+    for state in model.block_data_objects(active=True):
+        if (
+            isinstance(state, ConservedEquilibriumStateData)
+            and state.config.has_phase_equilibrium
+        ):
+            if state.params.config.derivatives != model.finishing_derivatives:
+                raise ValueError(f"Mixed derivative orders at {state.name}")
+    options = {k.removeprefix("OF_"): v for k, v in options.items()}
+    if options["hessian_approximation"] != ("limited-memory" if first else "exact"):
+        raise ValueError("Hessian approximation conflicts with callback derivatives")
+    options.update(acceptable_iter=0, bound_relax_factor=0.0)
+    solver = get_coupled_cyipopt_solver(
+        model, limited_memory=first, solver_options=options
+    )
+    result, nlp = solver.solve(
+        model,
+        return_nlp=True,
+        options={"output_file": str(logfile), "file_print_level": 5},
+    )
+    if isinstance(nlp, EquilibriumPyomoNLP) == first:
+        raise RuntimeError("Unexpected coupled equilibrium NLP reader")
+    return result
+
+
 def solve_model(m, *, solver=None, solver_options=None):
     """Solve finishing with Hessian settings compatible with its flash callbacks."""
+    if solver == "cyipopt":
+        require_optional("cyipopt")
     check_finishing_salts(m)
     mode = m.finishing_derivatives
     options = dict(
@@ -1212,9 +1292,30 @@ def solve_model(m, *, solver=None, solver_options=None):
         bound_relax_factor=0,
         max_iter=300,
         hessian_approximation="limited-memory" if mode == "first_order" else "exact",
-    ) | (solver_options or {})
+    )
     dof = degrees_of_freedom(m)
-    if dof > 0 and isinstance(m.fs.bicarbonation, ReactiveElectrolyteFlash):
+    integrated = hasattr(m, "upstream_cake")
+    if integrated:
+        options = dict(
+            tol=1e-8,
+            max_iter=180,
+            bound_push=1e-11,
+            bound_frac=1e-11,
+            mu_init=1e-8,
+            linear_solver="mumps",
+            bound_relax_factor=0,
+            hessian_approximation="exact",
+            OF_acceptable_constr_viol_tol=1e-10,
+            **m.ipopt_scaling,
+        )
+        if dof == 0:
+            options.update(tol=1e-10, constr_viol_tol=1e-10, OF_acceptable_iter=0)
+    options.update(solver_options or {})
+    if (
+        not integrated
+        and dof > 0
+        and isinstance(m.fs.bicarbonation, ReactiveElectrolyteFlash)
+    ):
         options.setdefault("nlp_scaling_method", "user-scaling")
     if dof == 0:
         # A fixed-recipe seed must satisfy the balance tolerance on an acceptable exit.
@@ -1223,23 +1324,41 @@ def solve_model(m, *, solver=None, solver_options=None):
         raise ValueError(
             "First-order finishing callbacks require a limited-memory Hessian"
         )
-    solver = (
-        pe.SolverFactory(solver or "ipopt")
-        if solver is None or isinstance(solver, str)
-        else solver
-    )
-    # Presolve fixed payroll, zero revenue and other constant accounts. Leaving
-    # equalities on their active zero bounds makes their multipliers nonunique.
-    pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
-        m.fs.finishing_costing
-    )
+    if not integrated:
+        # Presolve fixed payroll, zero revenue and other constant accounts.
+        pe.TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
+            m.fs.finishing_costing
+        )
     with TemporaryDirectory() as scratch:
         logfile = Path(scratch) / "ipopt.log"
-        result = solver.solve(m, logfile=str(logfile), options=options)
+        if solver == "cyipopt":
+            result = _solve_cyipopt(m, options, logfile)
+        else:
+            if solver is None or isinstance(solver, str):
+                solver = pe.SolverFactory(solver or "ipopt")
+            result = solver.solve(m, logfile=str(logfile), options=options)
         log = logfile.read_text()
         if not pe.check_optimal_termination(result):
             raise RuntimeError(log[-5000:])
-    return m.report_solution(log)
+    if integrated:
+        from prommis.produced_water.process.strip_and_carbonation import (
+            check_carbonation_solution,
+        )
+
+        check_carbonation_solution(m.fs)
+    row, costs, diagnostics = m.report_solution(log)
+    if solver == "cyipopt":
+        count = re.search(
+            r"Number of Lagrangian Hessian evaluations[. ]*[:=]\s*(\d+)", log
+        )
+        diagnostics["hessian_evaluations"] = int(count[1])
+        if (
+            mode == "exact"
+            and diagnostics["ipopt_iterations"]
+            and not diagnostics["hessian_evaluations"]
+        ):
+            raise RuntimeError("No Hessians evaluated during exact solve")
+    return row, costs, diagnostics
 
 
 def failed_checks(row, d):
