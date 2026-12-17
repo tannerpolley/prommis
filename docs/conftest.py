@@ -32,9 +32,11 @@ def pytest_collection_modifyitems(items: List[pytest.Item]):
             item.add_marker("tutorial")
             if item.path.stem.endswith("-solution"):
                 item.add_marker("solution")
-            if "produced_water" in item.path.parts and not has_epcsaft:
+            if (
+                "produced_water" in item.path.parts or "zn_d2ehpa" in item.path.parts
+            ) and not has_epcsaft:
                 item.add_marker(
                     pytest.mark.skip(
-                        reason="Requires optional epcsaft and epcsaft-pse packages (see lithium_setup.md)"
+                        reason="Requires optional epcsaft and epcsaft-pse packages"
                     )
                 )
