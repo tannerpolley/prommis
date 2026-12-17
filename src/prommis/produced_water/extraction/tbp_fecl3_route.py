@@ -843,3 +843,40 @@ def _side_streams(flows):
         )
     sides["solids"] = SideStream("solid", flows["solids"], mol_h)
     return sides
+
+
+def pfd_declarations():
+    """Return unit, internal organic connection, and boundary port specs for TBP."""
+    units = {
+        f"fs.tbp.{name}": ("SolventExtraction", "PrOMMiS") for name in stages.SECTIONS
+    }
+    connections = {
+        "organic_extraction_to_scrub": (
+            "fs.tbp.extraction.organic_outlet",
+            "fs.tbp.scrub.organic_inlet",
+        ),
+        "organic_scrub_to_strip": (
+            "fs.tbp.scrub.organic_outlet",
+            "fs.tbp.strip.organic_inlet",
+        ),
+        "organic_strip_to_regeneration": (
+            "fs.tbp.strip.organic_outlet",
+            "fs.tbp.regeneration.organic_inlet",
+        ),
+        "organic_recycle": (
+            "fs.tbp.regeneration.organic_outlet",
+            "fs.tbp.extraction.organic_inlet",
+        ),
+    }
+    boundary_ports = {
+        "fs.tbp.extraction.aqueous_inlet": "Conditioned feed + FeCl3",
+        "fs.tbp.extraction.aqueous_outlet": "Raffinate",
+        "fs.tbp.scrub.aqueous_inlet": "Scrub wash",
+        "fs.tbp.scrub.aqueous_outlet": "Scrub bleed / return",
+        "fs.tbp.strip.aqueous_inlet": "Strip HCl",
+        "fs.tbp.strip.aqueous_outlet": "Strip liquor",
+        "fs.tbp.regeneration.aqueous_inlet": "Regenerant",
+        "fs.tbp.regeneration.aqueous_outlet": "Spent regeneration + solids",
+        "fs.tbp.liquor_port": "Downstream liquor handoff",
+    }
+    return units, connections, boundary_ports
