@@ -420,8 +420,10 @@ def _check_drawn_geometry(ax, streams):
 
 
 @pytest.mark.component
-def test_pfd_unit_and_arc_parity(monkeypatch):
-    _require_finishing_engine()
+@pytest.mark.parametrize(
+    ("route", "bleed"), [("d2", False), ("d2", True), ("hbta", False)]
+)
+def test_pfd_unit_and_arc_parity(route, bleed):
     matplotlib = pytest.importorskip("matplotlib")
     matplotlib.use("Agg")
     from pyomo.network import Arc, Port
@@ -430,28 +432,55 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
 
     from prommis.produced_water import native_flowsheet, plotting
 
-    fallback_units = {}
-    reporting_ports = _REPORTING_PORTS
-    solid_port = "fs.carbonation.reactor.sol_outlet"
-    if not native_flowsheet.SUPPORTED:
-        fallback_units = {
-            "fs.carbonation.reactor": "Precipitator",
-            "fs.bicarbonation": "ReactiveElectrolyteFlash",
-            "fs.decarbonation": "ReactiveElectrolyteFlash",
-            "fs.economizer": "SensibleEconomizer",
-        }
-        reporting_ports = reporting_ports | {
-            "fs.bicarbonation.solid_outlet",
-            "fs.bicarbonation.vapor_outlet",
-            "fs.decarbonation.liquid_outlet",
-            "fs.decarbonation.solid_outlet",
-            "fs.decarbonation.vapor_outlet",
-        }
-        solid_port = "fs.carbonation.reactor.precipitate_outlet"
+    native = native_flowsheet.SUPPORTED
+    registry, declarations = plotting.pfd_declarations(
+        route, native=native, show_bleed_return=bleed
+    )
+    if route == "hbta":
+        for package in ("epcsaft", "reaktoro", "watertap"):
+            pytest.importorskip(package)
+        if not pe.SolverFactory("ipopt").available(exception_flag=False):
+            pytest.skip("IPOPT is required for the HBTA cascade")
+        from prommis.produced_water.extraction import hbta_topo_route as hbta
 
-    monkeypatch.setenv("OMP_NUM_THREADS", "1")
-    model = plant.build()
-    registry = plotting.PFD_UNIT_REGISTRY
+        model = pe.ConcreteModel()
+        hbta.HBTATOPORoute(replay=hbta.REPLAY).build(
+            model,
+            plant.BrineFeed.from_site("MS2"),
+            raw_l_h=1234.5,
+            unit_prices={"TOPO": 200.0, "softening_sludge": 0.10},
+        )
+        assert model.softening["wet_sludge_kg"] > 0
+        assert set(registry) & set(plotting.PFD_UNIT_REGISTRY) == {"fs.extraction"}
+        assert declarations["recovery_liquor"].ports == (
+            model.fs.strip_liquid.outlet.name,
+        )
+        assert declarations["recovery_liquor"].dst is None
+        reporting_ports = set()
+        portless = {}
+        closed = {}
+        counts = (5, 3, 2)
+    else:
+        _require_finishing_engine()
+        model = plant.build(bleed_return="carbonation" if bleed else "none")
+        counts = (24, 28, 17 if native else 13)
+        reporting_ports = _REPORTING_PORTS
+        if not native:
+            reporting_ports = reporting_ports | {
+                "fs.bicarbonation.solid_outlet",
+                "fs.bicarbonation.vapor_outlet",
+                "fs.decarbonation.liquid_outlet",
+                "fs.decarbonation.solid_outlet",
+                "fs.decarbonation.vapor_outlet",
+            }
+        closed = dict(_BLEED_RETURN_PORTS)
+        portless = dict(_PORTLESS_STREAMS)
+        if bleed:
+            closed.pop("fs.carbonation.mixer.bleed_return")
+            assert declarations["bleed_return"].ports == (
+                "fs.carbonation.mixer.bleed_return",
+            )
+            portless["bleed_co2"] = portless.pop("finishing_purge")
 
     def owning_unit(block):
         while block is not None and block.name not in registry:
@@ -462,43 +491,35 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
     units = {r["Unit model"]: r for r in plant.unit_inventory(model)}
     assert set(units) == set(registry)
     for name, unit in units.items():
-        expected = (
-            (fallback_units[name], "PrOMMiS")
-            if name in fallback_units
-            else (registry[name].cls, registry[name].library)
-        )
-        assert (unit["Class"], unit["Library"]) == expected, name
-    # Starred cards identify PrOMMiS unit models in the native diagram.
-    assert {p for p, u in registry.items() if u.new_unit} == {
-        name
-        for name in units.keys() - fallback_units.keys()
-        if any(
+        spec = registry[name]
+        assert (unit["Class"], unit["Library"]) == (spec.cls, spec.library), name
+        assert spec.new_unit == any(
             c.__module__.startswith("prommis.produced_water.unit_models.")
             for c in type(model.find_component(name)).__mro__
-        )
-    }
+        ), name
 
     arcs = {
         a.name: a
         for a in model.fs.component_data_objects(Arc, descend_into=True, active=None)
     }
-    streams = {k: s for k, s in plotting.PFD_STREAMS.items() if s.arc}
+    streams = {k: s for k, s in declarations.items() if s.arc}
+    assert (
+        len(units),
+        len(arcs),
+        sum(u.library == "IDAES" for u in registry.values()),
+    ) == counts
     assert set(arcs) == set(streams)
     for name, arc in arcs.items():
         for port, drawn in (
             (arc.source, streams[name].src),
             (arc.destination, streams[name].dst),
         ):
-            # Flowsheet-level boundary ports (fs.crude_cake) have no owning unit.
-            assert owning_unit(port.parent_block()) in (drawn, None), name
-            assert drawn in registry, name
-    # fs.crude_cake restates the Carbonator precipitate.
-    assert streams["fs.crude_feed"].src == "fs.carbonation.reactor"
-    assert (
-        registry["fs.carbonation.reactor"].cls,
-        registry["fs.carbonation.reactor"].library,
-    ) == ("Flash", "IDAES")
-    assert arcs["fs.crude_feed"].source is model.fs.crude_cake
+            owner = owning_unit(port.parent_block())
+            if name == "fs.crude_feed" and port is arc.source:
+                # The flowsheet port restates the carbonation precipitate.
+                assert port is model.fs.crude_cake
+                owner = "fs.carbonation.reactor"
+            assert owner == drawn and drawn in registry, name
 
     # Every unit port that no Arc reaches is drawn as a boundary or linked stream.
     ports = {
@@ -514,33 +535,32 @@ def test_pfd_unit_and_arc_parity(monkeypatch):
         for name, port in ports.items()
         if not any(_port_data(port) <= data for data in joined)
     }
-    carried = {p: s for s in plotting.PFD_STREAMS.values() for p in s.ports}
-    carried[solid_port] = carried.pop("fs.carbonation.reactor.sol_outlet")
-    assert open_ports - reporting_ports == set(carried) | set(_BLEED_RETURN_PORTS)
-    # pylint: disable-next=protected-access
-    with_bleed = {p: s.key for s in plotting._streams(True) for p in s.ports}
-    for name, key in _BLEED_RETURN_PORTS.items():
+    carried = {p: s for s in declarations.values() for p in s.ports}
+    assert open_ports - reporting_ports == set(carried) | set(closed)
+    for name in closed:
         port = ports[name]
         assert all(
             v.fixed and v.value == 0 for v in port.vars["flow_mol_comp"].values()
         )
-        assert name not in carried and with_bleed.get(name) == key, name
+        assert name not in carried
     for name, stream in carried.items():
         assert owning_unit(ports[name].parent_block()) in (stream.src, stream.dst), name
     assert {
-        k: (s.src, s.dst)
-        for k, s in plotting.PFD_STREAMS.items()
-        if not s.arc and not s.ports
-    } == _PORTLESS_STREAMS
+        k: (s.src, s.dst) for k, s in declarations.items() if not s.arc and not s.ports
+    } == portless
 
-    for bleed in (False, True):
-        fig, ax = plotting.plot_flowsheet(show_bleed_return=bleed, show=False)
-        # pylint: disable-next=protected-access
-        expected = {s.key: s for s in plotting._streams(bleed)}
-        drawn = {a.get_gid() for a in [*ax.patches, *ax.lines]} - {None}
-        assert drawn == set(registry) | set(expected)
-        _check_drawn_geometry(ax, expected)
-        plt.close(fig)
+    fig, ax = plotting.plot_flowsheet(
+        model=model if route == "hbta" else None,
+        native=native,
+        show_bleed_return=bleed,
+        show=False,
+    )
+    drawn = {a.get_gid() for a in [*ax.patches, *ax.lines]} - {None}
+    assert drawn == set(registry) | set(declarations)
+    captions = {text.get_text() for text in ax.texts}
+    assert {u.cls for u in registry.values()} <= captions
+    _check_drawn_geometry(ax, declarations)
+    plt.close(fig)
 
 
 @pytest.mark.component
