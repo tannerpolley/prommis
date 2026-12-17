@@ -9,6 +9,7 @@
 import math
 import subprocess
 import sys
+from copy import deepcopy
 from dataclasses import replace
 
 from pyomo.environ import (
@@ -27,19 +28,27 @@ from idaes.models.unit_models import Translator
 import pytest
 
 from prommis.produced_water.extraction import hbta_topo_route as hbta
-from prommis.produced_water.process.plant_duties import UTILITY_UNITS, value_unit
+from prommis.produced_water.process.plant_duties import (
+    UTILITY_UNITS,
+    conditioning_purchases,
+    merge_purchases,
+    value_unit,
+)
 from prommis.produced_water.process.routes import MaterialApplicabilityError
 from prommis.produced_water.process.waters import WATER_MOLAR_MASS_KG, BrineFeed
 from prommis.produced_water.process.whole_process import qualify_liquor
+from prommis.produced_water.produced_water_flowsheet import build_upstream
 
 
 @pytest.mark.unit
 def test_screen_keeps_actual_and_nominal_water():
     feed = BrineFeed.from_site("MS2")
+    assert hbta.HBTATOPORoute().screen(feed).disposition == "data_limited"
     route = hbta.HBTATOPORoute(replay=hbta.REPLAY)
     assessment = route.screen(feed)
     assert assessment.disposition == "exploratory"
     projection = route.project(feed)
+    assert assessment.details["projection_basis"] == "retained washed reference"
     assert projection.feed_mol_l["Li"] == pytest.approx(168 / 6941)
     assert projection.feed_water_mol_l == pytest.approx(0.905 / WATER_MOLAR_MASS_KG)
     assert projection.conditioning["conditioned"]["Sr"] > 0
@@ -51,7 +60,18 @@ def test_screen_keeps_actual_and_nominal_water():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("case", ("hardness", "water", "assay", "stages"))
+@pytest.mark.parametrize(
+    "case",
+    (
+        "hardness",
+        "water",
+        "assay",
+        "stages",
+        "moisture",
+        "wash_volumes",
+        "soda_multiple",
+    ),
+)
 def test_blockers_precede_equilibrium_and_conditioning(case, monkeypatch):
     feed = BrineFeed.from_site("MS2")
     recipe = hbta.REFERENCE_RECIPE
@@ -64,7 +84,7 @@ def test_blockers_precede_equilibrium_and_conditioning(case, monkeypatch):
     elif case == "assay":
         feed = replace(feed, ions_mg_l=dict(feed.ions_mg_l, Li=169))
     else:
-        recipe = replace(recipe, stages=4)
+        recipe = replace(recipe, **{case: 4})
     route = hbta.HBTATOPORoute(replay=hbta.REPLAY, recipe=recipe)
 
     def unexpected(*_args, **_kwargs):
@@ -129,9 +149,30 @@ else:
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("ratio", (0.719, 0.72, 0.721))
+def test_post_solve_loading_limit(ratio):
+    route = hbta.HBTATOPORoute(replay=hbta.REPLAY)
+    assessment = route.screen(BrineFeed.from_site("MS2"))
+    # TOPO limits the formulated pair. The loaded outlet alone would pass.
+    stages = {1: 0.0212, 2: ratio * 0.1, 3: 0.012}
+    if ratio > 0.72:
+        with pytest.raises(MaterialApplicabilityError) as error:
+            hbta.check_loading(assessment, stages, 0.2, 0.1)
+        result = error.value.applicability
+        assert result.disposition == "outside_domain"
+        assert result.partial_result == stages
+    else:
+        result = hbta.check_loading(assessment, stages, 0.2, 0.1)
+        assert result.disposition == "exploratory"
+    assert result.details["controlling_stage"] == 2
+    assert result.details["stage_li_per_pair"][2] == pytest.approx(ratio)
+    assert result.checks[-1].upper == pytest.approx(0.072)
+
+
 @pytest.mark.component
 @pytest.mark.parametrize("fraction", (0.0, 0.4))
-def test_live_cascade_and_public_handoff(fraction):
+def test_live_cascade_and_public_handoff(fraction, record_property):
     for package in ("epcsaft", "reaktoro", "watertap"):
         pytest.importorskip(package)
     if not SolverFactory("ipopt").available(exception_flag=False):
@@ -144,27 +185,50 @@ def test_live_cascade_and_public_handoff(fraction):
         "receiving_use": "industrial reuse",
         "quality_evidence": "receiving-use assay",
     }
-    recovery = route.build(
-        model,
-        BrineFeed.from_site("MS2"),
-        raw_l_h=raw_l_h,
-        unit_prices={"TOPO": 200.0, "softening_sludge": 0.10},
-        **(
-            dict(
-                qualification=qualification,
-                period_h=8.0,
-                requested_offtake_m3=5.0,
-                unit_value_usd_m3=2.50,
-                host_paid=True,
-            )
-            if fraction
-            else {}
-        ),
-    )
+    feed = BrineFeed.from_site("MS2")
+    prices = {"TOPO": 200.0, "softening_sludge": 0.10}
     if fraction:
+        with pytest.raises(MaterialApplicabilityError) as error:
+            build_upstream(
+                model,
+                brine=feed,
+                route=route,
+                capacity_m3_h=raw_l_h / 1000,
+                conditioning_options=dict(
+                    qualification=qualification,
+                    period_h=8.0,
+                    requested_offtake_m3=5.0,
+                    unit_value_usd_m3=2.50,
+                    host_paid=True,
+                ),
+                objective_inputs={"unit_prices": prices},
+            )
+        assert error.value.applicability.disposition == "data_limited"
+        assert error.value.applicability.missing_analytes == ("recovered_acid_water",)
+        recovery = model.recovery
+        handoff = model.feed_handoff
         _assert_qualified_host_reuse(model.water_service, qualification)
+        assert conditioning_purchases(handoff) == ({}, 0.0)
     else:
-        _assert_plant_accounts(recovery, model.water_service)
+        recovery = route.build(model, feed, raw_l_h=raw_l_h, unit_prices=prices)
+        _assert_plant_accounts(recovery, model.feed_handoff)
+        _assert_washed_admission(route, model.feed_handoff)
+    assert recovery.applicability.disposition == "exploratory"
+    details = recovery.applicability.details
+    assert details["solvent_makeup_economics"] == "data_limited"
+    with pytest.raises(
+        MaterialApplicabilityError, match="Incomplete solvent loss"
+    ) as error:
+        recovery.initialize()
+    assert error.value.applicability.disposition == "data_limited"
+    assert details["projection_basis"] == "live washed extraction feed"
+    assert details["stage_li_per_pair"][1] == pytest.approx(0.212, abs=0.0005)
+    assert abs(details["washed_charge_eq_per_raw_l"]) <= 1e-9
+    assert abs(details["extraction_charge_change_eq_per_raw_l"]) <= 1e-12
+    assert max(model.hbta_stage_balance_mol_per_raw_l.values()) <= 1e-9
+    assert model.softening["wet_sludge_kg"] == pytest.approx(0.30257, abs=5e-6)
+    assert not {"sludge", "softening_wash_water"} & recovery.duties.keys()
+    assert not any(k.startswith("softening_") for k in recovery.costing.purchases)
     assert_units_consistent(model)
     fs = model.fs.hbta_recovery
     assert value(fs.li_extraction_fraction) == pytest.approx(
@@ -175,8 +239,25 @@ def test_live_cascade_and_public_handoff(fraction):
     )
     assert max(model.hbta_stage_errors_mol_l.values()) <= 1e-9
 
+    for name, result in {
+        "li_extraction_fraction": value(fs.li_extraction_fraction),
+        "hbta_loss_fraction": value(fs.hbta_dissolved_loss_fraction),
+        "stage_balance_mol_raw_l": model.hbta_stage_balance_mol_per_raw_l,
+        "stage_species_error_mol_l": model.hbta_stage_errors_mol_l,
+        "charge_change_eq_raw_l": details["extraction_charge_change_eq_per_raw_l"],
+        "charge_eq_raw_l": details["washed_charge_eq_per_raw_l"],
+        "li_per_pair": details["stage_li_per_pair"],
+        "treatment_kg": model.water_service["gross_treatment_kg"],
+        "treatment_usd": model.water_service["gross_treatment_usd"],
+        "wash_water_mol": model.water_service["wash_water_mol"],
+    }.items():
+        record_property(name, result)
     liquor = recovery.liquor
     assert liquor.raw_l_h == raw_l_h
+    assert liquor.unquantified == ("recovered_acid_water",)
+    assert value(
+        recovery.duties["strip_gross_hcl"].quantity
+    ) / raw_l_h == pytest.approx(0.25381 * (1 - fraction), abs=5e-6)
     assert (liquor.temperature_k, liquor.pressure_pa) == (298.15, 101325.0)
     for e, expected in {
         "H": 0.02308,
@@ -223,6 +304,17 @@ def test_live_cascade_and_public_handoff(fraction):
     assert loaded_li == pytest.approx(
         value(strip["Li"] + scrub["Li"] + regeneration["Li"]), rel=1e-12
     )
+    assert value(liquor.species_mol_h["Li"]) == pytest.approx(
+        0.855 * loaded_li, rel=1e-12
+    )
+    saponified = value(recovery.duties["saponification_naoh"].quantity)
+    assert saponified == pytest.approx(
+        raw_l_h * (1 - fraction) * 1.0152302490599412 * 0.07
+    )
+    assert value(regeneration["reaction_water"]) == pytest.approx(saponified)
+    assert loaded_li / raw_l_h == pytest.approx(
+        (1 - fraction) * 0.022471770968697066 * 0.95761003
+    )
     result = qualify_liquor(liquor, {"concentrate_li_mol_kg": 1})
     assert result.disposition == "data_limited"
     assert result.missing_analytes == ("recovered_acid_water",)
@@ -233,10 +325,6 @@ def test_live_cascade_and_public_handoff(fraction):
             model.water_allocation["sx"]["aqueous_mol"][e], rel=1e-15, abs=0
         )
     if fraction:
-        assert not any(k.startswith("softening_") for k in recovery.costing.purchases)
-        assert value(recovery.duties["sludge"].quantity) == pytest.approx(
-            373.522, rel=1e-5
-        )
         assert value(recovery.duties["fresh_water"].quantity) == pytest.approx(
             0.075198, rel=1e-5
         )
@@ -258,8 +346,47 @@ def _assert_qualified_host_reuse(service, qualification):
     )
 
 
-def _assert_plant_accounts(recovery, service):
-    purchases = recovery.costing.purchases
+def _assert_washed_admission(route, handoff):
+    liquid = handoff.liquid
+    for e, expected in {
+        "Ca": 8.386552325492568e-7,
+        "Mg": 1.196393701725285e-6,
+        "Li": 0.022471770968697066,
+        "Na": 5.006572604204833,
+    }.items():
+        assert liquid.mol_h[e] / handoff.raw_l_h == pytest.approx(
+            expected, abs=1e-9, rel=0
+        )
+    for changed in (
+        replace(liquid, mol_h=liquid.mol_h | {"Ca": liquid.mol_h["Ca"] + 1e-5}),
+        replace(liquid, component_charge=liquid.component_charge | {"C": 0}),
+        replace(liquid, volume_l_h=liquid.volume_l_h + 0.01),
+        replace(liquid, carbonate=replace(liquid.carbonate, ph=5.78)),
+        replace(liquid, solvent_water_mol_h=liquid.solvent_water_mol_h + 0.1),
+    ):
+        with pytest.raises(MaterialApplicabilityError) as error:
+            route.admit(replace(handoff, liquid=changed))
+        assert error.value.applicability.disposition == "outside_domain"
+    missing = replace(liquid, solvent_water_mol_h=None)
+    with pytest.raises(MaterialApplicabilityError) as error:
+        route.admit(replace(handoff, liquid=missing))
+    assert error.value.applicability.disposition == "data_limited"
+    changed = deepcopy(handoff)
+    changed.treatment_accounts["washed"]["reagent_mol"]["Na2CO3"] += 1e-6
+    with pytest.raises(MaterialApplicabilityError, match="Na2CO3"):
+        route.admit(changed)
+    admission = route.admit(handoff)
+    with pytest.raises(MaterialApplicabilityError, match="stale"):
+        route.build(ConcreteModel(), replace(admission, accepted_inputs={}))
+
+
+def _assert_plant_accounts(recovery, handoff):
+    service = handoff.treatment_accounts["water_service"]
+    conditioning, wash = conditioning_purchases(handoff)
+    assert wash == pytest.approx(
+        1234.5 * 10.748955329131519 * WATER_MOLAR_MASS_KG / 1000
+    )
+    purchases = merge_purchases(conditioning, recovery.costing.purchases, {})
     assert purchases.keys() == {
         "HBTA",
         "TOPO",
@@ -310,7 +437,7 @@ def _assert_plant_accounts(recovery, service):
     assert utilities["power"] > 0
     assert utilities["heat"] == 0
     assert utilities["fresh_water"] == pytest.approx(
-        1234.5 * (0.101523 + 10.748955329131519 * WATER_MOLAR_MASS_KG) / 1000,
+        1234.5 * 0.101523 / 1000,
         rel=1e-5,
     )
 

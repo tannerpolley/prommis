@@ -240,6 +240,8 @@ def chloride_fixture(*, acid=0.01, hardness=True, collected_na=0.09, incoming_c=
             cycle=cycle,
             matched_feed=feed,
             duty_recipe=DUTIES,
+            loading_evidence_ids=("synthetic-chloride/loading",),
+            elution_transfer_evidence_ids=("synthetic-chloride/elution-transfer",),
             limitations=("Synthetic material verification only",),
         ),
         feed,
@@ -626,6 +628,102 @@ def test_site_transfer_refused_with_retained_assay(site, lithium):
     )
 
 
+# USGS PWGD v3 IDUSGS rows outside the packaged assay subset. Ion and TDS
+# concentrations are in mg/L. Preserve missing reports, including all DIC.
+_ADDITIONAL_ASSAYS = """IDUSGS,Li,Na,K,Ca,Mg,Sr,Ba,Cl,Br,SO4,HCO3,SG,TDS,PH,TEMP
+20492,90.1,98647,7150,24400,1770,1820,,203814,770,260,,1.212,338868,5.16,213.8
+1005,208,52800,270,25000,1890,7700,22400,146000,1070,,,1.166,258000,,
+1568,93,20900,144,4360,293,1090,1340,43300,261,,,1.051,74600,7,
+1570,202,41100,274,14800,875,3710,5070,102000,697,49.4,,1.11,169000,6.4,
+103144,56,21404,1415,3868,195,112,,40816,60,1992,205,1.049,70255,6.6,80
+45101,61,75370,8000,40980,1720,2561,9,203075,1878,177,,1.222,334629,2,80
+115047,100.13,45341,818,10519,862,5640,1052,96624,1323,,,1.078,118048,,
+"""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "site",
+    (
+        "45903",
+        "17258",
+        "BR-2",
+        "MS-2",
+        "164",
+        "DM-5",
+        "115557",
+        "1005",
+        "1570",
+        "115047",
+        "1568",
+        "20492",
+        "45101",
+        "103144",
+    ),
+)
+@pytest.mark.parametrize(
+    "formulation", ("pan2024_al_ldh", "tian2022_hmo", "seip2021_hmo2", "jang2018_hto")
+)
+def test_site_formulation_requires_both_transfer_records(
+    site, formulation, tmp_path, monkeypatch
+):
+    extra = tmp_path / "additional_assays.csv"
+    extra.write_text(_ADDITIONAL_ASSAYS, encoding="utf-8")
+    supplemental = (str(extra), *waters.TABLES[1][1:])
+    monkeypatch.setattr(waters, "TABLES", (*waters.TABLES, supplemental))
+    feed = waters.BrineFeed.from_site(site)
+    result = assert_refused(
+        AdsorptionIXRoute(formulation_id=formulation), feed, "data_limited"
+    )
+    assert result.details["formulation_id"] == formulation
+    assert set(TRANSFER_GAPS) <= set(result.reasons)
+    assert not result.details["loading_evidence_released"]
+    assert not result.details["elution_transfer_evidence_released"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("loading", (False, True))
+@pytest.mark.parametrize("elution", (False, True))
+def test_separate_evidence_release_requires_matched_assay(loading, elution):
+    route, feed = chloride_fixture()
+    route = replace(
+        route,
+        loading_evidence_ids=route.loading_evidence_ids if loading else (),
+        elution_transfer_evidence_ids=(
+            route.elution_transfer_evidence_ids if elution else ()
+        ),
+    )
+    result = route.screen(feed)
+    assert result.details["loading_evidence_released"] is loading
+    assert result.details["elution_transfer_evidence_released"] is elution
+    assert result.disposition == (
+        "exploratory" if loading and elution else "data_limited"
+    )
+    assert (TRANSFER_GAPS[0] in result.reasons) is not loading
+    assert (TRANSFER_GAPS[1] in result.reasons) is not elution
+    changed = route.screen(replace(feed, ph=5.0))
+    assert set(TRANSFER_GAPS) <= set(changed.reasons)
+    assert changed.disposition == "data_limited"
+
+
+@pytest.mark.unit
+def test_periodic_cycle_requires_hydraulics_and_displacement():
+    route, feed = chloride_fixture()
+    cycle = route.cycle
+    for incomplete in (
+        replace(cycle, bed_l=None),
+        replace(cycle, sorbent_kg=None),
+        replace(
+            cycle,
+            stages=tuple(
+                replace(step, name="unknown") if step.name == "displacement" else step
+                for step in cycle.stages
+            ),
+        ),
+    ):
+        assert_refused(replace(route, cycle=incomplete), feed, "data_limited")
+
+
 @pytest.mark.unit
 def test_literature_formulations_stay_in_the_public_comparison():
     feed = waters.BrineFeed.from_site("164")
@@ -850,7 +948,18 @@ def test_delivery_projection_uses_original_raw_litres_and_retains_li_loss():
         volume_l_h=50_000,
         mol_h={e: n / 2 for e, n in feed.liquid.mol_h.items()},
     )
+    handoff = replace(feed, liquid=half)
+    admission = route.admit(handoff)
     result = route.screen_delivery(feed, half)
+    assert result == admission.applicability
+    built = route.build(ConcreteModel(), admission)
+    assert built.liquor.raw_l_h == 100_000
+    assert built.liquor.species_mol_h["Li"] == pytest.approx(3000)
+    assert built.duties["fresh_water"].quantity == pytest.approx(5.5)
+    with pytest.raises(MaterialApplicabilityError, match="stale"):
+        route.build(ConcreteModel(), replace(admission, evidence_ids=()))
+    with pytest.raises(ValueError, match="already specifies"):
+        route.build(ConcreteModel(), admission, raw_l_h=50_000)
     assert result.disposition == "exploratory"
     assert result.details["preconcentration_li_loss_mol_h"] == pytest.approx(3750)
     assert result.projection.feed_mol_l["Li"] == pytest.approx(0.075)

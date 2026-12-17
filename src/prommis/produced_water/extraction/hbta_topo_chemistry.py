@@ -725,6 +725,7 @@ def certify_cascade(parent, recipe, contacts):
 
     ratio = recipe.organic_to_aqueous_ratio
     errors = {}
+    parent.hbta_stage_balance_mol_per_raw_l = {}
     for k, reference in zip(parent.fs.stages, contacts, strict=True):
         inlet = {s: value(parent.case.incoming(k, s)) for s in SPECIES if s != "topo"}
         state = stage_state(
@@ -743,6 +744,9 @@ def certify_cascade(parent, recipe, contacts):
         result = solve(state, LN_K, guess=reference["phase_amounts_mol"])
         if result["active_reactions"] != reference["active_reactions"]:
             raise RuntimeError(f"Stage {k} equilibrium changed its active reactions")
+        parent.hbta_stage_balance_mol_per_raw_l[k] = result["balance_inf_norm"] * value(
+            parent.fs.washed_feed_l_per_raw_l
+        )
         aq, org = result["phase_amounts_mol"]
         errors[k] = max(
             abs(value(parent.fs.stage[k].outlet[s]) - aq.get(s, 0) - org.get(s, 0))
