@@ -99,6 +99,7 @@ def test_flash_initialize_and_report(capsys):
     ],
 )
 def test_conserved_finishing_flash_anchors(temperature, pressure, reference):
+    # pylint: disable-next=import-error
     from epcsaft.examples.li_bicarbonate.model import case
 
     engine, problem = case(

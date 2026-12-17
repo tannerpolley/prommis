@@ -15,12 +15,7 @@ import pyomo.environ as pe
 
 import numpy as np
 
-from prommis.produced_water.finishing.finishing import (
-    FINISH,
-    HOURS,
-    LATENT,
-    LCE_PER_LI,
-)
+from prommis.produced_water.finishing.finishing import FINISH, HOURS, LATENT, LCE_PER_LI
 from prommis.produced_water.finishing.finishing import SQUARE_FINISH as SQUARE_FINISH
 from prommis.produced_water.finishing.finishing import (
     FinishingSettings,
@@ -303,13 +298,15 @@ def add_finishing_package(
             },
             gate_usd_t=pe.value(cake.gate_usd_t),
         )
+        # Use first-order IPOPT for the cold start, then solve the coupled
+        # flowsheet with the requested derivatives at the seeded flash states.
         finish_seed = attach_finishing(
             cake=seed_cake,
             settings=seed_settings,
-            derivatives="exact" if solver == "cyipopt" else "first_order",
+            derivatives="first_order",
             **finish_inputs,
         )
-        solve_model(finish_seed, solver=solver)
+        solve_model(finish_seed, solver="ipopt")
         for v in finish_seed.component_data_objects(pe.Var):
             target = model.find_component(v.name)
             if target is not None and not target.fixed and v.value is not None:

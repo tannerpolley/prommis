@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pyomo.environ as pe
 
+import numpy as np
 import pytest
 
 from prommis.produced_water import produced_water_flowsheet as plant
@@ -157,6 +158,15 @@ def test_custom_recovery_uses_raw_throughput_after_conditioning():
     handoff.liquid.volume_l_h = 90
     with pytest.raises(MaterialApplicabilityError, match="stale"):
         route.build(pe.ConcreteModel(), admission)
+
+
+@pytest.mark.unit
+def test_d2_numpy_capacity():
+    route = feeds.D2Route()
+    handoff = route.prepare_handoff(plant.BrineFeed.from_site(), np.int64(100))
+    admission = route.admit(replace(handoff, raw_l_h=np.int64(100)))
+    assert admission.raw_l_h == 100.0
+    assert isinstance(admission.raw_l_h, float)
 
 
 @pytest.mark.unit

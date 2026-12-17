@@ -12,6 +12,7 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from importlib import import_module
+from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from prommis.produced_water.process.waters import BrineFeed, ChargeClosure
@@ -198,7 +199,7 @@ class RouteAdmission:
         rate = getattr(handoff, "raw_l_h", None)
         if (
             isinstance(rate, bool)
-            or not isinstance(rate, (int, float))
+            or not isinstance(rate, Real)
             or not math.isfinite(rate)
             or rate <= 0
         ):
@@ -215,7 +216,7 @@ class RouteAdmission:
                     disposition="data_limited" if rate is None else "outside_domain",
                 )
             )
-        return rate
+        return float(rate)
 
     def require_current(self, route: RecoveryRoute) -> None:
         """Recheck live inputs, including mutable inventories and recipe mappings."""

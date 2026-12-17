@@ -34,10 +34,7 @@ from idaes.core.util.scaling import calculate_scaling_factors
 from idaes.models.unit_models.flash import FlashData
 
 import pytest
-from watertap.core.solvers import get_solver
-from watertap.property_models.multicomp_aq_sol_prop_pack import MCASParameterBlock
 
-from prommis.ion_exchange.ion_exchange_multicomponent import IonExchangeMultiComp
 from prommis.produced_water import (
     MaterialApplicabilityError,
     attach_finishing,
@@ -1216,12 +1213,17 @@ IX_MOLALITY = {"Li": 0.05, "Na": 0.30, "Cl": 0.35}
 
 @pytest.fixture(scope="module")
 def ix_model():
+    get_solver = pytest.importorskip("watertap.core.solvers").get_solver
+    mcas = pytest.importorskip("watertap.property_models.multicomp_aq_sol_prop_pack")
+
+    from prommis.ion_exchange.ion_exchange_multicomponent import IonExchangeMultiComp
+
     if not SolverFactory("ipopt").available():
         pytest.skip("requires IPOPT")
     species = IX_SPECIES
     blocks = ConcreteModel()
     blocks.fs = FlowsheetBlock(dynamic=False)
-    blocks.fs.properties = MCASParameterBlock(
+    blocks.fs.properties = mcas.MCASParameterBlock(
         solute_list=list(species)[1:],
         mw_data={"H2O": 0.01801528}
         | {

@@ -11,6 +11,7 @@ import math
 import warnings
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
+from numbers import Real
 
 from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as accounts
 from prommis.produced_water.paths import REPO_ROOT
@@ -222,7 +223,10 @@ def extraction_water_basis(brine, *, physical_water=False):
 
 
 def resolve_brine(brine):
-    """Resolve sites and mg/L inputs while preserving legacy mol/L records."""
+    """Resolve sites and mg/L inputs while preserving legacy mol/L records.
+
+    Admission refuses raw molar dictionaries without an assay as data_limited.
+    """
     if isinstance(brine, str):
         return brines.site_assay(brine)
     if isinstance(brine, brines.BrineFeed):
@@ -448,7 +452,7 @@ class D2Route:
     def prepare_handoff(feed, raw_l_h):
         """Prepare the charge-closed bypass on the D2 equilibrium basis."""
         if (
-            not isinstance(raw_l_h, (float, int))
+            not isinstance(raw_l_h, Real)
             or isinstance(raw_l_h, bool)
             or not math.isfinite(raw_l_h)
             or raw_l_h <= 0
@@ -456,7 +460,7 @@ class D2Route:
             raise ValueError("D2 bypass requires finite positive raw_l_h")
         return prepare_feed(
             feed,
-            raw_l_h,
+            float(raw_l_h),
             temperature_c=species.T - 273.15,
             pressure_pa=species.P,
             carbonate=CarbonateBasis.from_assay(feed),
