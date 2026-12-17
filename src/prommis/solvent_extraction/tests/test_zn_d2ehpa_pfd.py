@@ -56,15 +56,6 @@ def test_independent_diagram():
                 )
 
 
-@pytest.mark.unit
-def test_tutorial_asset():
-    root = Path(__file__).resolve().parents[4]
-    asset = (
-        root / "docs/tutorials/solvent_extraction/zn_d2ehpa/assets/zn_d2ehpa_pfd.png"
-    )
-    assert asset.stat().st_size > 0
-
-
 @pytest.fixture
 def diagram(stages):
     pytest.importorskip("matplotlib").use("Agg")

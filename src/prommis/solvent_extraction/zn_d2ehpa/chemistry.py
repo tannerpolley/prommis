@@ -387,7 +387,9 @@ def certify_contact(feed, amounts, *, packet=None):
         ):
             raise ArithmeticError("Unstable liquid or lost aqueous phase identity")
         volumes[phase] = 1000 * total / state.molar_density
-        density[phase] = state.mass_density
+        density[phase] = state.molar_density * sum(
+            xi * doc["molar_mass_kg_mol"][i] for i, xi in zip(ids, x, strict=True)
+        )
         for i in group:
             j = ids.index(i)
             activities[i] = (

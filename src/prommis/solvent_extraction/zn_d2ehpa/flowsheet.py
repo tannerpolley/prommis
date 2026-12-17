@@ -60,7 +60,12 @@ def _profiles(stages, aqueous, organic, packet):
 def build_flowsheet(
     stages=3, *, aqueous_flow_l_h=1.0, organic_flow_l_h=1.0, profiles=None
 ):
-    """Build and initialize the native cascade. Profiles are outlet maps in mol/h."""
+    """Build and initialize the native fresh-feed cascade.
+
+    Profiles are outlet maps in mol/h. Zero-valued boundary species are fixed
+    constants with deactivated feed-arc equalities, so loaded-solvent feeds are
+    outside this fresh-feed model's scope.
+    """
     if type(stages) is not int or stages < 1:
         raise ValueError("A positive integer stage count is required")
     packet = chemistry.load_packet()

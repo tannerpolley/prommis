@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pyomo.environ import Block
+from pyomo.environ import Block, SolverFactory
 from pyomo.network import Arc
 
 from idaes.core import UnitModelBlockData
@@ -67,6 +67,8 @@ def test_shared_solver():
 @pytest.fixture(scope="module")
 def cases(tmp_path_factory):
     pytest.importorskip("epcsaft")
+    if not SolverFactory("ipopt").available(False):
+        pytest.skip("IPOPT required")
     results = {}
     for count, rate in ((1, 1), (3, 1), (3, 5)):
         model = flowsheet.build_flowsheet(
