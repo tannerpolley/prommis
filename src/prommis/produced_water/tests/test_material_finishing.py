@@ -257,6 +257,12 @@ def test_domain_check_is_independent_of_lithium_target(engine):
         43000 / (6000 * V(m.fs.carbonation.water_molar_mass_kg) / WATER)
     )
     assert check.upper == 6.0
+    with pytest.raises(MaterialApplicabilityError) as liquid:
+        _attach(_liquor(36000), 0.8, equipment={"mvr_configuration": (1, 2)})
+    refusal = liquid.value.applicability
+    assert refusal.reasons == ("mvr_equipment_rating",)
+    check = refusal.checks[-1]
+    assert check.quantity == "mvr_liquid_feed" and 0 < check.value < check.lower == 1
     with pytest.raises(MaterialApplicabilityError) as limited:
         _attach(_liquor(36000), 0.8, equipment={"mvr_vapor_rating_kg_h": 1000})
     assert limited.value.applicability.reasons == ("mvr_equipment_rating",)
@@ -334,6 +340,13 @@ def test_cake_finishes_without_sx(engine, with_impurities):
         settings=settings,
         bleed_return=destination,
         bleed_return_fraction=fraction,
+        objective_inputs={
+            "operating_hours": 4250,
+            "discount_rate": 0,
+            "finishing_operators": 2,
+            "energy_factor": 2,
+            "unit_prices": {"Resin": 9000, "GAC": 3},
+        },
     )
     assert degrees_of_freedom(m) == 0
     with pytest.raises(ValueError, match="limited-memory"):
@@ -349,6 +362,23 @@ def test_cake_finishes_without_sx(engine, with_impurities):
 
     m.report_solution = record_report
     row, costs, diagnostics = solve_model(m, solver_options={"max_iter": 250})
+    plant = fs.finishing_costing
+    ix = fs.ix_polishing
+    assert V(plant.capacity_factor) == pytest.approx(4250 / 8766)
+    assert V(plant.fixed_charge_factor) == 0.05
+    assert V(plant.operators_per_shift["operator"]) == 2
+    assert V(plant.purchases["Compression"][1]) == pytest.approx(0.1702)
+    assert V(plant.purchases["Resin replacement"][1]) == 9000
+    assert V(plant.purchases["GAC replacement"][1]) == 3
+    assert V(
+        pe.units.convert(plant.additional_chemicals_cost, pe.units.USD_2023)
+    ) == pytest.approx(2 * V(ix.bed_m3) * 9000 + 500 * V(ix.carbon_m3) * 3)
+    assert row["finished_t_y"] == pytest.approx(4250 * row["dry_product_kg_h"] / 1000)
+    assert row["total_usd_t"] == pytest.approx(
+        row["gate_usd_t"] * row["feed_t_y"] / row["finished_t_y"] + sum(costs.values()),
+        rel=0,
+        abs=1e-6,
+    )
     assert not failed_checks(row, diagnostics)
     wash, ix, dryer = fs.hot_wash, fs.ix_polishing, fs.product_handling
     water = cake.entrained_water_kg_h

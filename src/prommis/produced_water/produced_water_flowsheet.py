@@ -76,7 +76,6 @@ from pyomo.util.infeasible import find_infeasible_bounds, find_infeasible_constr
 from idaes.core.util.model_statistics import degrees_of_freedom
 
 from prommis.produced_water.finishing.finishing import (
-    HOURS,
     check_finishing_salts,
     failed_checks,
 )
@@ -99,6 +98,7 @@ from prommis.produced_water.plotting import (
     plot_flowsheet,
     plot_purge_tradeoff,
 )
+from prommis.produced_water.process.costing import economic_basis
 from prommis.produced_water.process.routes import (
     MARS_HILL_CAKE_REPLAY,
     require_optional,
@@ -379,11 +379,7 @@ def build_upstream(
         system = solvent or D2EHDTPA_BUPHEN
         if stages is not None:
             system = replace(system, stages=stages)
-        route_prices = (objective_inputs or {}).get(
-            "unit_prices", {}
-        ) | system.unit_prices
-        system = replace(system, unit_prices=route_prices)
-        replay_system = system == D2EHDTPA_BUPHEN
+        replay_system = replace(system, unit_prices={}) == D2EHDTPA_BUPHEN
         route = _d2_route(
             system,
             physical_water,
@@ -396,12 +392,16 @@ def build_upstream(
                 and design_point is None
             ),
         )
-    elif isinstance(route, D2Route) and (objective_inputs or {}).get("unit_prices"):
-        route_prices = objective_inputs["unit_prices"] | dict(route.unit_prices or {})
-        route = replace(route, unit_prices=route_prices)
     feed = resolve_brine(site if brine is None else brine)
     if not math.isfinite(capacity_m3_h) or capacity_m3_h <= 0:
         raise ValueError("Plant capacity must be finite and positive")
+    inputs = (objective_inputs or {}) | {"capacity_m3_h": capacity_m3_h}
+    if isinstance(route, D2Route):
+        inputs["unit_prices"] = inputs.get("unit_prices", {}) | dict(
+            route.unit_prices or {}
+        )
+        route = replace(route, unit_prices=inputs["unit_prices"])
+    basis = economic_basis(inputs)
     raw_l_h = capacity_m3_h * 1000
     if isinstance(route, D2Route):
         assessment = route.screen(feed, integrated=True)
@@ -420,8 +420,8 @@ def build_upstream(
             handoff = route.prepare_handoff(feed, raw_l_h)
         else:
             if conditioning == "softening":
-                options.setdefault(
-                    "unit_prices", (objective_inputs or {}).get("unit_prices")
+                options["unit_prices"] = basis["unit_prices"] | (
+                    options.get("unit_prices") or {}
                 )
             handoff = condition_feed(
                 feed, raw_l_h, conditioning=conditioning, **options
@@ -438,6 +438,7 @@ def build_upstream(
         delivery = feed
         build_options = {"raw_l_h": raw_l_h}
     model = pe.ConcreteModel() if model is None else model
+    model.economic_basis = basis
     if handoff is not None:
         model.feed_handoff = handoff
         if handoff.treatment_accounts:
@@ -465,8 +466,7 @@ def build_upstream(
             feed=feed,
             recovery=recovery,
             square=square_start,
-            objective_inputs=(objective_inputs or {})
-            | {"capacity_m3_h": capacity_m3_h},
+            objective_inputs=basis,
         )
     model.operating_controls = controls
     model.operating_basis = {name: pe.value(var) for name, var in controls.items()}
@@ -656,9 +656,9 @@ def solve_system(model):
 def add_costing(model):
     """Combine the attached upstream and finishing accounts on an annual finished-product basis."""
     fs = model.fs
-    fs.finished_t_y = pe.Expression(expr=fs.decarbonation.cake.lce_kg_h * HOURS / 1000)
+    fs.finished_t_y = pe.Expression(expr=fs.finishing_costing.finished_t_y)
     fs.delivered_cost_usd_y = pe.Expression(
-        expr=model.obj.expr * 1000 * fs.finished_t_y
+        expr=fs.finishing_costing.delivered_cost_usd_y
     )
 
 
@@ -758,30 +758,38 @@ def costing_summary(model, row):
     fom_musd = pe.value(pc.total_fixed_OM_cost) + pe.value(fc.total_fixed_OM_cost)
     capex_usd_t = ann_capex_musd * 1e6 / finished_t_y
     fom_usd_t = fom_musd * 1e6 / finished_t_y
-    total_usd_t = float(row["total_usd_t"])
-    vom_usd_t = total_usd_t - capex_usd_t - fom_usd_t
-
-    inputs = model.case.plant_inputs
-    makeup_rate, buphen_price = inputs["purchases"]["BuPhen"]
-    buphen_vom_usd_t = (
-        pe.value(
-            pe.units.convert(
-                makeup_rate * buphen_price, pe.units.USD_2023 / pe.units.hr
+    total_usd_t = pe.value(fs.delivered_cost_usd_y) / finished_t_y
+    credit = pe.value(fs.water_credit_usd_y)
+    gross_vom = 1e6 * sum(
+        pe.value(c.capacity_factor * c.total_variable_OM_cost[0]) for c in (pc, fc)
+    ) + pe.value(fc.return_cooling_usd_y)
+    vom_usd_t = (gross_vom - credit) / finished_t_y
+    inputs = model.plant_inputs
+    buphen_vom_usd_t = buphen_kg_per_t = buphen_price = 0
+    if "BuPhen" in inputs["purchases"]:
+        makeup_rate, buphen_price = inputs["purchases"]["BuPhen"]
+        buphen_vom_usd_t = (
+            pe.value(
+                pe.units.convert(
+                    makeup_rate * buphen_price, pc.base_currency / pe.units.hr
+                )
             )
+            * inputs["operating_hours"]
+            / finished_t_y
         )
-        * inputs["operating_hours"]
-        / finished_t_y
-    )
-    buphen_kg_per_t = (
-        1.2 * pe.value(makeup_rate) * inputs["operating_hours"]
-        + inputs["crf"] * pe.value(inputs["fill_mass_kg"]["BuPhen"])
-    ) / finished_t_y
+        buphen_kg_per_t = (
+            1.2 * pe.value(makeup_rate) * inputs["operating_hours"]
+            + inputs["crf"] * pe.value(inputs["fill_mass_kg"].get("BuPhen", 0))
+        ) / finished_t_y
     return {
         "finished_lce_t_y": finished_t_y,
         "total_tpc_musd": tpc_musd,
         "capex_usd_t": capex_usd_t,
         "fom_usd_t": fom_usd_t,
         "vom_usd_t": vom_usd_t,
+        "gross_vom_usd_t": gross_vom / finished_t_y,
+        "water_credit_usd_y": credit,
+        "water_credit_usd_t": credit / finished_t_y,
         "buphen_vom_usd_t": buphen_vom_usd_t,
         "other_vom_usd_t": vom_usd_t - buphen_vom_usd_t,
         "buphen_kg_per_t": buphen_kg_per_t,
@@ -830,7 +838,6 @@ def sweep_finishing_bleed(model, bleeds):
 def input_register(model):
     """Return a complete audit table of operating controls, fixed assumptions, limits, and prices."""
     from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_acc
-    from prommis.produced_water.finishing import accounts as fin_acc
     from prommis.produced_water.finishing.finishing import K_FIT
     from prommis.produced_water.process import carbonation, waters
     from prommis.produced_water.thermodynamics.li2co3_solubility import (
@@ -839,6 +846,7 @@ def input_register(model):
 
     fs = model.fs
     job = model.unified_candidate
+    basis = model.economic_basis
     assumptions = model.case.process_assumptions
     chem = model.case.chemistry
     rows = []
@@ -883,7 +891,7 @@ def input_register(model):
     add(
         "Feed & scale",
         "Operating hours",
-        f"{fin_acc.HOURS:,.0f}",
+        f"{basis['operating_hours']:,.0f}",
         "h/y",
         "Fixed input",
         "Annual operating factor from TEA financial basis",
@@ -1079,11 +1087,32 @@ def input_register(model):
     add(
         "Economics (QGESS)",
         "Discount rate / plant life",
-        f"{fin_acc.RATE:.0%} / {fin_acc.FINANCE['operating_life']:.0f} y (CRF {fin_acc.CRF:.4f})",
+        f"{basis['discount_rate']:.2%} / {basis['operating_life']:g} y (CRF {basis['crf']:.4f})",
         "—",
         "Fixed financial",
-        "2023 USD constant-dollar capital recovery factor",
+        f"{basis['reporting_year']} USD constant-dollar capital recovery factor",
     )
+    for key, unit in (
+        ("reporting_year", "year"),
+        ("operators", "per shift"),
+        ("supervisors", "per shift"),
+        ("engineers", "persons"),
+        ("engineer_paid_hours", "h/person/y"),
+        ("finishing_operators", "per shift"),
+        ("cooling_price_usd_gj", "USD/GJ"),
+        ("di_polishing_usd_m3", "USD/m3"),
+        ("water_price_usd_gal", "USD/US gal"),
+        ("energy_factor", "factor"),
+        ("capital_factor", "factor"),
+    ):
+        add(
+            "Economics (QGESS)",
+            key.replace("_", " ").capitalize(),
+            f"{basis[key]:g}",
+            unit,
+            "Fixed input",
+            "Face-value purchases in reporting-year USD",
+        )
     for key, label in (
         ("BuPhen", "BuPhen synergist price"),
         ("D2EHDTPA", "D2EHDTPA extractant price"),
@@ -1431,7 +1460,9 @@ def display_costing(row, model=None):
     """Print the delivered levelized cost of battery-grade lithium carbonate."""
     if model is not None:
         summary = costing_summary(model, row)
-        print(f"Total Plant Cost (TPC):  {summary['total_tpc_musd']:,.2f} MUSD_2023")
+        print(
+            f"Total Plant Cost (TPC):  {summary['total_tpc_musd']:,.2f} MUSD_{model.economic_basis['reporting_year']}"
+        )
         print(f"Annualized CAPEX:        {summary['capex_usd_t']:,.2f} USD/t Li2CO3")
         print(f"Fixed O&M (FOM):         {summary['fom_usd_t']:,.2f} USD/t Li2CO3")
         print(f"Variable O&M (VOM):      {summary['vom_usd_t']:,.2f} USD/t Li2CO3")

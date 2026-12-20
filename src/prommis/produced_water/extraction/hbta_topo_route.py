@@ -395,6 +395,9 @@ class HBTATOPORoute:
         Purchase and utility rates remain hourly. Plant purchase prices override
         screening defaults in USD_2023/kg and supply solvent prices by name.
         """
+        unit_prices = getattr(model, "economic_basis", {}).get("unit_prices", {}) | (
+            unit_prices or {}
+        )
         if isinstance(feed, RouteAdmission):
             if raw_l_h is not None:
                 raise ValueError("An admission already specifies raw_l_h")
@@ -660,6 +663,7 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
         hydraulics,
         load_screening_cost_assumptions,
         mixing_time_h,
+        purchase_price,
         usd_per,
     )
     from prommis.produced_water.process.design import MASS_KG_PER_MOL
@@ -885,11 +889,14 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
         "strip_HCl31": liquor.species_mol_h["Cl"] * MASS_KG_PER_MOL["HCl31"],
         "saponification_NaOH": saponification * raw_l_h * MASS_KG_PER_MOL["NaOH"],
     }
-    prices = {
+    defaults = {
         "scrub_HCl31": screening.hcl_31pct_solution_price,
         "strip_HCl31": screening.hcl_31pct_solution_price,
         "saponification_NaOH": screening.naoh_price,
-    } | unit_prices
+    }
+    prices = unit_prices | {
+        k: purchase_price(k, unit_prices, defaults=defaults) for k in defaults
+    }
     assessment = replace(
         assessment,
         details=assessment.details

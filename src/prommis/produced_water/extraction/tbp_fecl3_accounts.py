@@ -180,7 +180,7 @@ def purchases(mol_h, basis):
     return bought
 
 
-def recovery_accounts(train, basis):
+def recovery_accounts(train, basis, *, operating_hours=None):
     """Price the fresh boundary only. Internal solvent and wash returns cancel."""
     u = pe.units
     recipe, flows = train.recipe, train.ledgers
@@ -232,7 +232,7 @@ def recovery_accounts(train, basis):
     # Keep actual hydraulic nameplates separate from the service-life charge.
     bought["tbp_lining"] = Purchase(
         (1 / basis.replacement_years + basis.annual_maintenance_fraction)
-        / basis.operating_hours_year
+        / (basis.operating_hours_year if operating_hours is None else operating_hours)
         / u.hr,
         basis.lining_usd_2023 * basis.material_factor * u.USD_2023,
     )

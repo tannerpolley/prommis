@@ -186,7 +186,7 @@ def test_live_cascade_and_public_handoff(fraction, record_property):
         "quality_evidence": "receiving-use assay",
     }
     feed = BrineFeed.from_site("MS2")
-    prices = {"TOPO": 200.0, "softening_sludge": 0.10}
+    prices = {"TOPO": 200.0, "softening_sludge": 0.10, "NaOH": 0.570}
     if fraction:
         with pytest.raises(MaterialApplicabilityError) as error:
             build_upstream(
@@ -213,6 +213,8 @@ def test_live_cascade_and_public_handoff(fraction, record_property):
         recovery = route.build(model, feed, raw_l_h=raw_l_h, unit_prices=prices)
         _assert_plant_accounts(recovery, model.feed_handoff)
         _assert_washed_admission(route, model.feed_handoff)
+    assert value(recovery.costing.purchases["saponification_NaOH"].price) == 0.570
+    assert model.water_service["treatment_prices_usd_kg"]["softening_NaOH"] == 0.570
     assert recovery.applicability.disposition == "exploratory"
     details = recovery.applicability.details
     assert details["solvent_makeup_economics"] == "data_limited"

@@ -361,6 +361,10 @@ def test_route_composition_and_costs(builder, capacity):
         gate_ratio = dry_rate / gate_lce
         assert V(fs.finishing_gate_usd_t) == pytest.approx(gate * 1000 * gate_ratio)
         delivered = V(model.obj)
+        plant.add_costing(model)
+        summary = plant.costing_summary(model, {})
+        assert summary["buphen_vom_usd_t"] == summary["buphen_kg_per_t"] == 0
+        assert summary["total_usd_t"] == pytest.approx(1000 * delivered)
     model.fixture_hcl_kg_h.set_value(25)
     costing._initialize_plant_om(pc)
     assert annual(pc.variable_operating_costs[0, "HCl"]) == pytest.approx(
@@ -375,6 +379,77 @@ def test_route_composition_and_costs(builder, capacity):
         assert V(model.obj) - delivered == pytest.approx(
             delta_gate * V(fs.crude_kg_h / fs.decarbonation.cake.lce_kg_h)
         )
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("payer", ["project", "host"])
+def test_net_service_credit(monkeypatch, payer):
+    pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
+    from prommis.produced_water.process import softening
+
+    # The recovery fixture receives 90 m3/h. The other 10 m3/h qualify
+    # for reuse against a request for 120 m3 over an eight-hour period.
+    washed = dict(
+        reagent_mol={"NaOH": 0.001, "Na2CO3": 0, "HCl": 0},
+        wet_sludge_kg=0,
+        wash_water_mol=0,
+    )
+    masses = softening.softening_masses(washed)
+    prices = softening.softening_prices()
+    service = dict(
+        period_h=8,
+        gross_treatment_kg={k: n * 800000 for k, n in masses.items()},
+        treatment_prices_usd_kg=prices,
+        gross_treatment_usd=800000
+        * masses["softening_NaOH"]
+        * prices["softening_NaOH"],
+        wash_water_mol=0,
+        treatment_payer=payer,
+        receiving_use_qualification=dict(
+            passed=True, receiving_use="wash", quality_evidence="assay"
+        ),
+        water_service_m3=80,
+        qualified_m3=80,
+        requested_eligible_offtake_m3=120,
+        credited_m3=80,
+        unit_value_usd_m3=2,
+        credit_usd=160,
+    )
+
+    def conditioned(feed, raw_l_h, **options):
+        return SimpleNamespace(
+            source=feed,
+            raw_l_h=raw_l_h,
+            liquid=SimpleNamespace(volume_l_h=90000),
+            side_streams={"water_service": SimpleNamespace(volume_l_h=10000)},
+            conditioning_operations=("softening",),
+            treatment_accounts={
+                "washed": washed,
+                "allocation": {},
+                "water_service": service,
+            },
+        )
+
+    monkeypatch.setattr(plant, "condition_feed", conditioned)
+    model = plant.build(
+        route=SyntheticRecovery(),
+        capacity_m3_h=100,
+        conditioning="softening",
+        objective_inputs={"operating_hours": 4250},
+    )
+    plant.add_costing(model)
+    fs = model.fs
+    assert ("softening_NaOH" in model.plant_inputs["purchases"]) == (payer == "project")
+    credit = 4250 * 10 * 2
+    gross = V(
+        fs.plant_costing.annual_cost_usd_y + fs.finishing_costing.annual_cost_usd_y
+    )
+    assert V(fs.delivered_cost_usd_y) == pytest.approx(gross - credit, abs=1e-6, rel=0)
+    summary = plant.costing_summary(model, {})
+    assert summary["gross_vom_usd_t"] - summary["vom_usd_t"] == pytest.approx(
+        credit / V(fs.finished_t_y)
+    )
 
 
 @pytest.mark.unit

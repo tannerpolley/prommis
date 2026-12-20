@@ -8,6 +8,7 @@
 
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 from pyomo.environ import value
 
@@ -213,3 +214,38 @@ def test_purchase_collisions():
         sources[left]["softening_sludge"] = sources[right]["softening_sludge"] = None
         with pytest.raises(ValueError, match="softening_sludge"):
             plant_duties.merge_purchases(*sources)
+
+
+@pytest.mark.unit
+def test_softening_specificity_and_credit_period():
+    assert softening.softening_prices({"NaOH": 0.570})["softening_NaOH"] == 0.570
+    assert (
+        softening.softening_prices({"NaOH": 0.570, "softening_NaOH": 0})[
+            "softening_NaOH"
+        ]
+        == 0
+    )
+    for period in (8, 16):
+        service = dict(
+            period_h=period,
+            water_service_m3=10 * period,
+            qualified_m3=10 * period,
+            requested_eligible_offtake_m3=15 * period,
+            credited_m3=10 * period,
+            unit_value_usd_m3=2,
+            credit_usd=20 * period,
+            receiving_use_qualification=dict(
+                passed=True, receiving_use="wash", quality_evidence="assay"
+            ),
+        )
+        handoff = SimpleNamespace(
+            conditioning_operations=("softening",),
+            treatment_accounts={"water_service": service},
+            side_streams={"water_service": SimpleNamespace(volume_l_h=10000)},
+        )
+        assert plant_duties.water_credit_usd_h(handoff) == 20
+        service["receiving_use_qualification"] = None
+        with pytest.raises(ValueError, match="credit"):
+            plant_duties.water_credit_usd_h(handoff)
+        service.update(qualified_m3=0, credited_m3=0, credit_usd=0)
+        assert plant_duties.water_credit_usd_h(handoff) == 0
