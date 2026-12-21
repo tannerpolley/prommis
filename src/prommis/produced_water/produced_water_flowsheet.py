@@ -735,7 +735,9 @@ def _sweep_state(model):
     finally:
         restore()
         for var, fixed in controls:
-            if not fixed:
+            if fixed:
+                var.fix()
+            else:
                 var.unfix()
         for constraint in active:
             constraint.activate()
@@ -754,28 +756,30 @@ def screen_operating_controls(model):
             restore()
             base = pe.value(var)
             var.unfix()
-            row = solve_system(model)
-            rows.append(
-                SweepPoint(
-                    {
-                        "control": name,
-                        "base": base,
-                        "optimum": pe.value(var),
-                        "lower": var.lb,
-                        "upper": var.ub,
-                        "base_usd_t": base_cost,
-                        "opt_usd_t": row["total_usd_t"],
-                        "savings_usd_t": base_cost - row["total_usd_t"],
-                        "overall_pct": row["overall_pct"],
-                        "Na_ppm": row["Na_ppm"],
-                    },
-                    replace(
-                        row["result"],
-                        scenario_id=f"{row['result'].scenario_id}/control/{name}",
-                    ),
+            try:
+                row = solve_system(model)
+                rows.append(
+                    SweepPoint(
+                        {
+                            "control": name,
+                            "base": base,
+                            "optimum": pe.value(var),
+                            "lower": var.lb,
+                            "upper": var.ub,
+                            "base_usd_t": base_cost,
+                            "opt_usd_t": row["total_usd_t"],
+                            "savings_usd_t": base_cost - row["total_usd_t"],
+                            "overall_pct": row["overall_pct"],
+                            "Na_ppm": row["Na_ppm"],
+                        },
+                        replace(
+                            row["result"],
+                            scenario_id=f"{row['result'].scenario_id}/control/{name}",
+                        ),
+                    )
                 )
-            )
-            var.fix(base)
+            finally:
+                var.fix(base)
     return rows
 
 

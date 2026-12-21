@@ -1369,3 +1369,39 @@ def test_square_scenario_economics():
     assert register["Operating hours"] == "4,250"
     assert register["Reporting year"] == "2022"
     assert register["Finishing operators"] == "2"
+
+
+@pytest.mark.unit
+def test_screen_operating_controls_restores_fixed_state_on_failure(monkeypatch):
+    model = pe.ConcreteModel()
+    model.a = pe.Var(initialize=1.0, bounds=(0.5, 2.0))
+    model.b = pe.Var(initialize=2.0, bounds=(1.0, 3.0))
+    model.a.fix(1.0)
+    model.b.fix(2.0)
+    model.operating_controls = {"a": model.a, "b": model.b}
+    model.fs = pe.Block()
+    model.fs.product_handling = pe.Block()
+    model.fs.product_handling.grade_constraint = pe.Constraint(
+        [0], rule=lambda _, i: model.a >= 0
+    )
+    model.fs.product_handling.purity_constraint = pe.Constraint(
+        [0], rule=lambda _, i: model.b >= 0
+    )
+    model.replay_square_solved = True
+
+    calls = {"count": 0}
+
+    def fake_solve(_model):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return {"total_usd_t": 100.0}
+        _model.a.set_value(1.5)
+        raise RuntimeError("solver failure")
+
+    monkeypatch.setattr(plant, "solve_system", fake_solve)
+    with pytest.raises(RuntimeError, match="solver failure"):
+        plant.screen_operating_controls(model)
+
+    assert model.a.fixed and pe.value(model.a) == pytest.approx(1.0)
+    assert model.b.fixed and pe.value(model.b) == pytest.approx(2.0)
+    assert model.replay_square_solved is True
