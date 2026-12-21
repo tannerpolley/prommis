@@ -9,6 +9,7 @@
 import csv
 import math
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pyomo.environ as pe
@@ -22,7 +23,12 @@ import pytest
 
 from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.paths import REPO_ROOT
-from prommis.produced_water.process import costing, strip_and_carbonation
+from prommis.produced_water.process import costing, strip_and_carbonation, waters
+from prommis.produced_water.tests.test_adsorption_ix_route import (
+    chloride_fixture,
+    priced_chloride_case,
+)
+from prommis.produced_water.unit_models.carbonate_finishing_units import SolidDryer
 
 HERE = REPO_ROOT / "mars_hill"
 
@@ -151,6 +157,170 @@ def test_display_results_and_costing(capsys):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("volume", [True, False])
+def test_ix_boundary_rates(volume):
+    route, feed = chloride_fixture()
+    model = pe.ConcreteModel()
+    model.recovery = route.build(model, feed, raw_l_h=100000)
+    inventory = route.cycle.outlets["spent_brine"].inventory
+    cycles_h = 100000 / route.cycle.raw_l
+    if not volume:
+        sides = dict(model.recovery.side_streams)
+        sides["spent_brine"] = replace(sides["spent_brine"], volume_l_h=None)
+        model.recovery = replace(model.recovery, side_streams=sides)
+    compact = {r["Stream"]: r for r in plant.stream_table(model)}
+    detail = plant.detailed_stream_table(model)
+    assert compact["Raw brine feed"]["Volumetric flow (m³/h)"] == 100
+    spent, column = compact["spent brine"], detail["spent brine"]
+    for species in ("Li", "Na"):
+        rate = inventory.amount(species) * cycles_h * waters.MOLAR_MASS[species] / 1000
+        assert spent[f"{species} (kg/h)"] == pytest.approx(rate)
+        assert column[f"{species} flow (kg/h)"] == pytest.approx(rate)
+    flow, concentration = "Volumetric flow (m³/h)", "Li concentration (mg/L)"
+    if volume:
+        assert (
+            spent[flow] == column[flow] == inventory.solution_l * cycles_h / 1000 == 98
+        )
+        assert (
+            spent[concentration]
+            == column[concentration]
+            == pytest.approx(6.941 * 1000 / 98)
+        )
+    else:
+        assert spent["Total flow"] == "unavailable"
+        assert spent[flow] is spent[concentration] is None
+        assert column[flow] == column[concentration] == "—"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "na,limit",
+    [
+        (100.0, 100.0),
+        (100.04, 100.0),
+        (100.01, 100.0),
+        (100.004, 100.0),
+        (math.nextafter(100.0, math.inf), 100.0),
+        (100.004, 101.0),
+    ],
+)
+def test_dryer_grade_views(na, limit, capsys):
+    route, feed = chloride_fixture()
+    model = pe.ConcreteModel()
+    model.fs = FlowsheetBlock(dynamic=False)
+    model.recovery = route.build(model, feed, raw_l_h=100000)
+    model.fs.product_handling = dryer = SolidDryer(max_Na_mg_kg=limit)
+    dryer.product_lce_kg_h[0].set_value(1e6)
+    for j in dryer.impurities:
+        dryer.impurity_kg_h[0, j].set_value({"Na": na, "carbonate": 1000}.get(j, 0))
+    model.scenario_id = "custom dryer limits"
+    register = {item["Input"]: item["Value"] for item in plant.input_register(model)}
+    assert register["Scenario"] == "custom dryer limits"
+    assert float(register["Max Na"]) == limit
+    stale = {"Na_ppm": 0, "purity_pct": 100}
+    compact = plant.stream_table(model, stale)[-1]
+    detail = plant.detailed_stream_table(model, stale).iloc[:, -1]
+    plant.display_results(stale, model)
+    status = "off-spec" if na > limit else "on-spec"
+    text = f"Na {na!r} mg/kg dry Li2CO3 (limit {limit!r}, {status})"
+    assert all(
+        text in view
+        for view in (capsys.readouterr().out, compact["Notes"], detail["Grade"])
+    )
+    assert compact["Na (kg/h)"] == detail["Na⁺ (kg/h)"] == na
+    assert detail["Na (mg/kg dry Li2CO3)"] == na
+    assert detail["Na in product solids (ppm)"] < 100
+    assert detail["Li₂CO₃ purity (wt%)"] == pytest.approx(1e8 / (1e6 + 1000 + na))
+    dryer.impurity_kg_h[0, "K"].set_value(51)
+    assert (
+        "K 51.0 mg/kg dry Li2CO3 (limit 50.0, off-spec)"
+        in plant.stream_table(model)[-1]["Notes"]
+    )
+
+
+@pytest.mark.component
+def test_synthetic_ix_plant_accounts(capsys, record_property):
+    """The synthetic chloride ledger exercises interfaces only, outside the site matrix."""
+    _require_finishing_engine()
+    model, row, diagnostics = priced_chloride_case()
+    plant.add_costing(model)
+    fs = model.fs
+    point = plant.flowsheet_result(model, scenario_id="synthetic IX")
+    assert point.disposition == "exploratory"
+    assert point.raw_l_h == 100000
+    assert point.streams["crude"].kg_h["Li2CO3"] == pytest.approx(174.49, rel=1e-4)
+    assert point.product.lce_kg_h == pytest.approx(161.39, rel=1e-4)
+    assert abs(row["whole_cake_li_closure_kg_h"]) < 1e-6
+    residual = max(map(abs, diagnostics["finishing_loop_mol_h"].values()))
+    assert residual < 1e-5
+    dryer = fs.product_handling
+    na = pe.value(dryer.entrained_liquor_m3_h[0] * dryer.conc_mol_l[0, "Na"]) * 22.99
+    assert point.product.impurity_kg_h["Na"] == pytest.approx(na, rel=1e-6)
+    compact = plant.stream_table(point)
+    detail = plant.detailed_stream_table(point)
+    assert compact[-1]["Na (kg/h)"] == pytest.approx(na, rel=1e-6)
+    assert detail.at["Na⁺ (kg/h)", "Battery-grade Li2CO3"] == pytest.approx(
+        na, rel=1e-6
+    )
+    assert "eluate" in detail and "spent brine" in detail
+    assert {k: d["quantity"] for k, d in point.duties.items()} == pytest.approx(
+        dict(power=15, heat=300, fresh_water=11)
+    )
+    assert pe.value(fs.plant_beds.size) == 100
+    assert pe.value(fs.plant_feed_pump.size) == 100000
+    register = {r["Input"]: r["Value"] for r in plant.input_register(model)}
+    assert register["Operating hours"] == "8,500"
+    assert register["collected_cut"] == "eluate"
+    assert (
+        not {"Extraction stages", "B", "O_A", "S", "strip_aqueous_to_organic", "BuPhen"}
+        & register.keys()
+    )
+    summary = plant.costing_summary(point)
+    assert not any(k.startswith("buphen") for k in summary)
+    assert all(
+        word not in str(detail.columns) for word in ("Strip", "organic", "Raffinate")
+    )
+    accounts = summary["accounts"]
+    assert accounts["plant/first_fill_sorbent"].quantity == 60000
+    assert accounts["plant/first_fill_sorbent"].price == 1
+    assert accounts["plant/spent rinse treatment"].annual_usd == pytest.approx(
+        2000 * 0.02 * 8500
+    )
+    assert accounts["plant/prepared acid"].annual_usd == pytest.approx(
+        9036.461 * 0.01 * 8500
+    )
+    assert accounts["plant/spent_brine"].annual_usd == pytest.approx(98 * 0.5 * 8500)
+    _check_annual_ledger(model, row)
+    annual = math.fsum(a.annual_usd for a in accounts.values())
+    usd_t = annual / (point.product.lce_kg_h * 8500 / 1000)
+    assert (
+        round(usd_t, 2)
+        == round(pe.value(model.obj) * 1000, 2)
+        == round(summary["total_usd_t"], 2)
+    )
+    plant.display_costing(point)
+    output = capsys.readouterr().out
+    assert "plant/first_fill_sorbent" in output and f"{usd_t:,.2f} USD/t" in output
+    for name, val in (
+        ("crude_kg_h", pe.value(fs.crude_kg_h)),
+        ("finished_kg_h", point.product.lce_kg_h),
+        ("closure_kg_h", row["whole_cake_li_closure_kg_h"]),
+        ("loop_mol_h", residual),
+        ("annual_usd", annual),
+        ("usd_t", usd_t),
+    ):
+        record_property(name, val)
+    del model.plant_inputs["purchases"]["spent rinse treatment"]
+    incomplete = plant.costing_summary(model, row)
+    assert (
+        incomplete["total_usd_t"] is None
+        and incomplete["withheld_reason"] == "incomplete accounts"
+    )
+    plant.display_costing(row, model)
+    assert "Delivered cost withheld: incomplete accounts" in capsys.readouterr().out
+
+
+@pytest.mark.unit
 def test_initialize_system_hides_only_record_messages(capfd, monkeypatch):
     def engine_messages():
         os.write(2, b"epcsaft_equilibrium prepared record 3\nengine error\n")
@@ -195,7 +365,6 @@ def _require_finishing_engine():
 def test_custom_brine_and_solvent_live_solve(monkeypatch):
     _require_finishing_engine()
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
-    from dataclasses import replace
 
     base = plant.BrineFeed.from_site("MarsHill")
     custom_brine = plant.BrineFeed(
@@ -616,6 +785,9 @@ def test_screen_operating_controls(monkeypatch):
     assert [r["control"] for r in rows] == list(model.operating_controls)
     savings = {r["control"]: r["savings_usd_t"] for r in rows}
     for r in rows:
+        point = r.result
+        assert point.controls[r["control"]]["value"] == r["optimum"]
+        assert not point.controls[r["control"]]["fixed"]
         assert round(r["base_usd_t"], 2) == 26638.88
         assert r["base"] == model.operating_basis[r["control"]]
         assert r["lower"] - 1e-8 <= r["optimum"] <= r["upper"] + 1e-8
@@ -634,6 +806,26 @@ def test_screen_operating_controls(monkeypatch):
     for name, var in model.operating_controls.items():
         assert var.fixed and pe.value(var) == model.operating_basis[name]
     assert round(plant.solve_system(model)["total_usd_t"], 2) == 26638.88
+    controls = model.operating_controls
+    controls["bleed_fraction"].unfix()
+    dryer = model.fs.product_handling
+    dryer.limit_K.deactivate()
+    before = [(v, v.value, v.fixed) for v in model.component_data_objects(pe.Var)]
+    points = plant.sweep_finishing_bleed(model, [0.16, 0.02])
+    for point, bleed in zip(points, [0.16, 0.02]):
+        snapshot = point.result
+        assert snapshot.product.relaxed
+        assert snapshot.controls["bleed_fraction"]["value"] == bleed
+        assert snapshot.product.specification.limits["Na"] == 100
+    assert points[0].result.product.compliant
+    assert points[1].result.product.passes("Na") is False
+    assert points[1].result.economics.usd_t is None
+    assert points[1].result.economics.hypothetical_usd_t == points[1]["Cost (USD/t)"]
+    # The tutorial formats every DataFrame column numerically.
+    assert all(isinstance(n, float) for point in points for n in point.values())
+    assert all((v.value, v.fixed) == (n, fixed) for v, n, fixed in before)
+    assert dryer.limit_Na.active and not dryer.limit_K.active
+    assert dryer.purity_constraint[0].active
 
 
 def check_detailed_stream_table(model, row, streams):
@@ -643,9 +835,13 @@ def check_detailed_stream_table(model, row, streams):
 
     table = plant.detailed_stream_table(model, row)
     assert [name.split()[0] for name in table.columns] == [
-        f"S{i}" for i in range(1, 13)
+        *(f"S{i}" for i in range(1, 13)),
+        "S2o",
+        "S5o",
     ]
-    numbers = [v for v in table.drop(index="Phase").to_numpy().ravel() if v != "—"]
+    numbers = [
+        v for v in table.drop(index=["Phase", "Grade"]).to_numpy().ravel() if v != "—"
+    ]
     assert all(isinstance(v, float) and math.isfinite(v) for v in numbers)
     li = {name.split()[0]: kg for name, kg in table.loc["Li flow (kg/h)"].items()}
     li_per_lce = 2 * 6.941 / 73.891
@@ -653,9 +849,9 @@ def check_detailed_stream_table(model, row, streams):
     # Lithium closes over extraction, strip, carbonation, and finishing.
     returned = pe.value(fs.mother_liquor_return.fraction)
     assert li["S1"] + returned * li["S8"] + li["S4"] == pytest.approx(
-        li["S2"] + li["S3"], rel=1e-6
+        li["S2"] + li["S2o"] + li["S3"], rel=1e-6
     )
-    assert li["S3"] == pytest.approx(li["S4"] + li["S5"], rel=1e-6)
+    assert li["S3"] == pytest.approx(li["S4"] + li["S5"] + li["S5o"], rel=1e-6)
     assert li["S6"] == li["S7"]
     finishing_return = fs.component("finishing_return")
     bleed_li = 0.0
@@ -667,7 +863,11 @@ def check_detailed_stream_table(model, row, streams):
     assert li["S9"] == pytest.approx(li["S11"] + li["S12"] + wash_li, rel=1e-4)
     assert li["S11"] == pytest.approx(row["purge_loss_kg_h"] * li_per_lce, rel=1e-4)
     product = table["S12 Battery-grade Li2CO3"]
-    assert product["Li₂CO₃ purity (wt%)"] == row["purity_pct"]
+    # The dryer expression sums impurities before adding carbonate, while
+    # the reporting ledger sums all dry masses at once.
+    assert product["Li₂CO₃ purity (wt%)"] == pytest.approx(
+        row["purity_pct"], rel=0, abs=2 * math.ulp(row["purity_pct"])
+    )
     assert product["Li₂CO₃(s) (kg/h)"] == pytest.approx(row["dry_product_kg_h"])
     assert product["Total mass flow (kg/h)"] == pytest.approx(
         row["dry_product_kg_h"] / (row["purity_pct"] / 100), rel=1e-9
