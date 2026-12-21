@@ -6,8 +6,6 @@
 #####################################################################################################
 """Steady-state incremental finishing screen. Rates are per operating hour."""
 
-import csv
-
 import pyomo.environ as pe
 from pyomo.environ import log
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
@@ -20,23 +18,16 @@ from prommis.costing.ree_costing import (
     REECostingData,
     REEUnitModelCostingBlock,
 )
-from prommis.produced_water.paths import REPO_ROOT
-from prommis.produced_water.process.costing import PRICES, purchase_price
+from prommis.produced_water.process.costing import INPUTS
+from prommis.produced_water.process.costing import WATER_LATENT_HEAT_MJ_KG as LATENT
+from prommis.produced_water.process.costing import (
+    complete_costing,
+    configure_costing,
+    purchase_price,
+)
 
-DATA = REPO_ROOT / "reference/tea"
-
-
-def register(path, key, field):
-    with path.open() as stream:
-        return {r[key]: float(r[field]) for r in csv.DictReader(stream) if r[field]}
-
-
-FINANCE = register(DATA / "levelized_cost_inputs.csv", "quantity", "value")
-HOURS = FINANCE["operating_hours"]
-RATE = FINANCE["discount_rate"]
-CRF = RATE / (1 - (1 + RATE) ** -FINANCE["operating_life"])
-LATENT = 2.2565407482377573  # MJ/kg, costing.py saturated-water basis
-BASE_STEAM = 1000 * LATENT * 5.23 / (1.037 * 1055.05585262 * 0.80)
+# Default for callers that convert tutorial throughputs outside a model.
+HOURS = INPUTS["operating_hours"]
 
 
 def costing(
@@ -45,7 +36,6 @@ def costing(
     dry,
     liquid,
     purge,
-    recovery,
     gross_co2,
     makeup_co2,
     recycle_co2,
@@ -56,22 +46,22 @@ def costing(
     pc,
     ph,
     retained_cake_water_kg_h=0.0,
-    unit_prices=None,
     *,
+    basis,
     effluent_bleed,
 ):
-    """Size finishing equipment and register 2023 USD accounts with PrOMMiS."""
+    """Size finishing equipment and register incremental operating charges."""
+    year = str(basis["reporting_year"])
     fs.finishing_costing = REECosting(
-        CEPCI_year="2023", has_fixed_OM=True, has_variable_OM=True
+        CEPCI_year=year, has_fixed_OM=True, has_variable_OM=True
     )
     plant = fs.finishing_costing
     u = pe.units
-    plant.fixed_charge_factor.set_value(CRF)
-    plant.tasc_toc_factor.set_value(1)
-    plant.capacity_factor.set_value(HOURS / 8766)
-    for role in plant.operators_per_shift:
-        plant.operators_per_shift[role].set_value(int(role == "operator"))
-    steam = BASE_STEAM
+    usd = plant.base_currency
+    hours, crf = basis["operating_hours"], basis["crf"]
+    prices = basis["unit_prices"]
+    configure_costing(plant, basis, {"operator": basis["finishing_operators"]})
+    steam = 1000 * LATENT * basis["heat_price_usd_mj"]
     hx = fs.economizer
     exchanger = isinstance(hx, HeatExchangerData)
     if exchanger:
@@ -84,11 +74,12 @@ def costing(
         hx.recovered_MJ_h = pe.Expression(
             expr=batches * u.convert(hx.heat_duty[0] * u.s, to_units=u.MJ) / u.MJ
         )
+        hx.trim_MJ_h = pe.Expression(expr=hot_return * 4.18 * (hx.hot_out_C - tc))
     else:
-        hx.hot_out_C = pe.Expression(expr=th - recovery * (th - tc))
-        hx.recovered_MJ_h = pe.Expression(
-            expr=hx.hot_feed.liquid_m3_h * 4.18 * (th - hx.hot_out_C)
-        )
+        hx.hot_out_C = pe.Expression(expr=hx.temperature_hot_out[0] / u.K - 273.15)
+        mj_h = u.MJ / u.hr
+        hx.recovered_MJ_h = pe.Expression(expr=u.convert(hx.heat_duty[0], mj_h) / mj_h)
+        hx.trim_MJ_h = pe.Expression(expr=u.convert(hx.trim_duty[0], mj_h) / mj_h)
     recovered = hx.recovered_MJ_h
     compressor_kw = (
         (recycle_co2 + makeup_co2) / 44.01 * 8.314 * 298 * log(pc / ph) / (0.70 * 3600)
@@ -109,7 +100,6 @@ def costing(
     stripper += overhead_heat
     # With 25 C utilities, mechanically chill the remaining recycle trim
     # and ambient makeup. A 3 K cooling-water approach and COP 3 are assumed.
-    hx.trim_MJ_h = pe.Expression(expr=hot_return * 4.18 * (hx.hot_out_C - tc))
     trim = hx.trim_MJ_h
 
     def positive(x):
@@ -117,9 +107,11 @@ def costing(
 
     chilled = trim - positive(trim - hot_return * 4.18 * positive(28 - tc))
     chilled += purge * 4.18 * positive(25 - tc)
-    bed = liquid / 10  # m3, 10 bed volumes/h, duty + regenerating spare
-    carbon = liquid / 12
-    regen_m3_h = bed / 72  # one bed regenerated per 72 operating hours
+    ix = fs.ix_polishing
+    ix.bed_m3 = pe.Expression(expr=liquid / 10)
+    ix.carbon_m3 = pe.Expression(expr=liquid / 12)
+    ix.regeneration_m3_h = pe.Expression(expr=ix.bed_m3 / 72)
+    bed, carbon, regen_m3_h = ix.bed_m3, ix.carbon_m3, ix.regeneration_m3_h
     di = (
         wash
         + purge
@@ -159,19 +151,19 @@ def costing(
                     scaled_param=item.size,
                     n_equip=count,
                     scale_down_parallel_equip=False,
-                    CEPCI_year="2023",
+                    CEPCI_year=year,
                 ),
             )
             bec = item.costing.bare_erected_cost[account]
             calculate_variable_from_constraint(
                 bec, item.costing.bare_erected_cost_eq[account]
             )
-            installed = u.convert(bec * plant.Lang_factor, u.USD_2023)
+            installed = u.convert(bec * plant.Lang_factor, usd)
         else:
             item.installed_package = pe.Expression(
                 expr=count * cost * (duty / ref) ** exponent * u.USD_2023
             )
-            installed = item.installed_package
+            installed = u.convert(item.installed_package, usd)
         equipment.append((step, installed, bool(account)))
 
     unit(
@@ -201,8 +193,11 @@ def costing(
         hx.chen_lmtd_K = pe.Expression(expr=hx.delta_temperature[0] / u.K)
         area = batches / 3600 * hx.area / u.m**2
     else:
-        dt1 = th - tc - recovered / (liquid * 4.18)
-        dt2 = hx.hot_out_C - tc
+        # Both terminal differences use the economizer's own inlet states.
+        dt1 = (
+            hx.temperature_hot_in[0] - hx.temperature_cold_in[0]
+        ) / u.K - recovered / (liquid * 4.18)
+        dt2 = hx.approach_temperature[0] / u.K
         hx.chen_lmtd_K = pe.Expression(expr=(dt1 * dt2 * (dt1 + dt2) / 2) ** (1 / 3))
         area = recovered / (3.6 * hx.chen_lmtd_K)
     unit(4, "Feed-effluent exchanger", area, "m2", 100, 185000)
@@ -215,17 +210,21 @@ def costing(
     unit(5, "Magnetic separator", dry / 1000, "t/h dry", 2, 85000)
     unit(5, "Bagging line", dry / 1000, "t/h dry", 2, 220000)
 
-    output = dry * HOURS / 1000
+    output = dry * hours / 1000
     costs = {}
     for step in range(1, 6):
         costs[f"Capital step {step}"] = (
-            CRF
-            * sum(price / u.USD_2023 for stage, price, _ in equipment if stage == step)
+            crf
+            * basis["capital_factor"]
+            * sum(price / usd for stage, price, _ in equipment if stage == step)
             / output
         )
-    resin_fill = 2 * bed * 8500
-    carbon_fill = carbon * 500 * 2.50
-    costs["Media first fill"] = CRF * (resin_fill + carbon_fill) / output
+    media = {"Resin": 8500, "GAC": 2.50}
+    resin_fill = 2 * bed * purchase_price("Resin first fill", prices, defaults=media)
+    carbon_fill = (
+        carbon * 500 * purchase_price("GAC first fill", prices, defaults=media)
+    )
+    costs["Media first fill"] = crf * (resin_fill + carbon_fill) / output
     utilities = {
         "Chilling": chilled / (3.6 * 3),
         "Compression": compressor_kw,
@@ -236,7 +235,7 @@ def costing(
     }
     # Each entry carries an hourly physical demand and a price per physical unit.
     rates = {
-        name: (kw * u.kWh / u.hr, 0.0851 * u.USD_2023 / u.kWh)
+        name: (kw * u.kWh / u.hr, basis["electricity_price_usd_kwh"] * usd / u.kWh)
         for name, kw in utilities.items()
     }
     for name, heat in [
@@ -246,49 +245,63 @@ def costing(
     ]:
         rates[name] = (
             heat / (1000 * LATENT) * u.tonne / u.hr,
-            steam * u.USD_2023 / u.tonne,
+            steam * usd / u.tonne,
         )
     rates["Water and DI polishing"] = (
         di * u.m**3 / u.hr,
-        (0.00386 * 264.172 + 0.65) * u.USD_2023 / u.m**3,
+        (basis["water_price_usd_gal"] * 264.172 + basis["di_polishing_usd_m3"])
+        * usd
+        / u.m**3,
     )
     cooling = overhead_heat + trim
     rates["Cooling water service"] = (
         cooling / 1000 * u.GJ / u.hr,
-        0.35 * u.USD_2023 / u.GJ,
+        basis["cooling_price_usd_gj"] * usd / u.GJ,
     )
-    prices = PRICES | (unit_prices or {})
     purchases = {
         "CO2 makeup": (makeup_co2, u.kg, 0.14),
-        "Resin replacement": (2 * bed / (4 * HOURS), u.m**3, 8500),
-        "GAC replacement": (carbon * 500 / HOURS, u.kg, 2.50),
+        "Resin replacement": (
+            2 * bed / (4 * hours),
+            u.m**3,
+            purchase_price("Resin replacement", prices, defaults=media),
+        ),
+        "GAC replacement": (
+            carbon * 500 / hours,
+            u.kg,
+            purchase_price("GAC replacement", prices, defaults=media),
+        ),
         "HCl regeneration": (
             regen_m3_h * 60 / 0.31,
             u.kg,
-            prices.get("HCl regeneration", purchase_price("HCl", prices)),
+            purchase_price("HCl regeneration", prices),
         ),
         "NaOH regeneration": (
             regen_m3_h * 40,
             u.kg,
-            prices.get("NaOH regeneration", purchase_price("NaOH", prices)),
+            purchase_price("NaOH regeneration", prices),
         ),
         "Aqueous effluent": (effluent_bleed + wash + 5 * regen_m3_h, u.m**3, 2),
         "Filter media and bags": (dry / 1000, u.tonne, 12),
     }
-    for name, (demand, basis, price) in purchases.items():
-        rates[name] = (demand * basis / u.hr, price * u.USD_2023 / basis)
+    for name, (demand, unit_basis, price) in purchases.items():
+        rates[name] = (
+            demand * unit_basis / u.hr,
+            prices.get(name, price) * usd / unit_basis,
+        )
+    plant.purchases = rates
     resources = {}
     for name, (flow, _) in rates.items():
         resources[name] = pe.Expression(fs.time, rule=lambda b, t, flow=flow: flow)
         plant.add_component(name, resources[name])
     plant.build_REE_process_costs(
+        preserve_resource_prices=True,
         resources=resources,
         resource_prices={k: v[1] for k, v in rates.items()},
         chemicals=list(purchases),
         waste=[],
-        annual_revenue=0 * u.USD_2023 / u.year,
+        annual_revenue=0 * usd / u.year,
         production_rate=dry * u.kg / u.hr,
-        additional_chemicals_cost=(resin_fill + carbon_fill) * u.USD_2023,
+        additional_chemicals_cost=(resin_fill + carbon_fill) * usd,
     )
     plant.other_plant_costs.unfix()
     plant.packages_eq = pe.Constraint(
@@ -297,10 +310,8 @@ def costing(
             sum(price for _, price, uky in equipment if not uky), plant.CEPCI_units
         )
     )
-    plant.maintenance_and_material_cost_eq.set_value(
-        plant.maintenance_and_material_cost == 0.0275 * plant.total_TPC / u.year
-    )
-    annual = u.USD_2023 / u.year
+    complete_costing(plant, basis)
+    annual = usd / u.year
 
     def per_output(amount):
         return u.convert(amount, annual) / annual / output
@@ -321,15 +332,13 @@ def costing(
     costs["Fixed overhead"] = per_output(
         0.2 * plant.capacity_factor * plant.total_fixed_OM_cost
     )
+    plant.return_cooling_usd_y = pe.Expression(expr=0)
+    plant.finished_t_y = pe.Expression(expr=output)
     plant.train_usd_t = pe.Expression(
-        expr=per_output(
-            plant.annualized_cost / u.year
-            + plant.total_fixed_OM_cost
-            + plant.capacity_factor * plant.total_variable_OM_cost[0]
-        )
+        expr=(plant.annual_cost_usd_y + plant.return_cooling_usd_y) / plant.finished_t_y
     )
     return (
         costs,
-        u.convert(plant.total_TPC, u.USD_2023) / u.USD_2023,
+        u.convert(plant.total_TPC, usd) / usd,
         (stripper + dryer + wash_heat) / (1000 * LATENT),
     )

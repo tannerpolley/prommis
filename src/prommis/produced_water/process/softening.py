@@ -617,7 +617,10 @@ def softening_masses(feed):
 
 def softening_prices(unit_prices=None):
     """Resolve purchase prices for pure reagents, 31% HCl and post-wash wet waste."""
-    from prommis.produced_water.process.costing import load_screening_cost_assumptions
+    from prommis.produced_water.process.costing import (
+        load_screening_cost_assumptions,
+        purchase_price,
+    )
 
     prices = load_screening_cost_assumptions()
     defaults = {
@@ -626,10 +629,13 @@ def softening_prices(unit_prices=None):
         "softening_HCl31": prices.hcl_31pct_solution_price,
         "sludge": 0.05,
     }
-    overrides = unit_prices or {}
     return {
-        key: overrides.get("softening_sludge" if key == "sludge" else key, price)
-        for key, price in defaults.items()
+        key: purchase_price(
+            "softening_sludge" if key == "sludge" else key,
+            unit_prices,
+            defaults=defaults,
+        )
+        for key in defaults
     }
 
 
@@ -725,6 +731,18 @@ def split_washed(washed, service_fraction):
     }
 
 
+def qualified_volume_m3(volume, qualification):
+    """Only a passed receiving-use assay can qualify the delivered water."""
+    record = qualification or {}
+    if (
+        record.get("passed") is True
+        and record.get("receiving_use")
+        and record.get("quality_evidence")
+    ):
+        return volume
+    return 0.0
+
+
 def water_service_accounts(
     washed,
     service,
@@ -803,13 +821,7 @@ def water_service_accounts(
     raw_l = raw_l_h * period_h
     duties = {k: n * raw_l for k, n in softening_masses(washed).items()}
     volume = service["feed_l"] * raw_l / 1000
-    record = qualification or {}
-    qualified = (
-        record.get("passed") is True
-        and bool(record.get("receiving_use"))
-        and bool(record.get("quality_evidence"))
-    )
-    qualified_volume = volume if qualified else 0.0
+    qualified_volume = qualified_volume_m3(volume, qualification)
     credited_volume = min(requested_offtake_m3, qualified_volume)
     prices = softening_prices(unit_prices)
     return {

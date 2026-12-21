@@ -32,7 +32,7 @@ from idaes.core.util.misc import add_object_reference
 from idaes.models.unit_models.mixer import MixingType, MomentumMixingType
 from idaes.models.unit_models.separator import EnergySplittingType, SplittingType
 
-from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
+from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2
 from prommis.produced_water.extraction import stage
 from prommis.produced_water.native_flowsheet import finishing_warm_start
 from prommis.produced_water.process import costing
@@ -74,8 +74,10 @@ def strip_preparation(acid, volume_l):
 
 def connect_strip(model, assumptions, ratio_bounds):
     """Strip the loaded organic and return the residual complexes."""
-    d2_stage.d2_accounts.validate_entrainment(assumptions["entrainment_l_per_l"])
-    fs, rc = model.fs, d2_stage.rc
+    from prommis.produced_water.thermodynamics import d2ehdtpa_buphen_reactions as rc
+
+    d2.validate_entrainment(assumptions["entrainment_l_per_l"])
+    fs = model.fs
     n = len(fs.stages)
     org = fs.stage[1].outlet
     complexes = {e: s for e, s in dict(rc.COMPLEX, Na="naa").items() if s in org}
@@ -307,7 +309,6 @@ def organic_volume(contacts, organic_m3_h, geometry):
 def formulation(model):
     """kg purchased per nominal cubic metre of charged organic, including startup base."""
     fs, d = model.fs, model.case.decisions
-    d2 = d2_stage.d2_accounts
     volume = fs.design.organic_volume
     sites = fs.parameters["sites_total_mol"] / volume
     modifiers = model.case.process_assumptions.get(
@@ -336,7 +337,7 @@ def recovery_accounts(model, assumptions, raw_l_h, unit_prices):
     q = raw_l_h / 1000
     preparation = strip.preparation
     free_b = fs.stage[len(fs.stages)].outlet["buphen"] / fs.design.organic_volume
-    lost = d2_stage.d2_accounts.separated_losses(
+    lost = d2.separated_losses(
         getattr(fs, "raffinate_entrained_organic", {}),
         recycle.strip_loss,
         free_b,
@@ -344,14 +345,14 @@ def recovery_accounts(model, assumptions, raw_l_h, unit_prices):
         + recycle.strip_entrained_volume_l,
         aqueous_volume=fs.aqueous_volume,
         buphen_partition=assumptions.get(
-            "buphen_partition", d2_stage.d2_accounts.BUPHEN_ORGANIC_AQUEOUS_PARTITION
+            "buphen_partition", d2.BUPHEN_ORGANIC_AQUEOUS_PARTITION
         ),
         octanol_dissolution_fraction=assumptions.get(
             "octanol_dissolution_fraction", 1.0
         ),
         modifier_fractions=assumptions.get(
             "modifier_volume_fractions",
-            d2_stage.d2_accounts.HISTORICAL_OCTANOL_FRACTIONS,
+            d2.HISTORICAL_OCTANOL_FRACTIONS,
         ),
     )
     fs.losses = Expression(tuple(lost), rule=lambda b, k: lost[k])
@@ -380,7 +381,9 @@ def recovery_accounts(model, assumptions, raw_l_h, unit_prices):
                     value(fs.losses[f"octanol_{i}_{mechanism}"]) for i in (1, 2)
                 )
             purchase_prices[name] = costing.purchase_price(
-                name, prices, octanol_masses=octanol_masses
+                name,
+                duties.prices if octanol_masses is None else prices,
+                octanol_masses=octanol_masses,
             )
     buys = {
         name: Purchase(
@@ -427,7 +430,12 @@ def recovery_accounts(model, assumptions, raw_l_h, unit_prices):
     volumes = organic_volume(contacts, org, "central")
     equipment["surge"] = Equipment("5.1", volumes["surge"] * u.m**3)
     fill = {
-        name: FirstFill(n * sum(volumes.values()), duties.prices[name])
+        name: FirstFill(
+            n * sum(volumes.values()),
+            duties.prices[
+                f"first_fill_{name}" if f"first_fill_{name}" in prices else name
+            ],
+        )
         for name, n in formulation(model).items()
     }
     dissolved = {"BuPhen": fs.losses["BuPhen_dissolution"] * raw_l_h * u.kg / u.hr}
@@ -485,6 +493,7 @@ def optimize(model, solve_system):
 
 def build(route, model, admission, *, square=False, square_solver=None):
     """Assemble the existing cascade, strip and solvent recycle."""
+    from prommis.produced_water.extraction import d2ehdtpa_buphen_stage as d2_stage
     from prommis.produced_water.produced_water_flowsheet import _square_solver
 
     applicability = admission.applicability
@@ -503,7 +512,7 @@ def build(route, model, admission, *, square=False, square_solver=None):
     fixed = {k: settings[k] for k in ("B", "S", "O_A")}
     site_basis = fresh_li
     if record is None:
-        site_basis /= 1 - d2_stage.d2_accounts.RECYCLED_LI_FRACTION
+        site_basis /= 1 - d2.RECYCLED_LI_FRACTION
     else:
         low, high = design_range["sites_mol_l"]
         if not low <= fixed["S"] * fresh_li / fixed["O_A"] <= high:
@@ -707,7 +716,8 @@ def build(route, model, admission, *, square=False, square_solver=None):
         duties=duties,
         costing=contribution,
         process_case=route.case,
-        unit_prices=prices,
+        unit_prices=prices
+        | {"NaOH": duty_block.prices["NaOH"], "HCl": duty_block.prices["HCl"]},
         carbonation_start=reference,
         reference_equipment=reference_equipment,
         connect_return=connect_return if record is None else None,

@@ -108,14 +108,69 @@ def test_westmoreland_square_and_optimized():
 
 
 @pytest.mark.component
-@requires_native_flash
-@pytest.mark.parametrize("capacity_m3_h", [100, 1000])
-def test_capacity_sizing_and_absolute_finishing_closure(capacity_m3_h):
-    model = pw.build(capacity_m3_h=capacity_m3_h)
-    pw.set_scaling(model)
-    pw.initialize_system(model)
-    square = pw.solve_system(model)
-    assert square["dof"] == 0
+def test_capacity_sizing_and_absolute_finishing_closure():
+    reference = None
+    for capacity in (1000, 100):
+        model = pw.build(capacity_m3_h=capacity, square_start=True)
+        pw.set_scaling(model)
+        pw.initialize_system(model)
+        row = pw.solve_system(model)
+        assert row["dof"] == 0
+        fs, data = model.fs, model.plant_inputs
+        assert model.recovery.liquor.raw_l_h == 1000 * capacity
+        assert abs(row["li_closure_kg_h"]) < 1e-6
+        assert all(
+            c.active and c.lslack() >= -1e-6 and c.uslack() >= -1e-6
+            for c in fs.plant_sizing.capacities.values()
+        )
+        intensive = {k: pe.value(v) for k, v in model.operating_controls.items()}
+        intensive.update(
+            {
+                k: row[k]
+                for k in ("purity_pct", "Na_ppm", "overall_pct", "hot_total_bar")
+            }
+        )
+        duties = [
+            model.feed_handoff.liquid.volume_l_h,
+            capacity * fs.design.organic_volume,
+            model.recovery.liquor.volume_m3_h,
+            fs.carbonation.crystal_kg_h,
+            fs.carbonation.cake_water_kg_h,
+            data["mvr_feed_m3_h"],
+            data["mvr_vapor_kg_h"],
+            row["circulation_m3_h"],
+            fs.ix_polishing.bed_m3,
+            fs.ix_polishing.regeneration_m3_h,
+            fs.economizer.recovered_MJ_h,
+            row["steam_t_h"],
+            row["dry_product_kg_h"],
+            row["finished_t_y"],
+            *(
+                data["purchases"][k][0]
+                for k in ("cleanup_NaOH", "cleanup_Na2CO3", "sludge", "purchased_heat")
+            ),
+            *(
+                data["equipment"][k][1]
+                for k in (
+                    "extraction_stage",
+                    "strip_stage",
+                    "regeneration_stage",
+                    "surge",
+                    "cleanup_hydroxide_tank",
+                    "product_conveyor",
+                )
+            ),
+        ]
+        rates = [pe.value(d) for d in duties]
+        if reference is None:
+            reference = intensive, rates
+        else:
+            assert intensive == pytest.approx(reference[0], rel=1e-6)
+            assert rates == pytest.approx([0.1 * r for r in reference[1]], rel=1e-6)
+        _check_absolute_closure(model, row, capacity)
+
+
+def _check_absolute_closure(model, square, capacity_m3_h):
     if capacity_m3_h == 100:
         equipment = model.case.plant_inputs
         assert equipment["mvr_configuration"] == (1, 1)
@@ -406,3 +461,39 @@ def test_native_upstream_benchmarks(route, target, monkeypatch):
     assert degrees_of_freedom(model) == 10
     assert_no_legacy_blocks(model)
     assert row["total_usd_t"] == pytest.approx(target, abs=0.05)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize(
+    "specific",
+    [None, "first_fill_NaOH", "regeneration_NaOH", "cleanup_NaOH", "NaOH regeneration"],
+)
+def test_inherited_caustic_price(specific):
+    scenario = {"NaOH": 0.570} if specific is None else {specific: 0, "NaOH": 0.123}
+    solvent = (
+        None if specific is None else pw.SolventSystem(unit_prices={"NaOH": 0.570})
+    )
+    model = pw.build(
+        square_start=True, solvent=solvent, objective_inputs={"unit_prices": scenario}
+    )
+    fs, data = model.fs, model.plant_inputs
+    assert data["crude_gate_costing_basis"] == "historical_crude_dryer"
+    charges = {
+        "first_fill_NaOH": model.recovery.costing.first_fill["NaOH"].price_usd_kg,
+        "regeneration_NaOH": data["purchases"]["regeneration_NaOH"][1],
+        "cleanup_NaOH": data["purchases"]["cleanup_NaOH"][1],
+        "NaOH regeneration": fs.finishing_costing.purchases["NaOH regeneration"][1],
+    }
+    before = pe.value(data["first_fill_usd"])
+    parameter = fs.plant_sizing.solvent_prices["NaOH"]
+    assert pe.value(parameter) == 0.570
+    for price in (0.570, 0.285):
+        parameter.set_value(price)
+        for name, charge in charges.items():
+            assert pe.value(charge) == (0 if name == specific else price)
+    delta = (
+        0
+        if specific == "first_fill_NaOH"
+        else 0.285 * pe.value(data["fill_mass_kg"]["NaOH"])
+    )
+    assert before - pe.value(data["first_fill_usd"]) == pytest.approx(delta)

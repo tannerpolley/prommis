@@ -644,7 +644,11 @@ class TBPFeCl3Route:
             sides.update(wash_return=split["returned"], aqueous_bleed=split["purged"])
             return split
 
-        accounts, duties = recovery_accounts(train, self.cost_basis)
+        accounts, duties = recovery_accounts(
+            train,
+            self.cost_basis,
+            operating_hours=getattr(model, "economic_basis", {}).get("operating_hours"),
+        )
 
         def initialize_costing():
             train.verify_conservation()

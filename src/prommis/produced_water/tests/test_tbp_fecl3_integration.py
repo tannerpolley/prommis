@@ -350,7 +350,11 @@ def test_square_solve_conservation_and_zero_epcsaft_blocks(route):
         pytest.skip("IPOPT required")
     model = pe.ConcreteModel()
     admission = route.admit(_delivery())
+    model.economic_basis = {"operating_hours": 4250}
     result = route.build(model, admission, square=True, square_solver=solver)
+    lining = result.costing.purchases["tbp_lining"]
+    assert pe.value(lining.rate * lining.price) * 4250 == pytest.approx(375)
+    assert route.cost_basis.operating_hours_year == 8000
 
     assert degrees_of_freedom(model) == 0
     assert_units_consistent(model)

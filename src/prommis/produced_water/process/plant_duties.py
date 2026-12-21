@@ -13,6 +13,7 @@ masses kg/h, heat MJ/h and power kW. All equipment sees the hourly nameplate dut
 import math
 from dataclasses import replace
 from functools import cache
+from numbers import Integral
 
 from pyomo.environ import Block, Constraint, ConstraintList, Param, Var
 from pyomo.environ import units as u
@@ -54,11 +55,11 @@ def thickener_power_kw(count, volume_per_vessel_ft3):
 
 
 @cache
-def sensible_heat_mj_kg():
+def sensible_heat_mj_kg(inlet_k=298.15, outlet_k=343.15, pressure_pa=101325):
     from idaes.models.properties.iapws95 import htpx
 
-    p = 101325 * u.Pa
-    return (htpx(T=343.15 * u.K, P=p) - htpx(T=298.15 * u.K, P=p)) / (
+    p = pressure_pa * u.Pa
+    return (htpx(T=outlet_k * u.K, P=p) - htpx(T=inlet_k * u.K, P=p)) / (
         1e6 * brines.WATER_MOLAR_MASS_KG
     )
 
@@ -78,6 +79,35 @@ UTILITY_UNITS = {"power": u.kW, "heat": u.MJ / u.hr, "fresh_water": u.m**3 / u.h
 
 def value_unit(duty, unit):
     return u.convert_value(1.0, from_units=duty.units, to_units=unit) * duty.quantity
+
+
+def water_credit_usd_h(handoff):
+    """Reconcile eligible reuse against the delivered service stream and period."""
+    if handoff is None or "softening" not in handoff.conditioning_operations:
+        return 0.0
+    from prommis.produced_water.process.softening import qualified_volume_m3
+
+    ledger = handoff.treatment_accounts["water_service"]
+    if "credit_usd" not in ledger:
+        return 0.0
+    period = ledger["period_h"]
+    service = handoff.side_streams.get("water_service")
+    volume = service.volume_l_h * period / 1000 if service is not None else 0
+    qualified = qualified_volume_m3(volume, ledger["receiving_use_qualification"])
+    requested, price = (
+        ledger["requested_eligible_offtake_m3"],
+        ledger["unit_value_usd_m3"],
+    )
+    credited = min(requested, qualified)
+    if (
+        not all(math.isfinite(n) and n >= 0 for n in (requested, price))
+        or not math.isclose(volume, ledger["water_service_m3"])
+        or not math.isclose(qualified, ledger["qualified_m3"])
+        or not math.isclose(credited, ledger["credited_m3"])
+        or not math.isclose(credited * price, ledger["credit_usd"])
+    ):
+        raise ValueError("Inconsistent whole-water service credit")
+    return ledger["credit_usd"] / period
 
 
 def conditioning_purchases(handoff):
@@ -100,6 +130,11 @@ def conditioning_purchases(handoff):
         or period <= 0
         or masses.keys() != quantities.keys()
         or masses.keys() != prices.keys()
+        or any(not math.isfinite(p) or p < 0 for p in prices.values())
+        or not math.isclose(
+            math.fsum(quantities[k] * prices[k] for k in quantities),
+            service["gross_treatment_usd"],
+        )
         or any(not math.isclose(quantities[k], n * raw_l) for k, n in masses.items())
         or not math.isclose(service["wash_water_mol"], washed["wash_water_mol"] * raw_l)
     ):
@@ -133,11 +168,15 @@ def merge_purchases(conditioning, recovery, common):
 
 
 def build(model, scenario, *, crude_dryer, handoff=None):
+    if not hasattr(model, "economic_basis"):
+        # Direct account callers may already supply resolved prices, CRF and staffing.
+        scenario = costing.economic_basis(scenario) | {
+            k: scenario[k] for k in ("crf", "staff_per_shift") if k in scenario
+        }
     fs, q = model.fs, scenario["capacity_m3_h"]
+    usd = getattr(u, f"USD_{scenario['reporting_year']}")
     carbon = fs.carbonation
     annual_hours = scenario["operating_hours"]
-    if q <= 0 or not 0 < annual_hours <= 8766:
-        raise ValueError("Invalid plant flow or operating hours")
     eq, buys, chemicals, waste = {}, {}, [], []
     thickeners, thickener_ratings = {}, {}
     fs.plant_sizing = b = Block()
@@ -167,11 +206,14 @@ def build(model, scenario, *, crude_dryer, handoff=None):
             raise ValueError(f"Duplicate equipment account {name}")
         eq[name] = (code, size * unit, count)
 
-    def mix(name, flow, residence, codes):
+    def mix(name, flow, residence, codes, mass_kg_h=None):
         nonlocal power
         volume = flow * residence
         stir = basis.mixer_power_density * volume
-        power += stir + costing.hydraulics(flow, 0.0)["pump_power_kw"]
+        power += (
+            stir
+            + costing.hydraulics(flow, 0.0, aqueous_kg_h=mass_kg_h)["pump_power_kw"]
+        )
         account(name + "_tank", codes[0], volume, u.m**3)
         account(name + "_agitator", codes[1], stir, u.kW)
         account(name + "_pump", codes[2], flow, u.m**3 / u.hr)
@@ -215,23 +257,34 @@ def build(model, scenario, *, crude_dryer, handoff=None):
         )
 
     strip = recovery.liquor.volume_m3_h
-    liquor = strip + q * fs.cleanup.naoh_mol * flowsheet.MASS_KG_PER_MOL["NaOH"]
-    mix("cleanup_hydroxide", liquor, 0.5, ("8.1", "8.2", "8.3"))
-    liquor += q * fs.cleanup.na2co3_mol * flowsheet.MASS_KG_PER_MOL["Na2CO3"]
-    mix("cleanup_carbonate", liquor, 0.5, ("8.1", "8.2", "8.3"))
+    # The replay declares a nominal 1 kg/L prepared strip. Physical handoffs
+    # carry separate solvent and dissolved-species masses at the supplied volume.
+    mass = recovery.liquor.water_mol_h * brines.WATER_MOLAR_MASS_KG + sum(
+        n * brines.MOLAR_MASS[e] / 1000
+        for e, n in recovery.liquor.species_mol_h.items()
+    )
+    if recovery.carbonation_start is not None:
+        mass = strip * 1000
+    liquor = strip
+    for name, dose, component in (
+        ("cleanup_hydroxide", fs.cleanup.naoh_mol, "NaOH"),
+        ("cleanup_carbonate", fs.cleanup.na2co3_mol, "Na2CO3"),
+    ):
+        added = q * dose * flowsheet.MASS_KG_PER_MOL[component]
+        liquor += added
+        mass += 1000 * added
+        mix(name, liquor, 0.5, ("8.1", "8.2", "8.3"), mass)
     if any(
         e in recovery.liquor.species_mol_h for e in cleanup_and_evaporation.HARDNESS
     ):
         sludge = duty("cleanup_wet_kg_h", q * 1000 * fs.cleanup.wet_sludge_kg)
-        dry = sludge * (1 - scenario["moisture"])
+        dry = q * 1000 * fs.cleanup.dry_sludge_kg
         separate("cleanup", liquor, dry, sludge, ("8.6", "8.4", "8.5"))
     water += q * (
         fs.cleanup.water["fresh_wash_water_kg"]
         + fs.cleanup.water["concentrator_trim_water_kg"]
     )
-    mvr_feed = q * (
-        fs.cleanup.water["combined_filtrate_water_kg"] + liquor_kg(fs.cleanup.liquor)
-    )
+    mvr_feed = mvr_feed_m3_h(fs, q * 1000)
     for name, equipment in recovery.costing.equipment.items():
         if name in eq:
             raise ValueError(f"Duplicate equipment account {name}")
@@ -251,20 +304,24 @@ def build(model, scenario, *, crude_dryer, handoff=None):
         for item in recovery.costing.first_fill.values()
     )
 
-    dry = duty("product_kg_h", 1000 * q * carbon.product_mol * costing.CARBONATE_KG_MOL)
-    wet = dry / 0.895 if crude_dryer else dry + carbon.cake_water_kg_h
-    slurry = duty(
-        "carbonation_m3_h",
-        q * liquor_kg(carbon.mixer.mixed_state[0].flow_mol_comp),
-    )
-    mix("carbonation", slurry, 4.5, ("9.1", "9.3", "9.4"))
+    dry = duty("product_kg_h", carbon.crystal_kg_h)
+    wet = dry + carbon.cake_water_kg_h
+    slurry_mass = 1000 * q * liquor_kg(carbon.mixer.mixed_state[0].flow_mol_comp)
+    # Carbonation liquor has the screening density of 1 kg/L.
+    slurry = duty("carbonation_m3_h", slurry_mass / 1000)
+    mix("carbonation", slurry, 4.5, ("9.1", "9.3", "9.4"), slurry_mass)
     separate("product", slurry, dry, wet, ("9.7", "9.5", "9.6"))
     if crude_dryer:
         discharged = dry / 0.995
         account("product_bin", "3.1", discharged * 3, u.kg)
-    sensible = slurry * 1000 * sensible_heat_mj_kg()
+    pressure = scenario.get("carbonation_pressure_pa", 101325)
+    sensible = slurry_mass * sensible_heat_mj_kg(
+        value(recovery.liquor.temperature_k),
+        scenario["carbonation_temperature_k"],
+        pressure,
+    )
     account("carbonation_heater", "4.8", sensible, u.MJ / u.hr)
-    water += (wet - dry) / 1000
+    water += carbon.cake_water_kg_h / 1000
     # An equal volume of fresh wash displaces the interstitial liquor back to the mother stream.
     returned = fs.component("mother_liquor_return")
     condition_return = returned is not None and (
@@ -289,9 +346,9 @@ def build(model, scenario, *, crude_dryer, handoff=None):
     mvr = n, segment = scenario.get("mvr_configuration") or mvr_configuration(
         value(feed_mgd)
     )
-    lo, hi = ((0, 0.2), (0.2, 1), (1, 5))[segment]
-    b.mvr_minimum_mgd = Param(initialize=lo * n, mutable=True)
-    b.mvr_maximum_mgd = Param(initialize=hi * n, mutable=True)
+    lo, hi = mvr_interval(n, segment)
+    b.mvr_minimum_mgd = Param(initialize=lo, mutable=True)
+    b.mvr_maximum_mgd = Param(initialize=hi, mutable=True)
     b.capacities.add((b.mvr_minimum_mgd, feed_mgd, b.mvr_maximum_mgd))
     if "mvr_vapor_rating_kg_h" in scenario:
         b.mvr_vapor_limit_kg_h = Param(
@@ -309,7 +366,7 @@ def build(model, scenario, *, crude_dryer, handoff=None):
         )
     else:
         quote_musd = b.mvr_reference_cost_musd
-    installed = u.convert(quote_musd * 1e6 * u.USD_2009, u.USD_2023)
+    installed = u.convert(quote_musd * 1e6 * u.USD_2009, usd)
     power += costing.mvr_power_kw(vapor_kg_h)
     dryer = None
     dryer_rating = None
@@ -328,9 +385,7 @@ def build(model, scenario, *, crude_dryer, handoff=None):
             evaporation_kg_h=vapor,
             heat_mj_h=vapor * (317.5 / 136.1) * costing.WATER_LATENT_HEAT_MJ_KG,
             power_kw=trains * (fan + drive),
-            installed_cost=u.convert(
-                trains * purchase * 1.5 * 2.25 * u.USD_1994, u.USD_2023
-            ),
+            installed_cost=u.convert(trains * purchase * 1.5 * 2.25 * u.USD_1994, usd),
         )
         installed += dryer["installed_cost"]
         power += dryer["power_kw"]
@@ -359,22 +414,32 @@ def build(model, scenario, *, crude_dryer, handoff=None):
     for name, purchase in purchases.items():
         if purchase.price is None:
             raise ValueError(f"Missing purchase price for {name}")
-        buys[name] = (purchase.rate, purchase.price)
+        # Re-denominate face-value screening prices without equipment escalation.
+        price = purchase.price
+        if usd is not u.USD_2023 and name != "tbp_lining":
+            price = price * usd / u.USD_2023
+        buys[name] = (purchase.rate, price)
         (waste if purchase.classification == "waste" else chemicals).append(name)
     heat += duties.get("heat", 0)
-    energy = scenario.get("energy_factor", 1.0)
     buys["purchased_power"] = (
         power * u.kW,
-        energy * costing.INDUSTRIAL_ELECTRICITY_USD_KWH * costing.usd_per(u.kWh),
+        scenario["electricity_price_usd_kwh"] * usd / u.kWh,
     )
-    heat_price = scenario.get("heat_price_usd_mj", costing.USEFUL_HEAT_USD_MJ)
     buys["purchased_heat"] = (
         heat * u.MJ / u.hr,
-        energy * heat_price * costing.usd_per(u.MJ),
+        scenario["heat_price_usd_mj"] * usd / u.MJ,
     )
-    buys["purchased_water"] = (water * u.m**3 / u.hr, 0.00386 * costing.usd_per(u.gal))
+    buys["purchased_water"] = (
+        water * u.m**3 / u.hr,
+        scenario["water_price_usd_gal"] * usd / u.gal,
+    )
     return dict(
         equipment=eq,
+        water_credit_usd_y=annual_hours * water_credit_usd_h(handoff),
+        recovery_heat_mj_h=duties.get("heat", 0),
+        carbonation_mass_kg_h=slurry_mass,
+        carbonation_temperature_k=scenario["carbonation_temperature_k"],
+        carbonation_pressure_pa=pressure,
         product_thickener_count=thickeners["product"],
         thickener_ratings=thickener_ratings,
         purchases=buys,
@@ -441,18 +506,37 @@ def dryer_configuration(evaporation_kg_h, discharge_kg_h):
 
 
 def mvr_configuration(feed_mgd):
-    if feed_mgd <= 0:
+    if not math.isfinite(feed_mgd) or feed_mgd <= 0:
         raise ValueError("MVR sizing requires a positive liquid feed")
     trains = math.ceil(feed_mgd / MVR_PACKAGES[-1][0])
     flow = feed_mgd / trains
-    return trains, 0 if flow < 0.2 else 1 if flow <= 1 else 2
+    if flow < MVR_PACKAGES[0][0]:
+        return trains, 0
+    return trains, next(
+        i for i, (capacity, _) in enumerate(MVR_PACKAGES) if i and flow <= capacity
+    )
 
 
-def check_mvr_rating(fs, assumptions, raw_l_h, applicability):
-    """Check an explicitly rated MVR at the current liquid and vapor flow."""
-    if not ({"mvr_configuration", "mvr_vapor_rating_kg_h"} & assumptions.keys()):
-        return
-    volumetric_feed = (
+def mvr_interval(trains, segment):
+    """Admissible total liquid feed in US MGD for a fixed hardware selection."""
+    if (
+        not isinstance(trains, Integral)
+        or isinstance(trains, bool)
+        or trains < 1
+        or not isinstance(segment, Integral)
+        or isinstance(segment, bool)
+        or not 0 <= segment < len(MVR_PACKAGES)
+    ):
+        raise ValueError("Invalid MVR train count or segment")
+    return (
+        trains * MVR_PACKAGES[segment - 1][0] if segment else 0,
+        trains * MVR_PACKAGES[segment][0],
+    )
+
+
+def mvr_feed_m3_h(fs, raw_l_h):
+    """Filtered solutes plus filtrate water at the cleanup density of 1 kg/L."""
+    return (
         raw_l_h
         / 1000
         * (
@@ -460,20 +544,26 @@ def check_mvr_rating(fs, assumptions, raw_l_h, applicability):
             + liquor_kg(fs.cleanup.liquor)
         )
     )
+
+
+def check_mvr_rating(fs, assumptions, raw_l_h, applicability):
+    """Check an explicitly rated MVR at the current liquid and vapor flow."""
+    if not ({"mvr_configuration", "mvr_vapor_rating_kg_h"} & assumptions.keys()):
+        return
+    volumetric_feed = mvr_feed_m3_h(fs, raw_l_h)
     feed_mgd = (
         value(volumetric_feed)
         * u.convert_value(1, from_units=u.m**3 / u.hr, to_units=u.gallon / u.day)
         / 1e6
     )
     trains, size = assumptions.get("mvr_configuration") or mvr_configuration(feed_mgd)
-    lo = MVR_PACKAGES[size - 1][0] if size else 0
-    hi = MVR_PACKAGES[size][0]
+    lo, hi = mvr_interval(trains, size)
     checks = [
         DomainCheck(
             "mvr_liquid_feed",
             feed_mgd,
-            trains * lo,
-            trains * hi,
+            lo,
+            hi,
             "US Mgal/day",
             "installed MVR train rating",
         )
@@ -503,7 +593,8 @@ def check_mvr_rating(fs, assumptions, raw_l_h, applicability):
 
 def mvr_quote(trains, segment):
     """USBR 2009 million USD, reference flow in MGD, and exponent."""
+    lo, hi = mvr_interval(trains, segment)
     if segment == 0:
         return trains * MVR_PACKAGES[0][1], 1.0, 0.0
-    (lo, a), (hi, b) = MVR_PACKAGES[segment - 1 : segment + 1]
-    return trains * a, trains * lo, math.log(b / a) / math.log(hi / lo)
+    a, b = MVR_PACKAGES[segment - 1][1], MVR_PACKAGES[segment][1]
+    return trains * a, lo, math.log(b / a) / math.log(hi / lo)

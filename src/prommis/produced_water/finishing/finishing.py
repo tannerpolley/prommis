@@ -22,7 +22,7 @@ from idaes.core.util.model_statistics import degrees_of_freedom
 from idaes.core.util.scaling import set_scaling_factor
 from idaes.models.unit_models.flash import FlashData
 
-from prommis.produced_water.finishing.accounts import HOURS, LATENT, costing
+from prommis.produced_water.finishing.accounts import LATENT, costing
 from prommis.produced_water.finishing.connections import (
     connect,
     finishing_flowsheet,
@@ -35,7 +35,7 @@ from prommis.produced_water.native_properties import (
     eos_water_saturation_bar,
     set_finishing_state_bounds,
 )
-from prommis.produced_water.process.costing import CARBONATE_KG_MOL
+from prommis.produced_water.process.costing import CARBONATE_KG_MOL, economic_basis
 from prommis.produced_water.process.routes import (
     CAKE_GATE_BASIS,
     MARS_HILL_CAKE_REPLAY,
@@ -586,6 +586,14 @@ def _add_mother_return(fs, mother_liquor, hot_conc):
     )
 
 
+def _finishing_basis(model, objective_inputs, unit_prices):
+    if hasattr(model, "economic_basis"):
+        return model.economic_basis
+    inputs = dict(objective_inputs or {})
+    inputs["unit_prices"] = inputs.get("unit_prices", {}) | (unit_prices or {})
+    return economic_basis(inputs)
+
+
 def build_model(
     feed_y,
     gate,
@@ -603,10 +611,12 @@ def build_model(
     flash_builder=None,
     hardness_kg_kg=None,
     unit_prices=None,
+    objective_inputs=None,
     flash_start=None,
 ):
     """Build the tutorial example from its annual dry LCE rate with free controls."""
-    feed = feed_y * 1000 / HOURS
+    basis = _finishing_basis(model, objective_inputs, unit_prices)
+    feed = feed_y * 1000 / basis["operating_hours"]
     cake = CrudeCakeState(
         feed,
         feed * (0.105 / 0.895) * cake_load,
@@ -624,7 +634,7 @@ def build_model(
         settings,
         derivatives,
         flash_builder,
-        unit_prices,
+        basis,
         interaction=interaction,
         hot_pco2=hot_pco2,
         flash_start=flash_start,
@@ -641,6 +651,7 @@ def attach_finishing(
     bleed_return=None,
     bleed_return_fraction=0.0,
     unit_prices=None,
+    objective_inputs=None,
     flash_builder=None,
     derivatives="first_order",
     saturation_model="antoine",
@@ -653,7 +664,7 @@ def attach_finishing(
         settings,
         derivatives,
         flash_builder,
-        unit_prices,
+        _finishing_basis(model, objective_inputs, unit_prices),
         bleed_return=bleed_return,
         bleed_return_fraction=bleed_return_fraction,
         saturation_model=saturation_model,
@@ -666,7 +677,7 @@ def _build_finishing(
     settings,
     derivatives,
     flash_builder,
-    unit_prices,
+    basis,
     *,
     interaction=K_FIT,
     hot_pco2=None,
@@ -707,6 +718,7 @@ def _build_finishing(
         ) from exc
 
     m = finishing_flowsheet(model)
+    m.economic_basis = basis
     m.finishing_cake = cake_state
     m.finishing_derivatives = derivatives
     m.saturation_model = saturation_model
@@ -776,7 +788,7 @@ def _build_finishing(
     washed = connect(fs, "washed_cake", wash.outlet, cold, "cake_feed")
     fresh = washed.lce_kg_h[0] / KG_H
     feed_lce = feed + wash.incoming_dissolved_lce_kg_h[0] / KG_H
-    feed_y = feed_lce * HOURS / 1000
+    feed_y = feed_lce * basis["operating_hours"] / 1000
     crystal = hot.solid_mol_comp["Li2CO3"] * CARBONATE_KG_MOL / u.mol
     held = dryer.cake_moisture / (1 - dryer.cake_moisture)
     water_molar_mass = fs.finishing_water_molar_mass_kg
@@ -1013,7 +1025,6 @@ def _build_finishing(
         dry,
         batches * hot.feed_volume_m3 / u.m**3,
         purge_m3_h,
-        hx.hx,
         gross,
         makeup,
         co2_return,
@@ -1024,11 +1035,17 @@ def _build_finishing(
         cold.pc,
         ph,
         retained_cake_water_kg_h=0 if replay else wash.retained_water_kg_h[0] / KG_H,
-        unit_prices=unit_prices,
+        basis=basis,
         effluent_bleed=hot.effluent_bleed_m3_h,
     )
-    train = fs.finishing_costing.train_usd_t
-    total = gate * feed_lce / dry + train
+    plant = fs.finishing_costing
+    train = plant.train_usd_t
+    # Transfer the upstream net charge once on the actual incoming LCE basis,
+    # including dissolved lithium in the interstitial liquid of physical cakes.
+    plant.delivered_cost_usd_y = pe.Expression(
+        expr=gate * feed_y + plant.annual_cost_usd_y + plant.return_cooling_usd_y
+    )
+    total = plant.delivered_cost_usd_y / plant.finished_t_y
     if fix_controls:
         for key, var in finishing_controls(fs).items():
             var.fix(getattr(settings, key))
@@ -1154,6 +1171,10 @@ def _build_finishing(
         )
         row = dict(
             feed_t_y=feed_y,
+            finished_t_y=plant.finished_t_y,
+            delivered_cost_usd_y=plant.delivered_cost_usd_y,
+            reporting_year=basis["reporting_year"],
+            operating_hours=basis["operating_hours"],
             gate_usd_t=gate,
             cold_C=cold.tc,
             hot_C=hot.th,

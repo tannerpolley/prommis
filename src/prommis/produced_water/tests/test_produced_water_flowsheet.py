@@ -12,6 +12,7 @@ import os
 from types import SimpleNamespace
 
 import pyomo.environ as pe
+from pyomo.util.check_units import assert_units_consistent
 
 from idaes.core import FlowsheetBlock
 from idaes.core.util.diagnostics_tools.diagnostics_toolbox import DiagnosticsToolbox
@@ -21,7 +22,7 @@ import pytest
 
 from prommis.produced_water import produced_water_flowsheet as plant
 from prommis.produced_water.paths import REPO_ROOT
-from prommis.produced_water.process import strip_and_carbonation
+from prommis.produced_water.process import costing, strip_and_carbonation
 
 HERE = REPO_ROOT / "mars_hill"
 
@@ -579,6 +580,7 @@ def test_live_full_chain(destination, fraction, expected, monkeypatch):
     assert pe.value(
         model.fs.delivered_cost_usd_y / model.fs.finished_t_y
     ) == pytest.approx(expected, abs=0.005)
+    _check_annual_ledger(model, row)
     summary = plant.costing_summary(model, row)
     assert summary["total_tpc_musd"] > 0
     assert (
@@ -813,7 +815,14 @@ def test_conditioning_precedes_admission_and_costing(monkeypatch, host_paid):
             "service_fraction": 0.4,
             "period_h": 8,
             "host_paid": host_paid,
+            "qualification": dict(
+                passed=True, receiving_use="reuse", quality_evidence="assay"
+            ),
+            "requested_offtake_m3": 1000,
+            "unit_value_usd_m3": 2,
+            "unit_prices": {"softening_NaOH": 0.50},
         },
+        objective_inputs={"operating_hours": 4250, "unit_prices": {"NaOH": 0.570}},
     )
     assert calls == [feed]
     handoff = model.feed_handoff
@@ -823,7 +832,15 @@ def test_conditioning_precedes_admission_and_costing(monkeypatch, host_paid):
     )
     assert handoff.liquid.volume_l_h == pytest.approx(model.softening["feed_l"] * 60000)
     assert model.water_service is handoff.treatment_accounts["water_service"]
+    credit = handoff.side_streams["water_service"].volume_l_h / 1000 * 2 * 4250
+    assert pe.value(model.fs.water_credit_usd_y) == pytest.approx(credit)
+    assert pe.value(model.fs.upstream_cost_usd_y) == pytest.approx(
+        pe.value(model.fs.plant_costing.annual_cost_usd_y) - credit, rel=0, abs=1e-6
+    )
     purchases = model.plant_inputs["purchases"]
+    assert pe.value(purchases["cleanup_NaOH"][1]) == 0.570
+    if not host_paid:
+        assert pe.value(purchases["softening_NaOH"][1]) == 0.50
     water = model.fs.cleanup.water
     downstream = (
         100
@@ -864,3 +881,291 @@ def test_screen_refusal_precedes_conditioning_and_imports(monkeypatch):
     )
     with pytest.raises(MaterialApplicabilityError, match="missing evidence"):
         plant.build_upstream(route=route, conditioning="softening")
+
+
+@pytest.mark.unit
+def test_valid_economic_inputs():
+    year = pe.value(pe.units.convert(pe.units.year, pe.units.hr))
+    resolved = costing.economic_basis(dict(operating_hours=year, discount_rate=0))
+    assert resolved["capacity_factor"] == 1
+    assert resolved["crf"] == 1 / 20
+    assert resolved["staff_per_shift"]["engineer"] == pytest.approx(4 * 2080 / year)
+    for invalid in (
+        {"operating_hours": 0},
+        {"operating_hours": year + 1},
+        {"operating_hours": math.nan},
+        {"capacity_m3_h": 0},
+        {"capacity_factor": 1},
+        {"discount_rate": -0.1},
+        {"operating_life": 0},
+        {"reporting_year": 2100},
+        {"energy_factor": -1},
+        {"capital_factor": -1},
+        {"finishing_operators": -1},
+        {"operators": math.inf},
+        {"unit_prices": {"NaOH": -1}},
+        {"heat_price_usd_mj": math.nan},
+    ):
+        with pytest.raises(ValueError):
+            costing.economic_basis(invalid)
+
+
+def _check_annual_ledger(model, row):
+    # Rebuild the two REE screens from equipment, physical rates and labor.
+    fs, v, u = model.fs, pe.value, pe.units
+    basis, data = model.economic_basis, model.plant_inputs
+    hours = basis["operating_hours"]
+    tonnes = hours * v(fs.product_handling.product_lce_kg_h[0]) / 1000
+    year = v(u.convert(u.year, u.hr))
+    rate, life = basis["discount_rate"], basis["operating_life"]
+    crf = rate / (1 - (1 + rate) ** -life) if rate else 1 / life
+    usd = getattr(u, f"USD_{basis['reporting_year']}")
+
+    def dollars(amount):
+        return v(u.convert(amount, usd))
+
+    def annual(actual, expected):
+        assert actual == pytest.approx(expected, abs=tonnes * 1e-6, rel=0)
+
+    pc, fc = fs.plant_costing, fs.finishing_costing
+    chemicals = {
+        "CO2 makeup",
+        "Resin replacement",
+        "GAC replacement",
+        "NaOH regeneration",
+        "HCl regeneration",
+        "Aqueous effluent",
+        "Filter media and bags",
+    }
+    totals = []
+    for block, entries in ((pc, data["purchases"]), (fc, fc.purchases)):
+        assert v(block.capacity_factor) == pytest.approx(hours / year)
+        assert v(block.fixed_charge_factor) == pytest.approx(crf)
+        if block is pc:
+            packages = dollars(data["installed_packages"])
+            fill = math.fsum(
+                v(item.mass_kg * item.price_usd_kg)
+                for item in model.recovery.costing.first_fill.values()
+            )
+            classified = set(entries) - {
+                "purchased_heat",
+                "purchased_power",
+                "purchased_water",
+            }
+        else:
+            packages = math.fsum(
+                dollars(e)
+                for e in fs.component_objects(pe.Expression)
+                if e.local_name == "installed_package"
+            )
+            fill = (
+                2 * v(fs.ix_polishing.bed_m3) * 8500
+                + 500 * v(fs.ix_polishing.carbon_m3) * 2.50
+            )
+            classified = chemicals
+        capital = basis["capital_factor"] * (
+            packages
+            + v(block.Lang_factor) * math.fsum(dollars(e) for e in block.BEC_list)
+        )
+        annual(dollars(block.total_TPC), capital)
+        annual(dollars(block.additional_chemicals_cost), fill)
+        annual(dollars(block.annualized_cost), crf * (capital + fill))
+        burden = 1 + v(u.convert(block.labor_burden, u.dimensionless))
+        staff = {
+            role: dollars(n * block.labor_rates[role] * u.year) * burden
+            for role, n in block.operators_per_shift.items()
+        }
+        operating = math.fsum(
+            staff[k]
+            for k in ("operator", "supervisor", "skilled", "unskilled", "maintenance")
+        )
+        fixed = math.fsum(staff.values()) + 0.30 * operating + (0.0275 + 0.01) * capital
+        annual(dollars(block.total_fixed_OM_cost * u.year), fixed)
+        direct = {
+            name: hours * dollars(flow * price * u.hr)
+            for name, (flow, price) in entries.items()
+        }
+        overhead = 0.20 * (
+            math.fsum(direct[k] for k in classified) + fixed * hours / year
+        )
+        annual(dollars(block.plant_overhead_cost[0] * u.year) * hours / year, overhead)
+        variable = math.fsum(direct.values()) + overhead
+        annual(
+            dollars(block.total_variable_OM_cost[0] * u.year) * hours / year, variable
+        )
+        totals.append(math.fsum((crf * (capital + fill), fixed, variable)))
+        annual(v(block.annual_cost_usd_y), totals[-1])
+    cooling = 0
+    if hasattr(fs, "finishing_return"):
+        cooling = (
+            hours
+            * basis["cooling_price_usd_gj"]
+            * v(fs.finishing_return.volume)
+            * 4.18
+            * (row["hot_C"] - 25)
+            / 1000
+        )
+    credit = data["water_credit_usd_y"]
+    annual(row["gate_usd_t"] * row["feed_t_y"], totals[0] - credit)
+    annual(row["train_usd_t"] * tonnes, totals[1] + cooling)
+    delivered = math.fsum((*totals, cooling, -credit))
+    assert v(fs.finished_t_y) == pytest.approx(tonnes)
+    annual(v(fs.delivered_cost_usd_y), delivered)
+    summary = plant.costing_summary(model, row)
+    for actual in (
+        v(model.obj) * 1000,
+        row["total_usd_t"],
+        summary["total_usd_t"],
+        math.fsum(summary[k] for k in ("capex_usd_t", "fom_usd_t", "vom_usd_t")),
+        math.fsum(
+            row[k]
+            for k in (
+                "gate_usd_t",
+                "wash_loss_usd_t",
+                "purge_loss_usd_t",
+                "train_usd_t",
+            )
+        ),
+    ):
+        assert actual == pytest.approx(delivered / tonnes, abs=1e-6, rel=0)
+
+
+@pytest.mark.component
+@pytest.mark.parametrize("resolved", [False, True])
+def test_direct_upstream_economic_basis(resolved):
+    pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
+    from prommis.produced_water.finishing import unified_flowsheet
+    from prommis.produced_water.process.feeds import D2Route
+
+    model = pe.ConcreteModel()
+    feed = plant.BrineFeed.from_site()
+    route = D2Route(unit_prices={"NaOH": 0.57})
+    admission = route.admit(route.prepare_handoff(feed, 100_000))
+    model.recovery = route.build(model, admission)
+    inputs = {"energy_factor": 2, "unit_prices": {"Na2CO3": 0.3}}
+    if resolved:
+        model.economic_basis = inputs = costing.economic_basis(
+            inputs | {"capacity_m3_h": 100}
+        )
+    unified_flowsheet.build_upstream(
+        model, feed=feed, recovery=model.recovery, square=False, objective_inputs=inputs
+    )
+    basis = model.economic_basis
+    assert basis["capacity_m3_h"] == 100
+    assert basis["electricity_price_usd_kwh"] == pytest.approx(2 * 0.0851)
+    assert pe.value(basis["unit_prices"]["NaOH"]) == 0.57
+    assert pe.value(basis["unit_prices"]["Na2CO3"]) == 0.3
+
+
+@pytest.mark.component
+def test_square_scenario_economics():
+    _require_finishing_engine()
+    heat = costing.USEFUL_HEAT_USD_MJ
+    cases = (
+        {},
+        {"operating_hours": 4250},
+        {"discount_rate": 0.10},
+        {"electricity_price_usd_kwh": 0.1702},
+        {"heat_price_usd_mj": 2 * heat},
+        dict(
+            operating_hours=4250,
+            discount_rate=0,
+            energy_factor=2,
+            capital_factor=1.2,
+            operators=7,
+            finishing_operators=2,
+            reporting_year=2022,
+            water_price_usd_gal=0.01,
+            di_polishing_usd_m3=1,
+            cooling_price_usd_gj=0.70,
+            unit_prices={"NaOH": 0.570},
+        ),
+    )
+    for settings in cases:
+        model = plant.build(square_start=True, objective_inputs=settings)
+        plant.set_scaling(model)
+        plant.initialize_system(model)
+        row = plant.solve_system(model)
+        plant.add_costing(model)
+        _check_annual_ledger(model, row)
+        fs, data = model.fs, model.plant_inputs
+        pc, fc = fs.plant_costing, fs.finishing_costing
+        assert_units_consistent(pc)
+        assert_units_consistent(fc)
+        v, u = pe.value, pe.units
+        hours = settings.get("operating_hours", 8500)
+        electricity = settings.get("electricity_price_usd_kwh", 0.0851) * settings.get(
+            "energy_factor", 1
+        )
+        thermal = settings.get("heat_price_usd_mj", heat) * settings.get(
+            "energy_factor", 1
+        )
+        assert data["crude_gate_costing_basis"] == "historical_crude_dryer"
+        assert v(pc.operators_per_shift["operator"]) == settings.get("operators", 8)
+        assert v(fc.operators_per_shift["operator"]) == settings.get(
+            "finishing_operators", 1
+        )
+        assert v(fc.purchases["Water and DI polishing"][1]) == pytest.approx(
+            settings.get("water_price_usd_gal", 0.00386) * 264.172
+            + settings.get("di_polishing_usd_m3", 0.65)
+        )
+        assert v(fc.purchases["Cooling water service"][1]) == settings.get(
+            "cooling_price_usd_gj", 0.35
+        )
+        assert (
+            pc.config.CEPCI_year
+            == fc.config.CEPCI_year
+            == str(settings.get("reporting_year", 2023))
+        )
+        power = (
+            "Compression",
+            "Chilling",
+            "Transfer pumps",
+            "Milling",
+            "Dryer fans",
+            "Agitation and auxiliaries",
+        )
+        steam = ("Wash steam", "Stripper steam", "Dryer steam")
+        loads = (
+            v(fs.plant_rates.purchased_power[0])
+            + math.fsum(v(fc.component(k)[0]) for k in power),
+            v(fs.plant_rates.purchased_heat[0])
+            + row["steam_t_h"] * 1000 * costing.WATER_LATENT_HEAT_MJ_KG,
+        )
+        expense = math.fsum(
+            v(
+                u.convert(
+                    block.variable_operating_costs[0, k], block.base_currency / u.year
+                )
+                * block.capacity_factor
+            )
+            for block, names in (
+                (pc, ("purchased_power", "purchased_heat")),
+                (fc, power + steam),
+            )
+            for k in names
+        )
+        assert expense == pytest.approx(
+            hours * (loads[0] * electricity + loads[1] * thermal), rel=0, abs=1e-3
+        )
+        fixed_recipe = [
+            *loads,
+            row["dry_product_kg_h"],
+            v(fs.plant_extraction_stage.size),
+            *(v(x) for x in model.operating_controls.values()),
+            *(
+                hours * v(fc.component(k)[0])
+                for k in ("Resin replacement", "GAC replacement")
+            ),
+        ]
+        if not settings:
+            baseline = fixed_recipe
+            annual_tonnes = row["finished_t_y"]
+        else:
+            assert fixed_recipe == pytest.approx(baseline, rel=1e-6)
+            assert row["finished_t_y"] == pytest.approx(annual_tonnes * hours / 8500)
+    register = {item["Input"]: item["Value"] for item in plant.input_register(model)}
+    assert register["Operating hours"] == "4,250"
+    assert register["Reporting year"] == "2022"
+    assert register["Finishing operators"] == "2"

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from math import isfinite
+from math import expm1, isclose, isfinite, log1p
 from pathlib import Path
 
 from pyomo.environ import Block, Constraint, Expression, Param
@@ -19,17 +19,14 @@ from pyomo.environ import units as u
 from pyomo.environ import value
 from pyomo.util.calc_var_value import calculate_variable_from_constraint
 
-from idaes.core import (
-    FlowsheetCostingBlockData,
-    declare_process_block_class,
-    register_idaes_currency_units,
-)
+from idaes.core import FlowsheetCostingBlockData, declare_process_block_class
 
+from prommis.costing.ree_costing_dictionaries import register_ree_currency_units
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import design as flowsheet
 
 # Prices are declared before any costing block exists, so the currency is registered on import.
-register_idaes_currency_units()
+register_ree_currency_units()
 RAW_L_H = (
     1000 / pyunits.hr
 )  # 1 m3/h raw brine; model amounts are per raw (or nominal aqueous) litre
@@ -39,7 +36,6 @@ WATER_LATENT_HEAT_MJ_KG = (
 
 # Issue equipment screens. Steam uses the saturated enthalpy drop.
 USEFUL_HEAT_USD_MJ = 5.23 / (1.037 * 1055.05585262 * 0.80)
-INDUSTRIAL_ELECTRICITY_USD_KWH = 0.0851
 
 
 def mvr_power_kw(vapor_kg_h):
@@ -66,7 +62,10 @@ def mixing_time_h():
 @declare_process_block_class("OperatingCosting")
 class OperatingCostingData(FlowsheetCostingBlockData):
     def build_global_params(self):
-        self.base_currency = pyunits.USD_2023
+        plant = self.parent_block().component("plant_costing")
+        self.base_currency = (
+            plant.base_currency if plant is not None else pyunits.USD_2023
+        )
         self.base_period = pyunits.hr
 
     def build_process_costs(self):
@@ -118,7 +117,7 @@ def attach(fs, flows, li_kg_h, active=None):
     return fs.costing
 
 
-def hydraulics(aqueous_m3_h, organic_m3_h):
+def hydraulics(aqueous_m3_h, organic_m3_h, *, aqueous_kg_h=None):
     """Mixer-settler screening sizing of legacy `contactor_design.add_hydraulic_design`, from the existing registers.
 
     Accepts numbers or Pyomo expressions; results are m3, m2 and kW for one contact.
@@ -128,7 +127,9 @@ def hydraulics(aqueous_m3_h, organic_m3_h):
     total = aqueous_m3_h + organic_m3_h
     holdup = total * mixing_time_h()
     area = total / float(row["settler_capacity_m3_h_m2"])
-    mass_kg_h = 1000 * aqueous_m3_h + 1000 * a.formulated_organic_density * organic_m3_h
+    if aqueous_kg_h is None:
+        aqueous_kg_h = 1000 * aqueous_m3_h
+    mass_kg_h = aqueous_kg_h + 1000 * a.formulated_organic_density * organic_m3_h
     return {
         "mixing_holdup_m3": holdup,
         "settler_area_m2": area,
@@ -177,6 +178,39 @@ def _initialize_plant_om(plant):
         calculate_variable_from_constraint(cost, plant.total_variable_cost_eq[t])
 
 
+def configure_costing(plant, basis, staff):
+    """Set calendar utilization, fixed charge and continuously staffed positions."""
+    plant.fixed_charge_factor.set_value(basis["crf"])
+    plant.tasc_toc_factor.set_value(1)
+    plant.capacity_factor.set_value(basis["capacity_factor"])
+    for role in plant.operators_per_shift:
+        plant.operators_per_shift[role].set_value(staff.get(role, 0))
+
+
+def complete_costing(plant, basis):
+    """Scale installed equipment before maintenance, excluding initial inventory."""
+    plant.maintenance_and_material_cost_eq.set_value(
+        plant.maintenance_and_material_cost == 0.0275 * plant.total_TPC / u.year
+    )
+    if basis["capital_factor"] != 1:
+        from pyomo.core.expr.visitor import replace_expressions
+
+        rhs = replace_expressions(
+            plant.total_TPC_eq.body, {id(plant.total_TPC): 0.0 * plant.CEPCI_units}
+        )
+        plant.total_TPC_eq.set_value(plant.total_TPC == -basis["capital_factor"] * rhs)
+    annual = plant.base_currency / u.year
+    plant.annual_cost_usd_y = Expression(
+        expr=u.convert(
+            plant.annualized_cost / u.year
+            + plant.total_fixed_OM_cost
+            + plant.capacity_factor * plant.total_variable_OM_cost[0],
+            annual,
+        )
+        / annual
+    )
+
+
 def add_plant_costing(model, capacity_m3_h, levelized):
     """Attach REE capital and operating cost accounts at the raw brine nameplate rate."""
     from idaes.core import UnitModelBlock
@@ -188,27 +222,22 @@ def add_plant_costing(model, capacity_m3_h, levelized):
     )
 
     fs, q = model.fs, capacity_m3_h
+    basis = model.economic_basis
+    year = str(basis["reporting_year"])
     fs.plant_costing = REECosting(
-        CEPCI_year="2023", has_fixed_OM=True, has_variable_OM=True
+        CEPCI_year=year, has_fixed_OM=True, has_variable_OM=True
     )
     plant = fs.plant_costing
     plant.raw_water_m3_h = Param(initialize=q)
-    year_h = value(pyunits.convert(1 * pyunits.year, pyunits.hr))
     kg_h = pyunits.kg / pyunits.hr
-    hours = levelized["operating_hours"]
-    plant.fixed_charge_factor.set_value(levelized["crf"])
-    plant.tasc_toc_factor.set_value(1)
-    staff = levelized["staff_per_shift"]
-    for role in plant.operators_per_shift:
-        plant.operators_per_shift[role].set_value(staff.get(role, 0))
+    configure_costing(plant, basis, levelized["staff_per_shift"])
     equipment = levelized["equipment"]
     purchases = levelized["purchases"]
     chemicals, waste = levelized["chemicals"], levelized["waste"]
     extra = dict(
-        annual_revenue=0 * pyunits.USD_2023 / pyunits.year,
-        additional_chemicals_cost=levelized["first_fill_usd"] * pyunits.USD_2023,
+        annual_revenue=0 * plant.base_currency / pyunits.year,
+        additional_chemicals_cost=levelized["first_fill_usd"] * plant.base_currency,
     )
-    plant.capacity_factor.set_value(hours / year_h)
     for name, (account, size, count) in equipment.items():
         unit = UnitModelBlock()
         fs.add_component("plant_" + name, unit)
@@ -221,7 +250,7 @@ def add_plant_costing(model, capacity_m3_h, levelized):
                 "scaled_param": unit.size,
                 "n_equip": count,
                 "scale_down_parallel_equip": False,
-                "CEPCI_year": "2023",
+                "CEPCI_year": year,
             },
         )
         calculate_variable_from_constraint(
@@ -253,18 +282,8 @@ def add_plant_costing(model, capacity_m3_h, levelized):
     calculate_variable_from_constraint(
         plant.other_plant_costs, plant.installed_packages
     )
-    plant.maintenance_and_material_cost_eq.set_value(
-        plant.maintenance_and_material_cost == 0.0275 * plant.total_TPC / pyunits.year
-    )
+    complete_costing(plant, basis)
     calculate_variable_from_constraint(plant.total_BEC, plant.total_BEC_eq)
-    if levelized.get("capital_factor", 1.0) != 1.0:
-        # Preserve the catalog equation and scale the total installed capital only.
-        from pyomo.core.expr.visitor import replace_expressions
-
-        rhs = replace_expressions(plant.total_TPC_eq.body, {id(plant.total_TPC): 0.0})
-        plant.total_TPC_eq.set_value(
-            plant.total_TPC == -levelized["capital_factor"] * rhs
-        )
     calculate_variable_from_constraint(plant.total_TPC, plant.total_TPC_eq)
     _initialize_plant_om(plant)
     return plant
@@ -396,27 +415,39 @@ with (REPO_ROOT / "mars_hill/ligand_prices/revision_prices.csv").open(
 PRICES["TOPO"] = 0.0  # Unquoted ceiling before the plant scenario is applied.
 
 
-def purchase_price(name, prices=None, *, octanol_masses=None):
-    prices = PRICES if prices is None else prices
-    if name in prices:
-        return prices[name]
-    for suffix, component in (
-        ("HCl31", "HCl"),
-        ("HCl", "HCl"),
-        ("NaOH", "NaOH"),
-        ("Na2CO3", "Na2CO3"),
-    ):
+def purchase_price(name, prices=None, *, defaults=None, octanol_masses=None):
+    """Prefer specific then canonical overrides before consulting source defaults."""
+    prices = {} if prices is None else prices
+    defaults = PRICES if defaults is None else defaults
+    component = {
+        "HCl regeneration": "HCl",
+        "NaOH regeneration": "NaOH",
+        "diluent": "n_dodecane",
+        "softening_sludge": "sludge",
+        "Resin replacement": "Resin",
+        "GAC replacement": "GAC",
+        "Resin first fill": "Resin",
+        "GAC first fill": "GAC",
+    }.get(name)
+    for suffix in ("HCl31", "HCl", "NaOH", "Na2CO3"):
         if name.endswith(suffix):
-            return prices[component]
+            component = suffix.removesuffix("31")
+            break
+    for layer in (prices, defaults):
+        if name in layer:
+            return layer[name]
+        if component is not None and component in layer:
+            return layer[component]
     if name.startswith("octanol_"):
-        a, b = prices["1_octanol"], prices["2_octanol"]
+        a, b = (
+            purchase_price(k, prices, defaults=defaults)
+            for k in ("1_octanol", "2_octanol")
+        )
         if a == b:
             return a
         if octanol_masses is not None:
             x, y = octanol_masses
             return (a * x + b * y) / (x + y) if x + y else 0.0
-    if name == "diluent":
-        return prices["n_dodecane"]
     raise ValueError(f"Missing purchase price for {name}")
 
 
@@ -427,33 +458,88 @@ TOPO_USD_KG = {
     "free": 0.0,
     "catalog": TOPO_CATALOG,
 }
-CRF = INPUTS["discount_rate"] / (
-    1 - (1 + INPUTS["discount_rate"]) ** -INPUTS["operating_life"]
-)
-STAFF_PER_SHIFT = {
-    "operator": INPUTS["operators"],
-    "supervisor": INPUTS["supervisors"],
-    "engineer": INPUTS["engineers"] * INPUTS["engineer_paid_hours"] / 8766,
-}
+YEAR_HOURS = value(u.convert(1 * u.year, u.hr))
+INDUSTRIAL_ELECTRICITY_USD_KWH = INPUTS["electricity_price_usd_kwh"]
+
+
+def economic_basis(objective_inputs=None):
+    """Resolve constant-dollar screening inputs. Purchases are face-value USD
+    of the reporting year. Only dated equipment quotes use CEPCI escalation.
+    """
+    obj = objective_inputs or {}
+    basis = (
+        INPUTS
+        | dict(
+            capacity_m3_h=INPUTS["capacity"],
+            heat_price_usd_mj=USEFUL_HEAT_USD_MJ,
+            capital_factor=1.0,
+            energy_factor=1.0,
+            unit_prices={},
+            topo="advertised",
+        )
+        | obj
+    )
+    year = basis["reporting_year"]
+    if not isfinite(year) or int(year) != year or not hasattr(u, f"USD_{int(year)}"):
+        raise ValueError(f"Unsupported reporting year {year}")
+    basis["reporting_year"] = int(year)
+    for key in ("capacity_m3_h", "operating_hours", "operating_life"):
+        if not isfinite(basis[key]) or basis[key] <= 0:
+            raise ValueError(f"Invalid {key}")
+    for key in (
+        "discount_rate",
+        "operators",
+        "supervisors",
+        "engineers",
+        "engineer_paid_hours",
+        "finishing_operators",
+        "capital_factor",
+        "energy_factor",
+        "electricity_price_usd_kwh",
+        "heat_price_usd_mj",
+        "water_price_usd_gal",
+        "cooling_price_usd_gj",
+        "di_polishing_usd_m3",
+    ):
+        if not isfinite(basis[key]) or basis[key] < 0:
+            raise ValueError(f"Invalid {key}")
+    for name, price in basis["unit_prices"].items():
+        if not isfinite(value(price)) or value(price) < 0:
+            raise ValueError(f"Invalid purchase price for {name}")
+    factor = basis["operating_hours"] / YEAR_HOURS
+    if factor > 1 or not isclose(obj.get("capacity_factor", factor), factor):
+        raise ValueError("Invalid operating_hours or inconsistent capacity_factor")
+    rate, life = basis["discount_rate"], basis["operating_life"]
+    basis["capacity_factor"] = factor
+    basis["crf"] = rate / -expm1(-life * log1p(rate)) if rate else 1 / life
+    basis["staff_per_shift"] = dict(
+        operator=basis["operators"],
+        supervisor=basis["supervisors"],
+        engineer=basis["engineers"] * basis["engineer_paid_hours"] / YEAR_HOURS,
+    )
+    for key in ("electricity_price_usd_kwh", "heat_price_usd_mj"):
+        basis[key] *= basis["energy_factor"]
+    return basis
+
+
+_DEFAULTS = economic_basis()
+CRF = _DEFAULTS["crf"]
+STAFF_PER_SHIFT = _DEFAULTS["staff_per_shift"]
 
 
 def attach_levelized(model, obj, *, crude_dryer):
     from prommis.produced_water.process import plant_duties
 
     soda, sludge, *_ = SOURCED
-    prices = PRICES | {
-        "TOPO": TOPO_USD_KG[obj["topo"]],
-        "Na2CO3": soda,
-        "sludge": sludge,
-    }
-    prices |= obj.get("unit_prices", {})
-    rate = obj.get("discount_rate", INPUTS["discount_rate"])
-    crf = rate / (1 - (1 + rate) ** -INPUTS["operating_life"])
-    scenario = obj | dict(
-        prices=prices,
-        operating_hours=INPUTS["operating_hours"],
-        crf=crf,
-        staff_per_shift=STAFF_PER_SHIFT,
+    scenario = dict(obj)
+    scenario["prices"] = (
+        PRICES
+        | {
+            "TOPO": TOPO_USD_KG[scenario["topo"]],
+            "Na2CO3": soda,
+            "sludge": sludge,
+        }
+        | scenario["unit_prices"]
     )
     frozen = obj.get("frozen_plant")
     if frozen:

@@ -269,7 +269,11 @@ def test_live_optimum(bleed_return, optimum, monkeypatch):
         model, bleed_return_fraction=0 if bleed_return == "none" else 1
     )
     assert row["dof"] == 10
-    assert row["total_usd_t"] == pytest.approx(optimum, abs=0.005)
+    assert row["total_usd_t"] == pytest.approx(optimum, abs=0.005, rel=0)
+    if bleed_return == "carbonation":
+        assert round(row["overall_pct"], 2) == 90.69
+    else:
+        assert round(row["total_usd_t"], 2) == optimum
     assert row["crude_gate_costing_basis"] == "historical_crude_dryer"
     assert row["effluent_costing_basis"] == "historical_gross_bleed"
     if bleed_return == "none":
@@ -280,6 +284,26 @@ def test_live_optimum(bleed_return, optimum, monkeypatch):
             row["dry_product_kg_h"] * 0.105 / 0.895
         )
     else:
+        from prommis.produced_water.finishing.unified_flowsheet import (
+            external_heat_terms,
+        )
+
+        cooling = pe.value(loop.volume) * 4.18 * (row["hot_C"] - 25)
+        assert pe.value(fs.finishing_costing.return_cooling_usd_y) == pytest.approx(
+            cooling * 8500 * 0.35 / 1000
+        )
+        assert row["finishing_accounts"][
+            "Finishing bleed return cooling"
+        ] == pytest.approx(cooling * 0.35 / row["dry_product_kg_h"])
+        # Perturb only the utility ledger. The stream enthalpy calculation
+        # must still detect the full discrepancy.
+        supplied, used = external_heat_terms(model, row)
+        original = loop.cool_MJ_h.expr
+        loop.cool_MJ_h.set_value(original + 1)
+        perturbed, unchanged = external_heat_terms(model, row)
+        loop.cool_MJ_h.set_value(original)
+        assert perturbed - supplied == pytest.approx(-1)
+        assert unchanged == used
         port = {
             "extraction": model.fs.feed_mixer,
             "carbonation": model.fs.carbonation.mixer,

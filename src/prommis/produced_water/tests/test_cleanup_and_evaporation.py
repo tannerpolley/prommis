@@ -20,6 +20,7 @@ import pytest
 
 from prommis.precipitate.precipitator import Precipitator
 from prommis.produced_water.process import cleanup_and_evaporation as ce
+from prommis.produced_water.process import plant_duties as duties
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.liquor_properties import MASSES
 
@@ -215,3 +216,77 @@ def test_upstream_flowsheet_runs_on_unit_train(monkeypatch):
         assert pe.value(c.component(k)) == pytest.approx(expected[k], rel=1e-8)
     for e, n in c.liquor.items():
         assert pe.value(n) == pytest.approx(expected["cleaned_mol"][e], rel=1e-8)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "feed,selection,limits,quote",
+    [
+        (math.nextafter(0.2, 0), (1, 0), (0, 0.2), 5.280),
+        (0.2, (1, 1), (0.2, 1), 5.280),
+        (math.nextafter(0.2, 1), (1, 1), (0.2, 1), 5.280),
+        (math.nextafter(1, 0), (1, 1), (0.2, 1), 17.698),
+        (1, (1, 1), (0.2, 1), 17.698),
+        (math.nextafter(1, 2), (1, 2), (1, 5), 17.698),
+        (math.nextafter(5, 0), (1, 2), (1, 5), 51.196),
+        (5, (1, 2), (1, 5), 51.196),
+        (
+            math.nextafter(5, 6),
+            (2, 2),
+            (2, 10),
+            2 * 17.698 * (5 / 2) ** (math.log(51.196 / 17.698) / math.log(5)),
+        ),
+    ],
+)
+def test_mvr_installed_quote(feed, selection, limits, quote):
+    assert duties.mvr_configuration(feed) == selection
+    assert duties.mvr_interval(*selection) == limits
+    cost, reference, exponent = duties.mvr_quote(*selection)
+    assert cost * (feed / reference) ** exponent == pytest.approx(quote)
+
+
+@pytest.mark.unit
+def test_mvr_substitute_register(monkeypatch):
+    monkeypatch.setattr(duties, "MVR_PACKAGES", ((0.4, 3), (2, 15), (4, 24)))
+    assert duties.mvr_configuration(0.3) == (1, 0)
+    assert duties.mvr_configuration(1.5) == (1, 1)
+    assert duties.mvr_configuration(4.5) == (2, 2)
+    assert duties.mvr_interval(2, 2) == (4, 8)
+    price, base, exponent = duties.mvr_quote(2, 2)
+    assert (price, base, exponent) == pytest.approx(
+        (30, 4, math.log(1.6) / math.log(2))
+    )
+    for invalid in ((0, 1), (1.5, 1), (1, -1), (1, 3)):
+        with pytest.raises(ValueError, match="MVR"):
+            duties.mvr_quote(*invalid)
+
+
+@pytest.mark.component
+def test_mvr_bounds_follow_substitute_register(monkeypatch):
+    pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
+    from prommis.produced_water import produced_water_flowsheet as plant
+
+    monkeypatch.setattr(duties, "MVR_PACKAGES", ((0.1, 3), (0.5, 15), (4, 24)))
+    model = plant.build_upstream(capacity_m3_h=100, square_start=True)
+    sizing = model.fs.plant_sizing
+    assert model.plant_inputs["mvr_configuration"] == (1, 1)
+    assert pe.value(sizing.mvr_minimum_mgd) == 0.1
+    assert pe.value(sizing.mvr_maximum_mgd) == 0.5
+    u = pe.units
+    feed = pe.value(model.plant_inputs["mvr_feed_m3_h"]) * 24 * 264.172052358 / 1e6
+    dryer = model.plant_inputs["crude_dryer"]["installed_cost"]
+    installed = model.plant_inputs["installed_packages"] - dryer
+    assert pe.value(installed) == pytest.approx(
+        pe.value(u.convert(3e6 * feed / 0.1 * u.USD_2009, u.USD_2023))
+    )
+    with pytest.raises(duties.MaterialApplicabilityError) as error:
+        duties.check_mvr_rating(
+            model.fs,
+            {"mvr_configuration": (1, 2)},
+            100000,
+            model.recovery.applicability,
+        )
+    check = error.value.applicability.checks[-1]
+    assert (check.lower, check.upper) == (0.5, 4)
+    assert check.value == pytest.approx(feed)

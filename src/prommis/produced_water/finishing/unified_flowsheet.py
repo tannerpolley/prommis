@@ -15,7 +15,7 @@ import pyomo.environ as pe
 
 import numpy as np
 
-from prommis.produced_water.finishing.finishing import FINISH, HOURS, LATENT, LCE_PER_LI
+from prommis.produced_water.finishing.finishing import FINISH, LATENT, LCE_PER_LI
 from prommis.produced_water.finishing.finishing import SQUARE_FINISH as SQUARE_FINISH
 from prommis.produced_water.finishing.finishing import (
     FinishingSettings,
@@ -27,9 +27,11 @@ from prommis.produced_water.finishing.finishing import (
 )
 from prommis.produced_water.paths import REPO_ROOT
 from prommis.produced_water.process import design as candidate
+from prommis.produced_water.process import plant_duties
 from prommis.produced_water.process import strip_and_carbonation as mother_liquor_return
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import attach_levelized as attach
+from prommis.produced_water.process.costing import economic_basis
 from prommis.produced_water.process.routes import (
     MARS_HILL_CAKE_REPLAY,
     ReturnDestination,
@@ -57,21 +59,32 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
 
     raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
     raw_l_h = recovery.liquor.raw_l_h
+    if hasattr(model, "economic_basis"):
+        objective_inputs = model.economic_basis
+    else:
+        objective_inputs = economic_basis(
+            {"capacity_m3_h": raw_l_h / 1000} | dict(objective_inputs or {})
+        )
     if not hasattr(model, "fs"):
         model.fs = FlowsheetBlock(dynamic=False)
     from prommis.produced_water.process import whole_process
 
     fs = model.fs
     assumptions = candidate.case_assumptions(recovery.process_case)
+    if not objective_inputs.get("frozen_plant"):
+        for key in ("mvr_configuration", "mvr_vapor_rating_kg_h"):
+            if key in objective_inputs:
+                assumptions[key] = objective_inputs[key]
     cake = whole_process.connect_cleanup(fs, recovery, assumptions)
     if recovery.initialize is not None:
         recovery.initialize()
     obj = (
-        {"concentration_equipment": {"kind": "mvr"}, "topo": "advertised"}
+        {"concentration_equipment": {"kind": "mvr"}}
         | dict(recovery.reference_equipment)
         | objective_inputs
     )
     obj["unit_prices"] = obj.get("unit_prices", {}) | dict(recovery.unit_prices)
+    model.economic_basis = obj
     job = {"site": recovery.applicability.feed, "objective": obj}
     model.unified_candidate = job
     replay = cake.source == MARS_HILL_CAKE_REPLAY
@@ -98,11 +111,12 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
         cake.dry_lce_kg_h
         + cake.entrained_water_kg_h * cake.mother_mol_kg.get("Li", 0) * LCE_PER_LI
     )
-    fs.finishing_gate_usd_t = pe.Expression(
-        expr=fs.plant_costing.cost_of_production
-        * (1000 * pe.units.kg / pe.units.USD_2023)
-        * (1 if replay else fs.crude_kg_h / dry_gate)
+    fs.water_credit_usd_y = pe.Expression(expr=model.plant_inputs["water_credit_usd_y"])
+    fs.upstream_cost_usd_y = pe.Expression(
+        expr=fs.plant_costing.annual_cost_usd_y - fs.water_credit_usd_y
     )
+    gate_t_y = (fs.crude_kg_h if replay else dry_gate) * obj["operating_hours"] / 1000
+    fs.finishing_gate_usd_t = pe.Expression(expr=fs.upstream_cost_usd_y / gate_t_y)
     model.upstream_cake = replace(cake, gate_usd_t=fs.finishing_gate_usd_t)
     model.route_applicability = recovery.applicability
     model.brine_window = recovery.applicability.details
@@ -154,6 +168,7 @@ def add_finishing_package(
     use_square = model.upstream_square if square is None else square
     fs = model.fs
     cake = model.upstream_cake
+    hours = model.economic_basis["operating_hours"]
     replay = cake.source == MARS_HILL_CAKE_REPLAY
     if replay:
         production = (
@@ -165,7 +180,7 @@ def add_finishing_package(
             initialize=pe.value(production), domain=pe.PositiveReals
         )
         fs.crude_to_finishing = pe.Constraint(expr=fs.finishing_feed_t_y == production)
-        dry_rate = fs.finishing_feed_t_y * 1000 / HOURS
+        dry_rate = fs.finishing_feed_t_y * 1000 / hours
         cake = replace(
             cake,
             dry_lce_kg_h=dry_rate,
@@ -174,7 +189,7 @@ def add_finishing_package(
             / (1 - fs.carbonation.cake_moisture),
         )
     else:
-        fs.finishing_feed_t_y = pe.Expression(expr=cake.dry_lce_kg_h * HOURS / 1000)
+        fs.finishing_feed_t_y = pe.Expression(expr=cake.dry_lce_kg_h * hours / 1000)
     mother_assay = crude_cake_mother_mol_kg or {}
     hardness_assay = crude_cake_hardness_kg_kg or {}
     if mother_assay.keys() - {"K", "Cl"} or any(
@@ -197,7 +212,6 @@ def add_finishing_package(
         | {e: n * cake.dry_lce_kg_h for e, n in hardness_assay.items()},
     )
     finish_inputs = dict(
-        unit_prices=model.unified_candidate["objective"].get("unit_prices"),
         flash_builder=flash_builder,
         saturation_model=saturation_model,
     )
@@ -260,6 +274,7 @@ def add_finishing_package(
                 "mother_mol_kg": {e: pe.value(n) for e, n in mother_assay.items()},
                 "solids_kg_per_kg_crystal": hardness_assay,
             }
+        row["water_credit_usd_y"] = pe.value(fs.water_credit_usd_y)
         row["crude_gate_costing_basis"] = model.plant_inputs["crude_gate_costing_basis"]
         return row, costs, diagnostics
 
@@ -300,7 +315,10 @@ def add_finishing_package(
         )
         # Use first-order IPOPT for the cold start, then solve the coupled
         # flowsheet with the requested derivatives at the seeded flash states.
+        seed = pe.ConcreteModel()
+        seed.economic_basis = model.economic_basis
         finish_seed = attach_finishing(
+            seed,
             cake=seed_cake,
             settings=seed_settings,
             derivatives="first_order",
@@ -418,18 +436,17 @@ def _connect_finishing_return(m, route, fraction):
         hot.effluent_bleed_m3_h.set_value(hot.bleed_volume_m3_h - b.volume)
     # Cool the returned hot bleed to the upstream 25 C utility basis.
     b.cool_MJ_h = pe.Expression(expr=b.volume * 4.18 * (fs.decarbonation.th - 25))
-    dry_kg_h = fs.decarbonation.cake.lce_kg_h
-    # USD/GJ times MJ/h per kg/h equals USD/t.
-    b.cool_cost = pe.Expression(expr=0.35 * b.cool_MJ_h / dry_kg_h)
-    m.obj.set_value(m.obj.expr + b.cool_cost / 1000)
+    basis = m.economic_basis
+    plant = fs.finishing_costing
+    plant.return_cooling_usd_y.set_value(
+        basis["operating_hours"] * basis["cooling_price_usd_gj"] * b.cool_MJ_h / 1000
+    )
+    b.cool_cost = pe.Expression(expr=plant.return_cooling_usd_y / plant.finished_t_y)
     report_finishing = m.report_solution
 
     def report(log):
         row, costs, diag = report_finishing(log)
-        cooling = pe.value(b.cool_cost)
-        costs["Finishing bleed return cooling"] = cooling
-        row["train_usd_t"] += cooling
-        row["total_usd_t"] += cooling
+        costs["Finishing bleed return cooling"] = pe.value(b.cool_cost)
         if fs.component("mother_liquor_return") is not None:
             diag["finishing_return"] = _finishing_return_diagnostics(
                 m, route, row, diag
@@ -473,18 +490,38 @@ def external_heat_terms(m, row):
     f = fs.finishing_costing
     supplied = (
         upstream_heat
-        + row["steam_t_h"] * 1000 * LATENT
+        + sum(
+            pe.value(f.component(name)[0])
+            for name in ("Wash steam", "Stripper steam", "Dryer steam")
+        )
+        * 1000
+        * LATENT
         - 1000 * pe.value(f.component("Cooling water service")[0])
     )
-    primary = pe.value(fs.plant_carbonation_heater.size)
+    primary = pe.value(m.plant_inputs["recovery_heat_mj_h"])
+    primary += pe.value(
+        m.plant_inputs["carbonation_mass_kg_h"]
+    ) * plant_duties.sensible_heat_mj_kg(
+        pe.value(fs.cleanup.supplied_temperature_k),
+        m.plant_inputs["carbonation_temperature_k"],
+        m.plant_inputs["carbonation_pressure_pa"],
+    )
     if dryer := m.plant_inputs["crude_dryer"]:
-        primary += pe.value(dryer["heat_mj_h"])
+        primary += pe.value(dryer["evaporation_kg_h"]) * (317.5 / 136.1) * LATENT
     delta_t = row["hot_C"] - row["cold_C"]
     net_sensible = (
         (row["circulation_m3_h"] - pe.value(hx.hot_feed.liquid_m3_h)) * 4.18 * delta_t
     )
+    loop = fs.component("finishing_return")
+    if loop is not None:
+        supplied -= pe.value(loop.cool_MJ_h)
+        net_sensible -= (
+            pe.value(loop.fraction * fs.decarbonation.bleed_volume_m3_h)
+            * 4.18
+            * (row["hot_C"] - 25)
+        )
     decomposition = pe.value(fs.decarbonation.gross_co2_kg_h) / 44.01 * 50
-    dry_heat = pe.value(f.dryer_duty_MJ_h)
+    dry_heat = row["dryer_costing_water_kg_h"] * (317.5 / 136.1) * LATENT
     wash_heat = pe.value(fs.hot_wash.wash_water_kg_h[0]) * 0.00418 * (70 - 25)
     return supplied, sum((primary, net_sensible, decomposition, dry_heat, wash_heat))
 
@@ -564,8 +601,6 @@ def _finishing_return_diagnostics(m, route, row, diag):
     )
     supplied, uses = external_heat_terms(m, row)
     return_cooling = pe.value(b.cool_MJ_h)
-    supplied -= return_cooling
-    uses -= return_cooling
     prep = fs.strip.preparation
     conditioning_carrier = loop.conditioning_load["HCl31_kg"] * (
         1 - mother_liquor_return.flowsheet.hcl_stock_fraction()
