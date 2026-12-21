@@ -158,7 +158,7 @@ def test_exact_grade_plot(render, na):
     assert marker.get_marker() == ("o" if na == 100 else "X")
     assert marker.get_xdata()[0] == na
     assert f"Product {status}" in marker.get_label()
-    assert r.format_grade(product) in ax.get_legend().texts[0].get_text()
+    assert any(r.format_grade(product) in t.get_text() for t in ax.texts)
     _, ax = plots.plot_control_sensitivity([point], show=False)
     assert any(f"{na!r} mg/kg dry Li2CO3" in t.get_text() for t in ax.texts)
     _, ax = plots.plot_flowsheet(row=row, show=False)
@@ -211,6 +211,15 @@ def test_matrix_and_cost_panels(render):
     assert "exploratory" in fig.axes[1].get_yticklabels()[0].get_text()
     _, ax = plots.plot_cost_breakdown(first, show=False)
     assert sorted(p.get_width() for p in ax.patches) == [-61, 1, 160, 800]
+    assert (
+        next(line for line in ax.lines if line.get_marker() == "D").get_xdata()[0]
+        == 900
+    )
+    assert any(t.get_text() == "Net $900" for t in ax.texts)
+    assert next(p for p in ax.patches if p.get_width() < 0).get_hatch()
+    _, ax = plots.plot_comparative_costs([first, second], show=False)
+    assert "100 m³/h" in ax.get_title() and "CRF 0.1" in ax.get_title()
+    assert [t.get_text() for t in ax.texts] == ["$900", "$900"]
     for plot in (plots.plot_cost_sensitivity, plots.plot_cost_waterfall):
         _, ax = plot(scenario=second, show=False)
         assert "unavailable" in ax.texts[0].get_text()
@@ -227,6 +236,8 @@ def test_purchase_and_adapter(render):
     assert ax.lines[0].get_ydata()[[0, -1]] == pytest.approx([-61, 1861])
     labels = " ".join(t.get_text() for t in ax.get_legend().texts)
     assert "break-even 11 USD/kg" in labels and labels.count("out of range") == 2
+    assert "Break-even (p*)" in labels
+    assert len({line.get_linestyle() for line in ax.lines[1:]}) == 3
     for mass, slope in ((100, 0.1), (0, 0)):
         fill = replace(e.accounts["bed"], quantity=mass)
         _, ax = plots.plot_purchase_sensitivity(
@@ -321,3 +332,36 @@ def test_ix_without_attached_equipment(render):
         "spent brine" in t.get_text() and "6.941 kg Li/h" in t.get_text()
         for t in ax.texts
     )
+
+
+@pytest.mark.parametrize(
+    "key,value", [("gate", "other"), ("capacity_m3_h", 1000), ("reporting_year", 2019)]
+)
+def test_summary_basis(render, key, value):
+    first = matrix()[0]
+    e = first.economics
+    other = (
+        replace(e, gate=value)
+        if key == "gate"
+        else replace(e, basis=e.basis | {key: value})
+    )
+    for original in (first, {"economics": e}):
+        with pytest.raises(ValueError, match="Incompatible comparison basis"):
+            plots.plot_cost_breakdown(
+                {"A": original, "B": {"economics": other}}, show=False
+            )
+
+
+def test_snapshot_control_order(render):
+    first = matrix()[0]
+    rows = [
+        replace(first, controls={name: {"savings_usd_t": amount}})
+        for name, amount in (("small", 5), ("large", 20), ("loss", -10))
+    ]
+    _, ax = plots.plot_control_sensitivity(rows, show=False)
+    assert [tick.get_text() for tick in reversed(ax.get_yticklabels())] == [
+        "large",
+        "small",
+        "loss",
+    ]
+    assert [bar.get_width() for bar in ax.patches] == [-10, 5, 20]

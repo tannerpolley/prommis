@@ -2206,8 +2206,8 @@ def plot_flowsheet(
                     5.7,
                     0.8,
                     boxstyle="round,pad=0",
-                    fc="#EDF5FA",
-                    ec="#1D5B8A",
+                    fc=_PALETTE["alg_fill"],
+                    ec=_PALETTE["alg_border"],
                 )
             )
             cycle = getattr(model, "ix_cycle", None)
@@ -2538,6 +2538,49 @@ def _charges(value):
     return parts, value.get("total_usd_t", sum(parts.values()) if parts else None)
 
 
+def _validate_cost_summaries(cases):
+    """Compare shared financial fields even when a summary omits the product."""
+    economics = [_economics(v) for v in cases.values()]
+    if not any(economics):
+        return
+    reference = None
+    specification = None
+    for (name, value), e in zip(cases.items(), economics):
+        if not e or _charges(value)[1] is None:
+            raise ValueError(f"Incomplete comparison basis for {name}")
+        basis = (
+            e.gate,
+            e.product_definition,
+            *(
+                e.basis.get(k)
+                for k in (
+                    "reporting_year",
+                    "capacity_m3_h",
+                    "operating_hours",
+                    "capacity_factor",
+                    "discount_rate",
+                    "operating_life",
+                    "crf",
+                )
+            ),
+        )
+        if None in basis:
+            raise ValueError(f"Incomplete comparison basis for {name}")
+        if reference is not None and reference != basis:
+            raise ValueError(f"Incompatible comparison basis for {name}")
+        reference = basis
+        result = _snapshot(value)
+        product = (
+            result.product
+            if result
+            else value.get("product") if isinstance(value, dict) else None
+        )
+        if isinstance(product, reporting.Product):
+            if specification is not None and specification != product.specification:
+                raise ValueError(f"Incompatible comparison basis for {name}")
+            specification = product.specification
+
+
 def plot_cost_breakdown(
     cases, *, title="Delivered LCE cost breakdown", benchmarks=None, show=True
 ):
@@ -2551,13 +2594,15 @@ def plot_cost_breakdown(
         "result",
     }.intersection(cases):
         cases = {"Plant": cases}
-    results = [_snapshot(v) for v in cases.values()]
-    if len(cases) > 1 and any(results):
-        if not all(results):
-            raise ValueError("Incomplete comparison basis")
-        reporting.validate_comparison(results)
+    if len(cases) > 1:
+        snapshots = [r for v in cases.values() if (r := _snapshot(v))]
+        if snapshots:
+            reporting.validate_comparison(snapshots)
+        if len(snapshots) < len(cases):
+            _validate_cost_summaries(cases)
     values = [_charges(v) for v in cases.values()]
     groups = list(dict.fromkeys(k for parts, _ in values for k in parts))
+    colors = ("#234C70", "#68AEC1", "#F2C65B", "#765492", "#D98245", "#36947D")
     fig, ax = plt.subplots(figsize=(10, 2.6 + 0.5 * len(values)), layout="constrained")
     if benchmarks:
         _draw_benchmarks(ax, benchmarks)
@@ -2569,14 +2614,33 @@ def plot_cost_breakdown(
                 amount,
                 left=negative if amount < 0 else positive,
                 label=k,
-                color=plt.get_cmap("tab10")(groups.index(k)),
+                color=(
+                    "#913C16" if amount < 0 else colors[groups.index(k) % len(colors)]
+                ),
+                hatch="////" if amount < 0 else None,
+                edgecolor="white",
+                linewidth=0.4,
                 height=0.55,
             )
             positive += max(0, amount)
             negative += min(0, amount)
+        label = _usd(total) if total is not None else "Withheld"
+        if negative < 0 and total is not None:
+            ax.plot(
+                total,
+                i,
+                "D",
+                color="black",
+                mec="white",
+                ms=8,
+                zorder=4,
+                label="Net cost",
+            )
+            label = f"Net {label}"
         ax.annotate(
-            _usd(total) if total is not None else "Withheld",
+            label,
             (positive, i),
+            bbox=dict(fc="white", ec="none", pad=1),
             xytext=(6, 0),
             textcoords="offset points",
             va="center",
@@ -2585,15 +2649,14 @@ def plot_cost_breakdown(
     ax.set_yticks(range(len(cases)), list(cases))
     ax.invert_yaxis()
     ax.set_xlabel("USD/t LCE")
-    ax.margins(x=0.14, y=0.35)
+    ax.margins(x=0.18, y=0.35)
     handles, labels = ax.get_legend_handles_labels()
     if handles:
-        ax.legend(
+        fig.legend(
             dict(zip(labels, handles)).values(),
             dict.fromkeys(labels),
-            loc="upper center",
-            bbox_to_anchor=(0.5, -0.35),
-            ncol=4,
+            loc="outside lower center",
+            ncol=min(5, len(set(labels))),
             frameon=False,
             fontsize=9,
         )
@@ -2692,6 +2755,37 @@ def _panels(rows, na_limit=100.0):
     return groups
 
 
+def _label_bleeds(ax, labels):
+    """Reserve space around markers and stagger neighboring bleed labels."""
+    from matplotlib.transforms import Bbox
+
+    pixels = ax.figure.dpi / 72
+    positions = [ax.transData.transform((x, y)) for x, y, _ in labels]
+    occupied = [
+        Bbox.from_bounds(x - 6 * pixels, y - 6 * pixels, 12 * pixels, 12 * pixels)
+        for x, y in positions
+    ]
+    for (x, y, tag), (px, py) in zip(labels, positions):
+        width = (6 * len(tag) + 5) * pixels
+        for dx, dy in ((19, 7), (-19, 7), (19, -10), (-19, -10), (0, 24), (0, -24)):
+            box = Bbox.from_bounds(
+                px + dx * pixels - width / 2, py + (dy - 7) * pixels, width, 14 * pixels
+            )
+            if not any(box.overlaps(other) for other in occupied):
+                break
+        occupied.append(box)
+        ax.annotate(
+            tag,
+            (x, y),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            va="center",
+            ha="center",
+            fontsize=9,
+            arrowprops=dict(arrowstyle="-", color=_PALETTE["muted"], shrinkB=6),
+        )
+
+
 def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
     """Compare finishing bleed points on their governing sodium and grade bases."""
     import matplotlib.pyplot as plt
@@ -2700,9 +2794,13 @@ def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
     if not groups:
         return _summary_plot("Purge tradeoff", ["No operating points"], show)
     heights = [
-        max(3, 1 + sum(0.23 * (2 + _readout(p).count("\n")) for _, p in points))
-        for _, points in groups
+        3.6
+        + 0.26
+        * len(points)
+        * (2 if spec and (len(spec.limits) > 1 or spec.min_purity is not None) else 1)
+        for spec, points in groups
     ]
+    panel_labels = []
     fig, axes = plt.subplots(
         len(groups),
         1,
@@ -2713,9 +2811,14 @@ def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
     )
     for ax, (spec, points) in zip(axes[:, 0], groups):
         limit = spec.limits.get("Na") if spec else None
+        keys = {}
+        readouts = []
+        labels = []
         if limit is not None:
-            ax.axvline(limit, ls="--", color=_PALETTE["muted"], lw=1)
-        for row, product in points:
+            keys[f"Na limit: {limit} mg/kg"] = ax.axvline(
+                limit, ls="--", color=_PALETTE["muted"], lw=1
+            )
+        for index, (row, product) in enumerate(points, 1):
             data = row if isinstance(row, dict) else {}
             result = _snapshot(row)
             e = _economics(row)
@@ -2733,7 +2836,8 @@ def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
                 False: ("X", "#B44112"),
                 None: ("s", "#536477"),
             }[status]
-            label = "" if bleed is None else f"{bleed:g}% bleed • "
+            tag = f"P{index}" if bleed is None else f"{bleed:g}%"
+            label = f"{tag} • "
             if cost is None:
                 label += "Cost withheld • "
             elif status is False:
@@ -2743,7 +2847,7 @@ def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
             ):
                 marker = "*"
                 label += "Optimum • "
-            ax.plot(
+            (line,) = ax.plot(
                 [x],
                 [cost],
                 marker=marker,
@@ -2752,13 +2856,53 @@ def plot_purge_tradeoff(rows, na_limit=100.0, *, show=True):
                 color=color,
                 label=label + _readout(product),
             )
-        ax.legend(loc="center left", bbox_to_anchor=(1, 0.5), frameon=False, fontsize=8)
+            key = {True: "On-spec", False: "Off-spec", None: "Unknown"}[status]
+            keys["Optimum" if marker == "*" else key] = line
+            if x is not None and cost is not None:
+                labels.append((x, cost, tag))
+            assay = reporting.format_grade(product) if product else "Grade unavailable"
+            description = f"{label}Product {key.lower()}  •  {assay}"
+            if product and spec:
+                more = [
+                    reporting.format_grade(product, k) for k in spec.limits if k != "Na"
+                ]
+                if spec.min_purity is not None:
+                    more.append(
+                        f"{product.purity_pct} wt% Li₂CO₃ (minimum mass fraction {spec.min_purity})"
+                    )
+                if more:
+                    description += "\n      " + "  •  ".join(more)
+            readouts.append(description)
+        ax.legend(
+            keys.values(),
+            keys,
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1),
+            ncol=len(keys),
+            frameon=False,
+            fontsize=9,
+        )
+        ax.annotate(
+            "\n".join(readouts),
+            (0, 0),
+            xycoords="axes fraction",
+            xytext=(0, -39),
+            textcoords="offset points",
+            va="top",
+            fontsize=9,
+            linespacing=1.5,
+        )
+        ax.margins(x=0.1, y=0.22)
+        panel_labels.append((ax, labels))
         ax.set_xlabel(f"Na (mg/kg {spec.denominator})" if spec else "Na unavailable")
         ax.set_ylabel("Cost (USD/t LCE)")
         ax.ticklabel_format(useOffset=False)
         if limit is not None and ax.get_xlim()[1] - ax.get_xlim()[0] < 1e-8:
             ax.set_xlim(limit - 0.01, limit + 0.01)
         ax.grid(color=_PALETTE["rule"])
+    fig.draw_without_rendering()
+    for ax, labels in panel_labels:
+        _label_bleeds(ax, labels)
     if show:
         plt.show()
     return fig, axes[0, 0]
@@ -2953,6 +3097,25 @@ _CONTROL_LABELS = {
 }
 
 
+def _control_data(row):
+    result = _snapshot(row)
+    data = row if isinstance(row, dict) else {}
+    controls = result.controls if result else data.get("controls", {})
+    name = data.get("control")
+    if name is None and result and "/control/" in result.scenario_id:
+        name = result.scenario_id.rsplit("/", 1)[-1]
+    if name is None and len(controls) == 1:
+        name = next(iter(controls))
+    meta = controls.get(name, {})
+    return (
+        result,
+        data,
+        name,
+        meta,
+        data.get("savings_usd_t", meta.get("savings_usd_t")),
+    )
+
+
 def plot_control_sensitivity(rows, *, simultaneous_usd_t=None, title=None, show=True):
     """Rank individual control savings, retaining the solved grade for each point."""
     import matplotlib.pyplot as plt
@@ -2975,7 +3138,7 @@ def plot_control_sensitivity(rows, *, simultaneous_usd_t=None, title=None, show=
         for row in rows
     )
     heights = [
-        1.1 + sum(0.21 * (2 + _readout(p).count("\n")) for _, p in points)
+        1.6 + sum(0.21 * (2 + _readout(p).count("\n")) for _, p in points)
         for _, points in groups
     ]
     fig, axes = plt.subplots(
@@ -2987,22 +3150,11 @@ def plot_control_sensitivity(rows, *, simultaneous_usd_t=None, title=None, show=
         layout="constrained",
     )
     for ax, (_, points) in zip(axes[:, 0], groups):
-        points.sort(
-            key=lambda pair: (
-                pair[0].get("savings_usd_t") or 0 if isinstance(pair[0], dict) else 0
-            )
-        )
+        points.sort(key=lambda pair: _control_data(pair[0])[-1] or 0)
+        categories = {}
         labels = []
         for i, (row, product) in enumerate(points):
-            result = _snapshot(row)
-            data = row if isinstance(row, dict) else {}
-            controls = result.controls if result else data.get("controls", {})
-            name = data.get("control")
-            if name is None and result and "/control/" in result.scenario_id:
-                name = result.scenario_id.rsplit("/", 1)[-1]
-            if name is None and len(controls) == 1:
-                name = next(iter(controls))
-            meta = controls.get(name, {})
+            result, data, name, meta, saving = _control_data(row)
             label = (
                 meta.get("label")
                 or _CONTROL_LABELS.get(name, name)
@@ -3038,18 +3190,27 @@ def plot_control_sensitivity(rows, *, simultaneous_usd_t=None, title=None, show=
                     color=_PALETTE["ink_secondary"],
                 )
             labels.append(label)
-            saving = data.get("savings_usd_t", meta.get("savings_usd_t"))
             if saving is not None:
-                ax.barh(
+                status = product.compliant if product else None
+                category, color, hatch = {
+                    True: ("On-spec", "#126758", None),
+                    False: ("Off-spec", "#B44112", "///"),
+                    None: ("Unknown", "#536477", "xx"),
+                }[status]
+                categories[category] = ax.barh(
                     i,
                     saving,
-                    color="#126758" if product and product.compliant else "#B44112",
+                    color=color,
+                    hatch=hatch,
+                    edgecolor="white",
+                    linewidth=0,
                     height=0.45,
                 )
                 ax.annotate(
                     f"{'−' if saving>=0 else '+'}{_usd(abs(saving))}/t",
                     (saving, i),
-                    xytext=(5, 0),
+                    xytext=(5 if saving >= 0 else -5, 0),
+                    ha="left" if saving >= 0 else "right",
                     textcoords="offset points",
                     va="center",
                     fontsize=8,
@@ -3067,7 +3228,17 @@ def plot_control_sensitivity(rows, *, simultaneous_usd_t=None, title=None, show=
         ax.set_yticks(range(len(labels)), labels, va="bottom", fontsize=9)
         ax.set_ylim(-0.6, len(labels) - 0.4)
         ax.set_xlabel("One-control saving (USD/t LCE)")
-        ax.margins(x=0.2)
+        ax.margins(x=0.25)
+        if categories:
+            ax.legend(
+                categories.values(),
+                categories,
+                loc="lower center",
+                bbox_to_anchor=(0.5, 1),
+                ncol=3,
+                frameon=False,
+                fontsize=9,
+            )
         if simultaneous_usd_t is not None:
             bases = {
                 r.get("base_usd_t") if isinstance(r, dict) else None for r, _ in points
@@ -3141,8 +3312,9 @@ def plot_cost_waterfall(
             bars.append((0.0, val, val, kind, val))
             running = val
 
-    xmax = (
-        max(max(b[0] + b[1] for b in bars), max(benchmarks.values(), default=0)) * 1.06
+    xmax = max(
+        max(b[0] + b[1] for b in bars) * 1.23,
+        max(benchmarks.values(), default=0) * 1.06,
     )
     color_map = {
         "total": _PALETTE["capex"],
@@ -3160,13 +3332,15 @@ def plot_cost_waterfall(
         for idx, (yi, item, (left, width, end, kind, val)) in enumerate(
             zip(y, items, bars)
         ):
-            fc = color_map.get(kind, _PALETTE["capex"])
+            increase = kind == "delta" and val > 0
+            fc = "#B44112" if increase else color_map.get(kind, _PALETTE["capex"])
             ax.barh(
                 yi,
                 width,
                 left=left,
                 height=0.56,
                 color=fc,
+                hatch="///" if increase else None,
                 edgecolor=_PALETTE["bg"],
                 lw=1.1,
                 zorder=2,
@@ -3190,7 +3364,7 @@ def plot_cost_waterfall(
                     va="center",
                     fontsize=8.4,
                     fontweight="bold",
-                    color=_PALETTE["other_vom"],
+                    color=fc,
                     parse_math=False,
                 )
             else:
@@ -3251,8 +3425,14 @@ def plot_cost_waterfall(
                 label="LCE market band",
             ),
         ]
+        if not benchmarks:
+            handles.pop()
+        if any(kind == "delta" and val > 0 for _, _, _, kind, val in bars):
+            handles.append(
+                Patch(fc="#B44112", ec="white", hatch="///", label="Cost increase")
+            )
         fig.legend(
-            handles=handles if benchmarks else handles[:2],
+            handles=handles,
             loc="lower center",
             ncol=3,
             frameon=False,
@@ -3345,16 +3525,40 @@ def plot_purchase_sensitivity(
             label=f"Quote {active:g} USD/kg • {_usd(cost(active))}/t",
             zorder=4,
         )
-    for name, benchmark, response in curves:
+    styles = (("#765492", "--"), ("#58636D", "-."), ("#99702C", ":"))
+    marked = False
+    for index, (name, benchmark, response) in enumerate(curves):
         if benchmark is None:
             continue
         crossing = response.break_even_usd_kg
         text = response.status
         if crossing is not None:
             text = f"break-even {crossing:,.4g} USD/kg"
-            ax.scatter(crossing, benchmark, color="#B44112", zorder=4)
+            ax.scatter(
+                crossing,
+                benchmark,
+                color="#B44112",
+                marker="D",
+                zorder=4,
+                label=None if marked else "Break-even (p*)",
+            )
+            marked = True
+            ax.annotate(
+                "p*",
+                (crossing, benchmark),
+                bbox=dict(fc="white", ec="none", pad=0.6),
+                xytext=(-7, 6) if crossing > lo + 0.05 * (hi - lo) else (7, -14),
+                ha="right" if crossing > lo + 0.05 * (hi - lo) else "left",
+                textcoords="offset points",
+                fontsize=9,
+            )
+        color, style = styles[index % len(styles)]
         ax.axhline(
-            benchmark, ls="--", lw=1, label=f"{name} • {_usd(benchmark)}/t\n{text}"
+            benchmark,
+            color=color,
+            ls=style,
+            lw=1,
+            label=f"{name} • {_usd(benchmark)}/t\n{text}",
         )
     ax.set(
         xlim=price_range,
@@ -3519,21 +3723,22 @@ def plot_comparative_costs(rows, *, separate=False, show=True):
     )
     for ax, group in zip(axes[:, 0], groups):
         e = group[0].economics
-        if len(groups) > 1:
-            basis = e.basis
-            spec = group[0].product.specification
-            limits = ", ".join(f"{k} {v}" for k, v in spec.limits.items())
-            ax.set_title(
-                f"{basis['capacity_m3_h']} m³/h • {basis['operating_hours']} h/y • capacity factor {basis['capacity_factor']} • {basis['operating_life']} y • discount {basis['discount_rate']} • CRF {basis['crf']}\nMinimum purity {spec.min_purity} • {limits} mg/kg {spec.denominator}",
-                fontsize=8,
-            )
+        basis = e.basis
+        spec = group[0].product.specification
+        limits = ", ".join(f"{k} {v}" for k, v in spec.limits.items())
+        ax.set_title(
+            f"{basis['capacity_m3_h']} m³/h • {basis['operating_hours']} h/y • capacity factor {basis['capacity_factor']} • {basis['operating_life']} y • discount {basis['discount_rate']} • CRF {basis['crf']}\nMinimum purity {spec.min_purity} • {limits} mg/kg {spec.denominator}",
+            fontsize=8,
+        )
         for i, (_, disposition, cost) in enumerate(comparative_costs(group)):
-            ax.barh(
+            bar = ax.barh(
                 i,
                 cost,
                 color="#B96A16" if disposition == "exploratory" else "#21639C",
                 height=0.55,
             )
+            ax.bar_label(bar, labels=[_usd(cost)], padding=5, fontsize=9)
+        ax.margins(x=0.18)
         ax.set_yticks(
             range(len(group)),
             [f"{r.site_name} • {r.route_id} ({r.disposition})" for r in group],
