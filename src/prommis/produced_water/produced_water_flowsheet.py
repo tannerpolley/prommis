@@ -12,7 +12,7 @@ Author: Tanner Polley
 
 This flowsheet models an integrated produced-water lithium extraction and refining plant
 converting Mars Hill oilfield brine into battery-grade lithium carbonate
-(:math:`\ge 99.5\%\;\text{Li}_2\text{CO}_3`, :math:`\text{Na} < 100\;\text{ppm}`).
+(:math:`\ge 99.5\%\;\text{Li}_2\text{CO}_3`, :math:`\text{Na} \le 100\;\text{mg/kg dry Li}_2\text{CO}_3`).
 
 Implementation
 --------------
@@ -51,7 +51,7 @@ Description                                                   Value      Units
 Raw brine feed capacity                                       1000       :math:`\text{m}^3/\text{h}`
 Extraction stages                                             4          :math:`\text{stages}`
 Target product purity                                         >= 99.5    :math:`\text{wt}\%`
-Target product sodium impurity                                < 100      :math:`\text{ppm}`
+Target product sodium impurity                                <= 100     mg/kg dry Li2CO3
 ============================================================= ========== ====================
 
 The integrated plant requires ``epcsaft 0.2.2`` and ``epcsaft-pse 0.3.0``. See
@@ -68,6 +68,7 @@ from dataclasses import dataclass, field, replace
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from unittest.mock import patch
 
 import pyomo.environ as pe
@@ -98,9 +99,12 @@ from prommis.produced_water.plotting import (
     plot_flowsheet,
     plot_purge_tradeoff,
 )
-from prommis.produced_water.process.costing import economic_basis
+from prommis.produced_water.process import reporting, waters
+from prommis.produced_water.process.costing import CARBONATE_KG_MOL, economic_basis
+from prommis.produced_water.process.feeds import D2_ROUTE_NAME
 from prommis.produced_water.process.routes import (
     MARS_HILL_CAKE_REPLAY,
+    SideStream,
     require_optional,
 )
 from prommis.produced_water.process.waters import BrineFeed as BrineFeed
@@ -573,7 +577,7 @@ def build(
 
 
 def set_operating_conditions(model, **settings):
-    """Fix four upstream and six finishing controls at the build recipe, with optional overrides."""
+    """Fix the built route and finishing controls at their recipe or supplied values."""
     unknown = settings.keys() - model.operating_controls.keys()
     if unknown:
         raise ValueError(f"Unknown controls: {sorted(unknown)}")
@@ -598,10 +602,6 @@ def initialize_system(model):
 
 def solve_system(model):
     """Solve the coupled balances and return the finished product and cost accounts."""
-    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import (
-        internal_organic_recycle_assumed,
-    )
-
     check_finishing_salts(model)
     options = dict(
         tol=1e-8,
@@ -635,21 +635,27 @@ def solve_system(model):
     dof = degrees_of_freedom(model)
     if model.finishing_cake.source == MARS_HILL_CAKE_REPLAY and dof == 0:
         model.replay_square_solved = True
+    if model.recovery.applicability.route == D2_ROUTE_NAME:
+        from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import (
+            internal_organic_recycle_assumed,
+        )
+
+        row.update(
+            water_mass_basis=model.brine_window.get("water_mass_basis"),
+            water_mol_l=model.brine_window.get("water_mol_l"),
+            design_range_extrapolated=model.brine_window.get(
+                "design_range_extrapolated", False
+            ),
+            internal_organic_recycle_assumed=internal_organic_recycle_assumed(
+                pe.value(model.recovery.controls["O_A"])
+            ),
+        )
     return row | {
         "overall_pct": pe.value(model.fs.raw_to_crude) * row["recovery_pct"],
-        "dof": degrees_of_freedom(model),
-        "water_mass_basis": model.brine_window.get("water_mass_basis"),
-        "water_mol_l": model.brine_window.get("water_mol_l"),
-        "design_range_extrapolated": getattr(model, "brine_window", {}).get(
-            "design_range_extrapolated", False
-        ),
-        "internal_organic_recycle_assumed": (
-            internal_organic_recycle_assumed(pe.value(model.recovery.controls["O_A"]))
-            if "O_A" in model.recovery.controls and model.recovery.optimize is not None
-            else False
-        ),
+        "dof": dof,
         "ipopt_iterations": diagnostics["ipopt_iterations"],
         "finishing_accounts": costs,
+        "result": flowsheet_result(model, diagnostics=diagnostics),
     }
 
 
@@ -663,7 +669,7 @@ def add_costing(model):
 
 
 def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fraction=None):
-    """Release the ten controls and minimize cost per tonne of finished carbonate."""
+    """Release the operating controls and minimize cost per tonne of finished carbonate."""
     if bleed_return_fraction is None:
         bleed_return_fraction = finishing_return_fraction
     if not 0 <= bleed_return_fraction <= 1:
@@ -700,400 +706,375 @@ def optimize_model(model, *, finishing_return_fraction=0.0, bleed_return_fractio
     return solve_system(model)
 
 
-def screen_operating_controls(model):
-    """Optimize delivered cost with one operating control released at a time.
+class SweepPoint(dict):
+    """Keep the detached result out of the tutorial's numeric DataFrame columns."""
 
-    Starting from the solved square plant, each control is released alone (one degree of
-    freedom) and every solve restarts from the same square solution. The fixed recipe and
-    the square solution are restored before returning.
-    """
-    controls = model.operating_controls
-    for var in controls.values():
-        var.fix()
-    variables = list(model.component_data_objects(pe.Var))
-    start = [var.value for var in variables]
+    def __init__(self, values, result):
+        super().__init__(values)
+        self.result = result
+
+
+@contextmanager
+def _sweep_state(model):
+    """Restore the caller's solution and control freedom even on a failed solve."""
+    square_solved = getattr(model, "replay_square_solved", None)
+    variables = [(v, v.value) for v in model.component_data_objects(pe.Var)]
+    controls = [(v, v.fixed) for v in model.operating_controls.values()]
+    dryer = model.fs.product_handling
+    limits = [*dryer.grade_constraint.values(), dryer.purity_constraint[0]]
+    active = [c for c in limits if c.active]
 
     def restore():
-        for var, value in zip(variables, start):
-            var.set_value(value, skip_validation=True)
+        for var, start in variables:
+            var.set_value(start, skip_validation=True)
 
-    base_cost = solve_system(model)["total_usd_t"]
-    rows = []
     try:
-        for name, var in controls.items():
+        for var, _ in controls:
+            var.fix()
+        yield restore, active
+    finally:
+        restore()
+        for var, fixed in controls:
+            if fixed:
+                var.fix()
+            else:
+                var.unfix()
+        for constraint in active:
+            constraint.activate()
+        if square_solved is not None:
+            model.replay_square_solved = square_solved
+        elif hasattr(model, "replay_square_solved"):
+            del model.replay_square_solved
+
+
+def screen_operating_controls(model):
+    """Release one control per solve. Each returned row carries its snapshot in .result."""
+    rows = []
+    with _sweep_state(model) as (restore, _):
+        base_cost = solve_system(model)["total_usd_t"]
+        for name, var in model.operating_controls.items():
             restore()
             base = pe.value(var)
             var.unfix()
             try:
                 row = solve_system(model)
-                optimum = pe.value(var)
+                rows.append(
+                    SweepPoint(
+                        {
+                            "control": name,
+                            "base": base,
+                            "optimum": pe.value(var),
+                            "lower": var.lb,
+                            "upper": var.ub,
+                            "base_usd_t": base_cost,
+                            "opt_usd_t": row["total_usd_t"],
+                            "savings_usd_t": base_cost - row["total_usd_t"],
+                            "overall_pct": row["overall_pct"],
+                            "Na_ppm": row["Na_ppm"],
+                        },
+                        replace(
+                            row["result"],
+                            scenario_id=f"{row['result'].scenario_id}/control/{name}",
+                        ),
+                    )
+                )
             finally:
                 var.fix(base)
-            rows.append(
-                {
-                    "control": name,
-                    "base": base,
-                    "optimum": optimum,
-                    "lower": var.lb,
-                    "upper": var.ub,
-                    "base_usd_t": base_cost,
-                    "opt_usd_t": row["total_usd_t"],
-                    "savings_usd_t": base_cost - row["total_usd_t"],
-                    "overall_pct": row["overall_pct"],
-                    "Na_ppm": row["Na_ppm"],
-                }
-            )
-    finally:
-        restore()
     return rows
-
-
-def costing_summary(model, row):
-    """Return a unified QGESS/REECosting summary combining upstream and finishing blocks."""
-    fs = model.fs
-    pc, fc = fs.plant_costing, fs.finishing_costing
-    finished_t_y = pe.value(fs.finished_t_y)
-    tpc_musd = pe.value(pc.total_TPC) + pe.value(fc.total_TPC)
-    ann_capex_musd = pe.value(pc.annualized_cost) + pe.value(fc.annualized_cost)
-    fom_musd = pe.value(pc.total_fixed_OM_cost) + pe.value(fc.total_fixed_OM_cost)
-    capex_usd_t = ann_capex_musd * 1e6 / finished_t_y
-    fom_usd_t = fom_musd * 1e6 / finished_t_y
-    total_usd_t = pe.value(fs.delivered_cost_usd_y) / finished_t_y
-    credit = pe.value(fs.water_credit_usd_y)
-    gross_vom = 1e6 * sum(
-        pe.value(c.capacity_factor * c.total_variable_OM_cost[0]) for c in (pc, fc)
-    ) + pe.value(fc.return_cooling_usd_y)
-    vom_usd_t = (gross_vom - credit) / finished_t_y
-    inputs = model.plant_inputs
-    buphen_vom_usd_t = buphen_kg_per_t = buphen_price = 0
-    if "BuPhen" in inputs["purchases"]:
-        makeup_rate, buphen_price = inputs["purchases"]["BuPhen"]
-        buphen_vom_usd_t = (
-            pe.value(
-                pe.units.convert(
-                    makeup_rate * buphen_price, pc.base_currency / pe.units.hr
-                )
-            )
-            * inputs["operating_hours"]
-            / finished_t_y
-        )
-        buphen_kg_per_t = (
-            1.2 * pe.value(makeup_rate) * inputs["operating_hours"]
-            + inputs["crf"] * pe.value(inputs["fill_mass_kg"].get("BuPhen", 0))
-        ) / finished_t_y
-    return {
-        "finished_lce_t_y": finished_t_y,
-        "total_tpc_musd": tpc_musd,
-        "capex_usd_t": capex_usd_t,
-        "fom_usd_t": fom_usd_t,
-        "vom_usd_t": vom_usd_t,
-        "gross_vom_usd_t": gross_vom / finished_t_y,
-        "water_credit_usd_y": credit,
-        "water_credit_usd_t": credit / finished_t_y,
-        "buphen_vom_usd_t": buphen_vom_usd_t,
-        "other_vom_usd_t": vom_usd_t - buphen_vom_usd_t,
-        "buphen_kg_per_t": buphen_kg_per_t,
-        "buphen_price_usd_kg": pe.value(buphen_price),
-        "total_usd_t": total_usd_t,
-    }
 
 
 def sweep_finishing_bleed(model, bleeds):
-    """Evaluate delivered cost and sodium assay across fixed finishing-bleed fractions.
-
-    Holds the other nine operating controls at their current values, temporarily relaxes
-    product grade limits so off-spec points solve cleanly, and restores the optimized
-    state before returning.
-    """
-    limit_na = model.fs.product_handling.limit_Na
-    grade_limits = [
-        limit_na,
-        model.fs.product_handling.limit_Cl,
-        model.fs.product_handling.limit_K,
-    ]
-    for control in model.operating_controls.values():
-        control.fix()
-    for constraint in grade_limits:
-        constraint.deactivate()
+    """Relax dryer limits and keep the original specification in each row's .result."""
     rows = []
-    try:
+    with _sweep_state(model) as (_, active):
+        for constraint in active:
+            constraint.deactivate()
         for bleed in bleeds:
             model.operating_controls["bleed_fraction"].fix(bleed)
             row = solve_system(model)
-            rows.append(
-                {
-                    "Bleed (%)": 100.0 * bleed,
-                    "Cost (USD/t)": row["total_usd_t"],
-                    "Na (ppm solids)": row["Na_ppm"],
-                    "Na (mg/kg carbonate)": pe.value(limit_na.body),
-                }
+            result = replace(
+                row["result"],
+                scenario_id=f"{row['result'].scenario_id}/bleed/{bleed!r}",
             )
-    finally:
-        for constraint in grade_limits:
-            constraint.activate()
-        optimize_model(model)
+            product, economics = result.product, result.economics
+            rows.append(
+                SweepPoint(
+                    {
+                        "Bleed (%)": 100.0 * bleed,
+                        "Cost (USD/t)": (
+                            economics.usd_t
+                            if economics.usd_t is not None
+                            else economics.hypothetical_usd_t
+                        ),
+                        "Na (ppm solids)": product.mg_kg_solids["Na"],
+                        "Na (mg/kg carbonate)": product.mg_kg_lce["Na"],
+                    },
+                    result,
+                )
+            )
     return rows
 
 
-def input_register(model):
-    """Return a complete audit table of operating controls, fixed assumptions, limits, and prices."""
-    from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_acc
-    from prommis.produced_water.finishing.finishing import K_FIT
-    from prommis.produced_water.process import carbonation, waters
-    from prommis.produced_water.thermodynamics.li2co3_solubility import (
-        EXCESS_CARBONATE_MOL_KG,
+def costing_summary(model, row=None):
+    """Expose the signed annual ledger and the tutorial's per-tonne groupings."""
+    result = _stored_result(model, row)
+    if result is not None:
+        e, route_id, reason = result.economics, result.route_id, result.cost_reason
+    else:
+        route_id = model.recovery.applicability.route
+        dryer = getattr(model.fs, "product_handling", None)
+        product = reporting.product_snapshot(dryer) if dryer is not None else None
+        e = (
+            reporting.economics_snapshot(model, product)
+            if hasattr(model, "plant_inputs")
+            else None
+        )
+        reason = e.withheld_reason if e else "plant accounts unavailable"
+    summary = {
+        "economics": e,
+        "accounts": e.accounts if e else {},
+        "total_usd_t": e.usd_t if e else None,
+        "withheld_reason": reason,
+        "hypothetical_usd_t": e.hypothetical_usd_t if e else None,
+    }
+    if e is None:
+        return summary
+    summary.update(
+        finished_lce_t_y=e.production_t_y,
+        saleable_t_y=e.saleable_t_y,
+        total_tpc_musd=None if e.installed_usd is None else e.installed_usd / 1e6,
+        annual_usd=e.annual_usd,
+        basis=e.basis,
     )
+    # Physical production can still normalize component charges before the
+    # accounts reconcile. Only the reporting ledger releases a delivered cost.
+    tonnes = e.production_t_y
+    if (
+        not tonnes
+        or tonnes <= 0
+        or any(a.annual_usd is None for a in e.accounts.values())
+    ):
+        return summary
 
-    fs = model.fs
-    job = model.unified_candidate
-    basis = model.economic_basis
-    assumptions = model.case.process_assumptions
-    chem = model.case.chemistry
+    def annual(*categories):
+        return math.fsum(
+            a.annual_usd for a in e.accounts.values() if a.category in categories
+        )
+
+    credit = -annual("credit")
+    gross = annual("chemical", "utility", "waste", "overhead")
+    summary.update(
+        capex_usd_t=annual("capital", "first_fill") / tonnes,
+        fom_usd_t=annual("fixed") / tonnes,
+        vom_usd_t=(gross - credit) / tonnes,
+        gross_vom_usd_t=gross / tonnes,
+        water_credit_usd_y=credit,
+        water_credit_usd_t=credit / tonnes,
+    )
+    if (
+        e.usd_t is not None
+        and route_id == D2_ROUTE_NAME
+        and "plant/BuPhen" in e.accounts
+    ):
+        exposure = reporting.purchase_sensitivity(e, "BuPhen")
+        direct = e.accounts["plant/BuPhen"].annual_usd / tonnes
+        summary.update(
+            buphen_vom_usd_t=direct,
+            other_vom_usd_t=summary["vom_usd_t"] - direct,
+            buphen_kg_per_t=exposure.kg_t,
+            buphen_price_usd_kg=exposure.price_usd_kg,
+        )
+    return summary
+
+
+def input_register(model):
+    """Read the current route, controls, specifications and purchase basis."""
+    fs, recovery = getattr(model, "fs", None), model.recovery
+    result = _capture(model, solved=False)
     rows = []
 
-    def add(section, name, val, units, status, why):
+    def add(section, name, val, units, origin, status="Fixed input"):
         rows.append(
             {
                 "Section": section,
                 "Input": name,
-                "Value": val,
+                "Value": str(val),
                 "Units": units,
                 "Status / Bounds": status,
-                "Origin & Why": why,
+                "Origin & Why": origin,
             }
         )
 
-    # 1. Feed & plant scale
+    feed = result.feed
+    source = feed.source.locator if feed and feed.source else result.site_name
+    add("Feed & scale", "Raw brine site", result.site_name, "—", source)
+    if feed and "Li" in feed.ions_mg_l:
+        add("Feed & scale", "Fresh-feed lithium", feed.ions_mg_l["Li"], "mg/L", source)
     add(
-        "Feed & scale",
-        "Raw brine site",
-        job["site"],
-        "—",
-        "Fixed input",
-        "Given produced-water brine assay",
+        "Feed & scale", "Raw brine feed capacity", result.raw_l_h / 1000, "m3/h", source
     )
-    add(
-        "Feed & scale",
-        "Fresh-feed lithium",
-        f"{model.raw_feed['mol']['Li'] * waters.MOLAR_MASS['Li'] * 1000:.4g}",
-        "mg/L",
-        "Fixed input",
-        "Fresh produced-water assay before recycle",
-    )
-    add(
-        "Feed & scale",
-        "Raw brine feed capacity",
-        f"{job['objective']['capacity_m3_h']:,.0f}",
-        "m3/h",
-        "Fixed input",
-        "Common commercial-scale throughput basis (SW Arkansas DFS)",
-    )
-    add(
-        "Feed & scale",
-        "Operating hours",
-        f"{basis['operating_hours']:,.0f}",
-        "h/y",
-        "Fixed input",
-        "Annual operating factor from TEA financial basis",
-    )
-    add(
-        "Feed & scale",
-        "Extraction stages",
-        str(len(fs.stages)),
-        "stages",
-        "Fixed structure",
-        "Countercurrent PrOMMiS SolventExtraction cascade",
-    )
-
-    # 2. All 10 operating controls (DOFs)
-    control_meta = {
-        "O_A": (
-            "L org / L aq",
-            "Organic flow per unit mixed aqueous feed",
-        ),
-        "B": (
-            "mol/L org",
-            "BuPhen concentration in the organic phase",
-        ),
-        "S": (
-            "mol sites / mol Li",
-            "Site supply on mixed-feed lithium basis",
-        ),
-        "strip_aqueous_to_organic": (
-            "L aq / L org",
-            "Strip liquor flow per unit organic feed",
-        ),
-        "cold_C": (
-            "C",
-            "Square start (25 C) uses ambient cooling before optimizing chiller duty",
-        ),
-        "cold_total_bar": (
-            "bar",
-            "Square start (2.0 bar) ensures CO2 partial pressure >= 1 bar in cold flash",
-        ),
-        "hot_C": (
-            "C",
-            "Square start (90 C) drives rapid thermal bicarbonate decomposition",
-        ),
-        "hot_excess_bar": (
-            "bar",
-            "Square start (0.20 bar) keeps headspace safely above steam saturation",
-        ),
-        "bleed_fraction": (
-            "fraction",
-            "Conservative square start (0.16) keeps product Na well below 100 mg/kg",
-        ),
-        "sensible_recovery": (
-            "fraction",
-            "Square start (0.85) sets realistic economizer effectiveness before optimization",
-        ),
-    }
-    for name, var in model.operating_controls.items():
-        unit, why = control_meta.get(name, ("—", "Flowsheet operating control"))
-        if name in d2_acc.PUBLISHED_RECIPE:
-            why += f". Build recipe: {model.operating_basis[name]:.4g}"
-        lo, hi = var.bounds
-        state = "Fixed (DOF=0)" if var.fixed else "Free (DOF)"
+    add("Recovery", "Scenario", result.scenario_id, "—", source)
+    add("Recovery", "Route", result.route_id, "—", result.disposition)
+    if result.conditioning:
+        add("Recovery", "Conditioning", ", ".join(result.conditioning), "—", source)
+    if result.applicability.evidence:
+        add(
+            "Recovery",
+            "Route evidence",
+            ", ".join(result.applicability.evidence),
+            "—",
+            result.route_id,
+        )
+    details = result.applicability.details
+    for key in (
+        "formulation_id",
+        "recipe_id",
+        "cycle_basis",
+        "loading_evidence_ids",
+        "elution_transfer_evidence_ids",
+        "collected_cut",
+        "water_mass_basis",
+        "water_basis",
+        "diluent",
+        "packet",
+    ):
+        if details.get(key):
+            add("Recovery", key, details[key], "—", result.route_id)
+    for check in result.applicability.checks:
+        if check.quantity in details.get("requested_recipe", {}):
+            add("Recovery recipe", check.quantity, check.value, check.unit, check.basis)
+    for key, unit in (
+        ("temperature_c", "°C"),
+        ("pressure_pa", "Pa"),
+        ("O/A", "L/L"),
+        ("fe_g_l", "g/L"),
+        ("acidity_mol_l", "mol/L"),
+    ):
+        if details.get(key) is not None:
+            add("Recovery recipe", key, details[key], unit, result.route_id)
+    for key, item in recovery.duties.items():
+        add(
+            "Recovery duty",
+            key,
+            pe.value(item.quantity),
+            str(item.units),
+            result.route_id,
+            "Model duty",
+        )
+    for key, volume in recovery.costing.working_volumes_m3.items():
+        add(
+            "Recovery inventory",
+            key,
+            pe.value(volume),
+            "m3",
+            result.route_id,
+            "Model volume",
+        )
+    for key, item in recovery.costing.first_fill.items():
+        add(
+            "First fill",
+            key,
+            pe.value(item.mass_kg),
+            "kg",
+            result.route_id,
+            "Initial inventory",
+        )
+        add(
+            "First fill",
+            key + " price",
+            (
+                pe.value(item.price_usd_kg)
+                if item.price_usd_kg is not None
+                else "unavailable"
+            ),
+            "USD/kg",
+            result.route_id,
+        )
+    check_units = {c.quantity: c.unit for c in result.applicability.checks}
+    for name, control in result.controls.items():
+        recipe = result.recipe.get("operating_basis", {}).get(name)
+        origin = control["label"]
+        if recipe is not None:
+            origin += f" (build value {recipe})"
+        state = "Fixed" if control["fixed"] else "Free"
         add(
             "Operating control",
-            f"{name} ({var.name})",
-            f"{pe.value(var):.4g}",
-            unit,
-            f"{state}; [{lo:g}, {hi:g}]",
-            why,
+            name,
+            control["value"],
+            check_units.get(name, control["units"]),
+            origin,
+            f"{state} [{control['lower']}, {control['upper']}]",
         )
 
-    # 3. Fixed upstream process & ePC-SAFT parameters
-    strip_f = assumptions["strip_fractions"]
-    ln_k = model.case.design["ln_K_Li_Mg_Ca"]
-    add(
-        "2.1 Extract (ePC-SAFT)",
-        "Extraction T / P",
-        f"{chem.problem.T:.2f} / {chem.problem.P / 1e5:.3f}",
-        "K / bar",
-        "Fixed thermodynamic",
-        "Ambient 25 C, 1 atm ePC-SAFT reactive-LLE calibration basis",
-    )
-    add(
-        "2.1 Extract (ePC-SAFT)",
-        "Calibrated ln K (Li, Mg, Ca)",
-        f"[{ln_k[0]:.3f}, {ln_k[1]:.3f}, {ln_k[2]:.3f}]",
-        "—",
-        "Fixed thermodynamic",
-        "Fitted D2EHDTPA/BuPhen exchange constants for ePC-SAFT LLE",
-    )
-    add(
-        "2.1 Extract (ePC-SAFT)",
-        "Raffinate & strip entrainment",
-        f"{assumptions['entrainment_l_per_l'] * 0.831 * 1e6:.0f} ({assumptions['entrainment_l_per_l']:.2e})",
-        "mg/L (L/L)",
-        "Fixed assumption",
-        "Base SX plant entrainment loss (Sole & Tinkler 2016; rho=0.831 kg/L)",
-    )
-    add(
-        "2.2 Strip (algebraic)",
-        "Fixed strip transfer fractions",
-        f"Li/Na {strip_f['Li']:.0%}; Mg/Ca/Sr {strip_f['Mg']:.0%}",
-        "fraction",
-        "Fixed assumption",
-        "Single-pass HCl acid-strip recovery on closed organic recycle",
-    )
-    add(
-        "2.2 Strip (algebraic)",
-        "Max strip HCl strength",
-        f"{assumptions.get('strip_hcl_limit_mol_l', 0.30):.2f}",
-        "mol/L",
-        "Constraint upper bound",
-        "Caps strip acid concentration via 31 wt% HCl stock dilution balance",
-    )
-    add(
-        "2.3 Clean & Evap (alg.)",
-        "Sludge moisture / wash",
-        f"{assumptions['moisture']:.0%} / {assumptions['wash_volumes']} vol",
-        "wt% / vol",
-        "Fixed assumption",
-        "Divalent precipitation filter cake wetness and displacement wash",
-    )
-    add(
-        "2.3 Clean & Evap (alg.)",
-        "MVR concentrate Li target",
-        f"{assumptions['concentrate_li_mol_kg']:.2f}",
-        "mol Li / kg H2O",
-        "Fixed assumption",
-        "Evaporator outlet concentration feeding primary carbonation",
-    )
-    add(
-        "2.4 Carbonate (ePC-SAFT)",
-        "Carbonation T / P / excess CO3",
-        f"{assumptions['carbonation_temperature_k'] - 273.15:.0f} C / {carbonation.PRESSURE_PA / 1e5:.1f} bar / {EXCESS_CARBONATE_MOL_KG:.2f} mol/kg",
-        "—",
-        "Fixed thermodynamic",
-        "70 C Li2CO3 precipitation SLE (Wang/Zhou ePC-SAFT fit)",
-    )
-    add(
-        "2.4 Carbonate (ePC-SAFT)",
-        "Mother recycle / upstream return",
-        f"{assumptions['mother_recycle']:.0%} / {assumptions['mother_liquor_return']:.0%}",
-        "fraction",
-        "Fixed assumption",
-        "90% internal crystallizer recycle; purge conditioned with HCl to SX",
-    )
+    if result.route_id == D2_ROUTE_NAME:
+        _d2_inputs(model, add)
+    if hasattr(model, "tbp_train"):
+        recipe = model.tbp_train.recipe
+        for name in (
+            "recycle_fraction",
+            "scrub_recycle_fraction",
+            "entrainment_fraction",
+            "loss_fraction",
+            "dissolution_fraction",
+        ):
+            add(
+                "Recovery recipe",
+                name,
+                getattr(recipe, name),
+                "fraction",
+                result.route_id,
+            )
+    for path in (
+        "carbonation.splitter.split_fraction",
+        "mother_liquor_return.fraction",
+        "carbonation_mother_link.fraction",
+        "finishing_bleed_link.fraction",
+        "hot_wash.wash_ratio",
+        "hot_wash.displacement",
+        "ix_polishing.divalent_slip",
+        "decarbonation.co2_capture",
+        "product_handling.cake_moisture",
+        "carbonation.cake_moisture",
+    ):
+        param = fs.find_component(path) if fs is not None else None
+        if param is not None:
+            if param.is_indexed():
+                param = param[0, "recycle"]
+            add(
+                "Process settings",
+                path,
+                pe.value(param),
+                str(pe.units.get_units(param)),
+                param.name,
+            )
+    if hasattr(fs, "product_handling"):
+        dryer = fs.product_handling
+        for (_, species), c in dryer.grade_constraint.items():
+            add(
+                "Grade limit",
+                "Max " + species,
+                pe.value(c.upper),
+                "mg/kg dry Li2CO3",
+                c.name,
+                "Active" if c.active else "Relaxed",
+            )
+        c = dryer.purity_constraint[0]
+        add(
+            "Grade limit",
+            "Minimum Li2CO3 purity",
+            100 * pe.value(c.lower),
+            "wt%",
+            c.name,
+            "Active" if c.active else "Relaxed",
+        )
 
-    # 4. Fixed finishing parameters & grade constraints
-    add(
-        "2.5 Finishing (ePC-SAFT)",
-        "Bicarbonate k_Li,HCO3",
-        f"{K_FIT:.4f}",
-        "—",
-        "Fixed thermodynamic",
-        "Fitted binary interaction parameter in ePC-SAFT carbonate property package flashes",
-    )
-    add(
-        "2.5 Finishing (alg.)",
-        "Cake wash ratio / displacement",
-        "0.25 / 90%",
-        "kg/kg / %",
-        "Fixed assumption",
-        "Hot-water crude cake wash; 10.5 wt% cake wetness; 1% IX divalent slip",
-    )
-    add(
-        "2.5 Finishing (alg.)",
-        "CO2 gas recycle capture",
-        f"{pe.value(fs.decarbonation.co2_capture):.0%}",
-        "fraction",
-        "Fixed parameter",
-        "Recycles 95% of decarbonation CO2 overhead back to cold bicarbonation",
-    )
-    ph = fs.product_handling
-    add(
-        "Grade limit",
-        "Minimum Li2CO3 purity",
-        f">= {pe.value(ph.purity.lower) * 100:.1f}",
-        "wt%",
-        "Inequality constraint",
-        "Battery-grade lithium carbonate purity specification",
-    )
-    add(
-        "Grade limit",
-        "Max Na / K / Cl impurities",
-        f"<= {pe.value(ph.limit_Na.upper):.0f} / {pe.value(ph.limit_K.upper):.0f} / {pe.value(ph.limit_Cl.upper):.0f}",
-        "mg/kg Li2CO3",
-        "Inequality constraints",
-        "Battery-grade impurity ceilings (Na <= 100 mg/kg is active at optimum)",
-    )
-
-    # 5. Economic & reagent price basis
-    purchases = model.case.plant_inputs["purchases"]
-    add(
-        "Economics (QGESS)",
-        "Discount rate / plant life",
-        f"{basis['discount_rate']:.2%} / {basis['operating_life']:g} y (CRF {basis['crf']:.4f})",
-        "—",
-        "Fixed financial",
-        f"{basis['reporting_year']} USD constant-dollar capital recovery factor",
-    )
+    basis = getattr(model, "economic_basis", {})
     for key, unit in (
+        ("operating_hours", "h/y"),
         ("reporting_year", "year"),
+        ("discount_rate", "fraction"),
+        ("operating_life", "y"),
+        ("crf", "1/y"),
         ("operators", "per shift"),
         ("supervisors", "per shift"),
         ("engineers", "persons"),
@@ -1105,36 +1086,89 @@ def input_register(model):
         ("energy_factor", "factor"),
         ("capital_factor", "factor"),
     ):
-        add(
-            "Economics (QGESS)",
-            key.replace("_", " ").capitalize(),
-            f"{basis[key]:g}",
-            unit,
-            "Fixed input",
-            "Face-value purchases in reporting-year USD",
-        )
-    for key, label in (
-        ("BuPhen", "BuPhen synergist price"),
-        ("D2EHDTPA", "D2EHDTPA extractant price"),
-        ("octanol_entrainment", "Octanol modifier price"),
-        ("diluent", "Diluent (dodecane) price"),
-        ("regeneration_NaOH", "NaOH price"),
-        ("strip_HCl31", "HCl (31 wt%) price"),
-        ("carbonation_Na2CO3", "Na2CO3 (soda ash) price"),
-        ("purchased_power", "Electricity price"),
-        ("purchased_heat", "Steam / heat price"),
-    ):
-        if key in purchases:
-            _, price = purchases[key]
+        if key in basis:
             add(
                 "Economics (QGESS)",
-                label,
-                f"{pe.value(price):.4g}",
-                str(pe.units.get_units(price)),
-                "Fixed unit price",
-                "Active QGESS / REECosting price basis on this model",
+                key.replace("_", " ").capitalize(),
+                f"{basis[key]:,g}" if key == "operating_hours" else f"{basis[key]:g}",
+                unit,
+                "Scenario economic basis",
+            )
+    plant = getattr(model, "plant_inputs", {}).get("purchases")
+    if plant is None:
+        plant = {k: (p.rate, p.price) for k, p in recovery.costing.purchases.items()}
+    quotes = (details.get("cost_basis") or {}).get("prices", {})
+    finishing = getattr(getattr(fs, "finishing_costing", None), "purchases", {})
+    for section, purchases in (
+        ("Plant purchases", plant),
+        ("Finishing purchases", finishing),
+    ):
+        for key, (_, price) in purchases.items():
+            origin = (
+                "Scenario price" if key in basis.get("unit_prices", {}) else section
+            )
+            if key in quotes:
+                origin += f" (source year {quotes[key]['source_year']})"
+            add(
+                section,
+                key,
+                pe.value(price) if price is not None else "unavailable",
+                str(pe.units.get_units(price)) if price is not None else "—",
+                origin,
+                "Unit price",
             )
     return rows
+
+
+def _d2_inputs(model, add):
+    from prommis.produced_water.extraction.d2ehdtpa_buphen_route import formulation
+
+    case = model.case
+    add(
+        "Recovery", "Extraction stages", len(model.fs.stages), "stages", "Built cascade"
+    )
+    for name, mass in formulation(model).items():
+        add(
+            "Formulation",
+            name,
+            pe.value(mass),
+            "kg/m3 organic",
+            "Charged organic formulation",
+        )
+    problem = case.chemistry.problem
+    add(
+        "Recovery",
+        "Extraction temperature",
+        problem.T,
+        "K",
+        "Equilibrium specification",
+    )
+    add("Recovery", "Extraction pressure", problem.P, "Pa", "Equilibrium specification")
+    add(
+        "Recovery",
+        "Exchange ln K (Li, Mg, Ca)",
+        case.design["ln_K_Li_Mg_Ca"],
+        "—",
+        case.packet_id,
+    )
+    for key, unit in (
+        ("strip_fractions", "fraction"),
+        ("entrainment_l_per_l", "L/L"),
+        ("modifier_volume_fractions", "fraction"),
+        ("strip_hcl_limit_mol_l", "mol/L"),
+        ("moisture", "mass fraction"),
+        ("wash_volumes", "volumes"),
+        ("concentrate_li_mol_kg", "mol Li/kg water"),
+        ("carbonation_temperature_k", "K"),
+    ):
+        if key in case.process_assumptions:
+            add(
+                "Process settings",
+                key,
+                case.process_assumptions[key],
+                unit,
+                model.recovery.process_case,
+            )
 
 
 def unit_inventory(model):
@@ -1171,71 +1205,292 @@ def unit_inventory(model):
     return rows
 
 
+def _capture(model, *, solved, scenario_id=None, diagnostics=None, recipe=None):
+    fs = getattr(model, "fs", None)
+    feed = getattr(getattr(model, "feed_handoff", None), "source", None)
+    assessment = model.recovery.applicability
+    site = feed.source.sample_id if feed and feed.source else assessment.feed
+    stage = None
+    if solved:
+        stage = "recovery"
+        for component, name in (
+            ("carbonation", "carbonation"),
+            ("product_handling", "finishing"),
+            ("finishing_costing", "costing"),
+        ):
+            if hasattr(fs, component):
+                stage = name
+    return reporting.site_route_result(
+        model,
+        scenario_id=scenario_id
+        or getattr(model, "scenario_id", None)
+        or getattr(model, "economic_basis", {}).get("scenario_id", "flowsheet"),
+        site_id=site,
+        solve_state="solved" if solved else "not_run",
+        last_completed_stage=stage,
+        diagnostics=diagnostics,
+        recipe=recipe,
+    )
+
+
+def _molar_stream(
+    label, origin, amounts, factor, volume=None, *, phase="aqueous", masses=None
+):
+    stream = SideStream(
+        phase,
+        {k: n * factor for k, n in amounts.items()},
+        pe.units.mol / pe.units.hr,
+        volume,
+    )
+    return reporting.stream_snapshot(stream, label, origin, mass_g_mol=masses)
+
+
+def _d2_streams(model, q, conditions):
+    """Add only the organic circuit built for the D2 tutorial."""
+    from prommis.produced_water.extraction.d2ehdtpa_buphen_accounts import (
+        MOLAR_MASS_KG_MOL,
+    )
+
+    fs, chemistry = model.fs, model.case.chemistry
+    mixture, recycle = chemistry.mixture, fs.organic_recycle
+    masses = {
+        k: 1000 * n
+        for k, n in zip(mixture.component_ids, mixture.parameters.molar_masses)
+    }
+    masses["ha"] = 1000 * MOLAR_MASS_KG_MOL["D2EHDTPA"]
+    loaded = fs.strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp
+    volume = recycle.loaded_volume_l
+    for key in ("raw", "raffinate", "loaded", "barren"):
+        conditions[key] = (chemistry.problem.T - 273.15, chemistry.problem.P / 1e5)
+    return {
+        "loaded": _molar_stream(
+            "Loaded organic",
+            "extraction",
+            loaded,
+            q,
+            volume * q,
+            phase="organic",
+            masses=masses,
+        ),
+        "barren": _molar_stream(
+            "Barren organic",
+            "regeneration",
+            recycle.returned,
+            q,
+            (volume - recycle.strip_entrained_volume_l) * q,
+            phase="organic",
+            masses=masses,
+        ),
+    }
+
+
+def flowsheet_result(model, *, scenario_id=None, diagnostics=None):
+    """Detach a solved model, including the internal streams on the tutorial PFD."""
+    fs, recovery = getattr(model, "fs", None), model.recovery
+    q = recovery.liquor.raw_l_h
+    extra, conditions = {}, {}
+    if recovery.applicability.route == D2_ROUTE_NAME and hasattr(fs, "organic_recycle"):
+        extra.update(_d2_streams(model, q, conditions))
+    if hasattr(fs, "carbonation"):
+        from prommis.produced_water.process import carbonation
+
+        carbon = fs.carbonation
+        extra["cleaned"] = _molar_stream(
+            "Cleaned liquor",
+            "cleanup",
+            fs.cleanup.filter.filtrate_state[0].flow_mol_comp,
+            q,
+        )
+        extra["concentrate"] = _molar_stream(
+            "MVR concentrate",
+            "concentration",
+            fs.concentration.concentrate_state[0].flow_mol_comp,
+            q,
+        )
+        extra["purge"] = _molar_stream(
+            "Carbonation purge",
+            "carbonation",
+            carbon.net_mother_mol_h,
+            1,
+            masses={"C": waters.MOLAR_MASS["C"] + 3 * waters.MOLAR_MASS["O"]},
+        )
+        if not hasattr(fs, "crude_kg_h"):
+            extra["crude"] = reporting.stream_snapshot(
+                SideStream(
+                    "solid", {"Li2CO3": carbon.crystal_kg_h}, pe.units.kg / pe.units.hr
+                ),
+                "Crude Li2CO3",
+                "carbonation",
+            )
+        if hasattr(model, "plant_inputs"):
+            conditions["crude"] = conditions["purge"] = (
+                model.plant_inputs["carbonation_temperature_k"] - 273.15,
+                carbonation.PRESSURE_PA / 1e5,
+            )
+    if hasattr(fs, "bicarbonation"):
+        from prommis.produced_water.finishing.finishing import water_saturation_bar
+
+        cold, hot = fs.bicarbonation, fs.decarbonation
+        batches = 1000 * cold.circulation
+        amounts = {i: cold.component(f"filtrate_{i}") for i in hot.liquid_mol_comp}
+        mw = waters.MOLAR_MASS
+        masses = {s: mw[k] for s, k in reporting.SPECIES_LABELS.items() if k in mw}
+        masses.update(
+            {
+                "hydronium-cation": 3 * mw["H"] + mw["O"],
+                "hydroxide-anion": mw["H"] + mw["O"],
+                "carbonate-anion": mw["C"] + 3 * mw["O"],
+                "bicarbonate-anion": mw["HCO3"],
+                "carbon-dioxide": mw["C"] + 2 * mw["O"],
+            }
+        )
+        extra["filtrate"] = _molar_stream(
+            "Bicarb filtrate",
+            "bicarbonation",
+            amounts,
+            batches,
+            cold.filtrate_volume_m3 * batches * 1000,
+            masses=masses,
+        )
+        conditions["filtrate"] = (cold.tc, cold.pc)
+        t = pe.value(hot.th)
+        conditions["finishing_bleed"] = (
+            t,
+            water_saturation_bar(t, saturation_model=model.saturation_model)
+            + pe.value(hot.excess),
+        )
+    result = _capture(
+        model,
+        solved=True,
+        scenario_id=scenario_id,
+        diagnostics=diagnostics,
+        recipe={"conditions": conditions},
+    )
+    return replace(result, streams=MappingProxyType(dict(result.streams) | extra))
+
+
+def _stored_result(model, row):
+    if isinstance(model, reporting.SiteRouteResult):
+        return model
+    if isinstance(row, reporting.SiteRouteResult):
+        return row
+    if isinstance(row, SweepPoint):
+        return row.result
+    return row.get("result") if isinstance(row, dict) else None
+
+
+def _result(model, row):
+    result = _stored_result(model, row)
+    if result is not None or model is None:
+        return result
+    return flowsheet_result(model)
+
+
+def _grade_text(product):
+    status = {True: "on-spec", False: "off-spec", None: "unknown"}[product.compliant]
+    assays = [reporting.format_grade(product, j) for j in product.specification.limits]
+    purity = product.purity_pct if product.purity_pct is not None else "unknown"
+    return "; ".join([f"{purity} wt% Li2CO3 ({status})", *assays])
+
+
+def _d2_metal_rates(stream):
+    """The organic complexes each contain one mole of their named metal."""
+
+    def metal(complex_id, element):
+        n = stream.components.get(complex_id)
+        return None if n is None else n * waters.MOLAR_MASS[element] / 1000
+
+    return metal("lib2a", "Li"), metal("naa", "Na")
+
+
+def _stream_values(key, stream, result):
+    volume = None if stream.volume_l_h is None else stream.volume_l_h / 1000
+    kg = stream.kg_h
+    li = kg.get("Li", kg.get("lithium-cation"))
+    na = kg.get("Na", kg.get("sodium-cation"))
+    if kg.get("Li2CO3") is not None:
+        li = kg["Li2CO3"] * 2 * waters.MOLAR_MASS["Li"] / (1000 * CARBONATE_KG_MOL)
+    if result.route_id == D2_ROUTE_NAME and stream.phase == "organic":
+        li, na = _d2_metal_rates(stream)
+    total = math.fsum(kg.values()) if kg and None not in kg.values() else None
+    notes = stream.destination or stream.origin
+    if key == "raw":
+        notes = result.site_name
+    elif key == "product":
+        notes = _grade_text(result.product)
+    return {
+        "Stream": _stream_label(key, result),
+        "Total flow": (
+            f"{volume} m3/h"
+            if volume is not None
+            else (
+                f"{total} kg/h"
+                if stream.phase == "solid" and total is not None
+                else "unavailable"
+            )
+        ),
+        "Volumetric flow (m³/h)": volume,
+        "Total mass flow (kg/h)": total,
+        "Li (kg/h)": li,
+        "Na (kg/h)": na,
+        "Li concentration (mg/L)": (
+            li * 1000 / volume if li is not None and volume and volume > 0 else None
+        ),
+        "Notes": notes,
+    }
+
+
+def _stream_label(key, result):
+    if key == "raw":
+        return "Raw brine feed"
+    if key == "product" and result.product.compliant:
+        return "Battery-grade Li2CO3"
+    if key == "liquor":
+        return result.applicability.details.get(
+            "collected_cut",
+            (
+                "Loaded strip liquor"
+                if result.route_id == D2_ROUTE_NAME
+                else result.streams[key].label
+            ),
+        )
+    if key == "raffinate" and result.route_id == D2_ROUTE_NAME:
+        return "Extraction raffinate"
+    return result.streams[key].label
+
+
 def stream_table(model, row=None):
-    """Return key process-boundary stream flows and lithium balances as a list of dicts."""
-    fs = model.fs
-    q_l_h = float(model.unified_candidate["objective"]["capacity_m3_h"]) * 1000.0
-    li_mw = 6.941e-3  # kg/mol
-    na_mw = 22.9898e-3  # kg/mol
-    feed_aq = model.case.feeds[0]
-    raff = fs.stage[len(fs.stages)].outlet
-    raw_li_kg_h = feed_aq["lithium-cation"] * q_l_h * li_mw
-    raw_na_kg_h = feed_aq["sodium-cation"] * q_l_h * na_mw
-    raff_li_kg_h = pe.value(raff["lithium-cation"]) * q_l_h * li_mw
-    raff_na_kg_h = pe.value(raff["sodium-cation"]) * q_l_h * na_mw
-    strip_li_kg_h = pe.value(fs.strip.metals["Li"]) * q_l_h * li_mw
-    strip_na_kg_h = pe.value(fs.strip.metals["Na"]) * q_l_h * na_mw
-    crude_lce_kg_h = pe.value(fs.crude_kg_h)
-    crude_li_kg_h = crude_lce_kg_h * (2 * 6.941 / 73.891)
-    finished_lce_kg_h = pe.value(fs.decarbonation.cake.lce_kg_h)
-    finished_li_kg_h = finished_lce_kg_h * (2 * 6.941 / 73.891)
-    product_na_kg_h = (
-        round(finished_lce_kg_h * row["Na_ppm"] * 1e-6, 4)
-        if row and "Na_ppm" in row
-        else "—"
-    )
-    product_notes = (
-        f"{row['purity_pct']:.3f} wt% Li2CO3; {row['Na_ppm']:.1f} ppm Na"
-        if row and "purity_pct" in row and "Na_ppm" in row
-        else "Finished product"
-    )
+    """Report boundary rates on each stream's own volume. None means unavailable."""
+    result = _result(model, row)
+    keys = ["raw"]
+    if result.route_id == D2_ROUTE_NAME:
+        keys.append("raffinate")
+    else:
+        keys.extend(
+            k for k in result.streams if k not in _PFD_STREAMS or k == "raffinate"
+        )
+    keys.extend(("liquor", "crude", "product"))
     return [
-        {
-            "Stream": "Raw brine feed",
-            "Total flow": f"{q_l_h / 1000:.0f} m3/h",
-            "Li (kg/h)": round(raw_li_kg_h, 2),
-            "Na (kg/h)": round(raw_na_kg_h, 1),
-            "Notes": model.unified_candidate["site"],
-        },
-        {
-            "Stream": "Extraction raffinate",
-            "Total flow": f"{q_l_h / 1000:.0f} m3/h",
-            "Li (kg/h)": round(raff_li_kg_h, 2),
-            "Na (kg/h)": round(raff_na_kg_h, 1),
-            "Notes": f"{100 * (1 - raff_li_kg_h / raw_li_kg_h):.1f}% Li extracted; Na-exchanged brine",
-        },
-        {
-            "Stream": "Loaded strip liquor",
-            "Total flow": "Concentrated HCl strip",
-            "Li (kg/h)": round(strip_li_kg_h, 2),
-            "Na (kg/h)": round(strip_na_kg_h, 2),
-            "Notes": "Includes carbonation recycle; to cleanup & MVR",
-        },
-        {
-            "Stream": "Crude Li2CO3 cake",
-            "Total flow": f"{crude_lce_kg_h:.1f} kg/h",
-            "Li (kg/h)": round(crude_li_kg_h, 2),
-            "Na (kg/h)": "—",
-            "Notes": "To bicarbonation finishing",
-        },
-        {
-            "Stream": "Battery-grade Li2CO3",
-            "Total flow": f"{finished_lce_kg_h:.1f} kg/h",
-            "Li (kg/h)": round(finished_li_kg_h, 2),
-            "Na (kg/h)": product_na_kg_h,
-            "Notes": product_notes,
-        },
+        _stream_values(k, result.streams[k], result)
+        for k in keys
+        if k in result.streams
     ]
+
+
+_PFD_STREAMS = {
+    "raw": "S1 Raw brine",
+    "raffinate": "S2 Raffinate",
+    "loaded": "S3 Loaded organic",
+    "barren": "S4 Barren organic",
+    "liquor": "S5 Strip liquor",
+    "cleaned": "S6 Cleaned liquor",
+    "concentrate": "S7 MVR concentrate",
+    "purge": "S8 Carbonation purge",
+    "crude": "S9 Crude Li2CO3",
+    "filtrate": "S10 Bicarb filtrate",
+    "finishing_bleed": "S11 Finishing purge",
+    "product": "S12",
+}
 
 
 _SPECIES_LABELS = {
@@ -1245,12 +1500,17 @@ _SPECIES_LABELS = {
     "Li": "Li⁺",
     "sodium-cation": "Na⁺",
     "Na": "Na⁺",
+    "Cl": "Cl⁻",
+    "K": "K⁺",
+    "Ca": "Ca²⁺",
+    "Mg": "Mg²⁺",
+    "Sr": "Sr²⁺",
+    "carbonate": "CO₃²⁻",
     "potassium-cation": "K⁺",
     "magnesium-cation": "Mg²⁺",
     "calcium-cation": "Ca²⁺",
     "strontium-cation": "Sr²⁺",
     "chloride-anion": "Cl⁻",
-    "Cl": "Cl⁻",
     "hydrogen-cation": "H⁺",
     "hydronium-cation": "H₃O⁺",
     "hydroxide-anion": "OH⁻",
@@ -1271,202 +1531,115 @@ _SPECIES_LABELS = {
 
 
 def detailed_stream_table(model, row=None):
-    """Return a stream table of conditions, lithium quality, and species flows for streams S1-S12.
-
-    Columns follow the numbered streams on ``plot_flowsheet(model=...)``. Species flows are in
-    kg/h; ``—`` marks a species or property the model does not track for that stream. Pass the
-    solved ``row`` from :func:`solve_system` to report the finished-product purity and impurities.
-    """
+    """Show detached stream rates and dryer assays. A dash denotes unavailable data."""
     import pandas as pd
 
-    from prommis.produced_water.extraction import d2ehdtpa_buphen_accounts as d2_acc
-    from prommis.produced_water.finishing.finishing import water_saturation_bar
-    from prommis.produced_water.process import carbonation as crude
-    from prommis.produced_water.process import waters as brines
-
-    V = pe.value
-    fs, case = model.fs, model.case
-    q = float(model.unified_candidate["objective"]["capacity_m3_h"]) * 1000.0  # L/h
-    w_mw = brines.WATER_MOLAR_MASS_KG
-    g = {e: brines.MOLAR_MASS[e] / 1000 for e in ("H", "O", "C")}
-    mw = {  # kg/mol
-        "H₂O": w_mw,
-        **{
-            _SPECIES_LABELS[s]: brines.MOLAR_MASS[e] / 1000
-            for s, e in (
-                ("lithium-cation", "Li"),
-                ("sodium-cation", "Na"),
-                ("potassium-cation", "K"),
-                ("magnesium-cation", "Mg"),
-                ("calcium-cation", "Ca"),
-                ("strontium-cation", "Sr"),
-                ("chloride-anion", "Cl"),
-            )
-        },
-        "H⁺": g["H"],
-        "H₃O⁺": 3 * g["H"] + g["O"],
-        "OH⁻": g["H"] + g["O"],
-        "CO₃²⁻": g["C"] + 3 * g["O"],
-        "HCO₃⁻": brines.MOLAR_MASS["HCO3"] / 1000,
-        "CO₂(aq)": g["C"] + 2 * g["O"],
-        "Li₂CO₃(s)": 2 * brines.MOLAR_MASS["Li"] / 1000 + g["C"] + 3 * g["O"],
-        "HA": d2_acc.MOLAR_MASS_KG_MOL["D2EHDTPA"],
-    }
-    mixture = case.chemistry.mixture
-    for s, m_kg in zip(mixture.component_ids, mixture.parameters.molar_masses):
-        if s in case.chemistry.supports[1]:
-            mw[_SPECIES_LABELS[s]] = m_kg
-
-    def kg_h(amounts, scale=q):
-        """Species kg/h from mol per scale unit (mol per raw litre by default)."""
-        flows = {}
-        for s, n in amounts.items():
-            label = _SPECIES_LABELS[s]
-            flows[label] = flows.get(label, 0.0) + V(n) * scale * mw[label]
-        return flows
-
-    aq_species = case.chemistry.supports[0]
-    n_stages = len(fs.stages)
-    raffinate = kg_h({s: fs.stage[n_stages].outlet[s] for s in aq_species})
-    for label, kg in kg_h(getattr(fs, "raffinate_entrained_organic", {})).items():
-        raffinate[label] = raffinate.get(label, 0.0) + kg
-    strip_liquor = kg_h(fs.strip.aqueous_out)
-    strip_liquor["H₂O"] = V(fs.strip.preparation["strip_liquor_water_kg"]) * q
-    strip_liquor.update(kg_h(fs.organic_recycle.strip_loss))  # entrained organic
-    cleanup_water = fs.cleanup.water
-    cleaned = kg_h(fs.cleanup.liquor)
-    concentrate = dict(cleaned)
-    cleaned["H₂O"] = V(cleanup_water["combined_filtrate_water_kg"]) * q
-    concentrate["H₂O"] = V(cleanup_water["concentrate_water_kg"]) * q
-
-    # Finishing flashes are solved per batch; the circulation sets batches per hour.
-    cold, hot = fs.bicarbonation, fs.decarbonation
-    batches = 1000 * V(cold.circulation)
-    liquid_ids = list(hot.liquid_mol_comp)
-    bicarb = kg_h({i: cold.component(f"filtrate_{i}") for i in liquid_ids}, batches)
-    bicarb_m3_h = V(cold.filtrate_volume_m3) * batches
-    bleed = V(hot.bleed)
-    purge_m3_h = V(hot.mother_liquid_m3_h) * bleed / (1 - bleed)
-    hot_liquid = {i: V(hot.liquid_mol_comp[i]) for i in liquid_ids}
-    # Hot-flash batches per hour leaving as purge, from the Li concentration of the hot liquor.
-    purge_batches = (
-        purge_m3_h * 1000 * V(hot.mother_li_mol_l) / hot_liquid["lithium-cation"]
-    )
-    purge = kg_h(hot_liquid, purge_batches)
-
-    crude_kg_h = V(fs.crude_kg_h)
-    dry_kg_h = V(hot.cake_lce_kg_h)
-    product = {"Li₂CO₃(s)": dry_kg_h}
-    quality = {}
-    if row and "purity_pct" in row:
-        solids_kg_h = dry_kg_h / (row["purity_pct"] / 100)
-        for key, label in (
-            ("Na", "Na⁺"),
-            ("K", "K⁺"),
-            ("Cl", "Cl⁻"),
-            ("Ca", "Ca²⁺"),
-            ("Mg", "Mg²⁺"),
-            ("carbonate", "CO₃²⁻"),
-        ):
-            product[label] = row[f"{key}_ppm"] * 1e-6 * solids_kg_h
-            if key != "carbonate":
-                quality[f"{key} in product solids (ppm)"] = row[f"{key}_ppm"]
-        quality["Li₂CO₃ purity (wt%)"] = row["purity_pct"]
-
-    # Conditions (°C, bar) exist only where a unit model sets them.
-    sx = (case.chemistry.problem.T - 273.15, case.chemistry.problem.P / 1e5)
-    crude_tp = (
-        case.process_assumptions["carbonation_temperature_k"] - 273.15,
-        crude.PRESSURE_PA / 1e5,
-    )
-    hot_c = V(hot.th)
-    hot_tp = (hot_c, water_saturation_bar(hot_c) + V(hot.excess))
-    unset = (None, None)
-    recycle = fs.organic_recycle
-    loaded_l = V(recycle.loaded_volume_l)
-    barren_l = loaded_l - V(recycle.strip_entrained_volume_l)
-    strip_l = V(fs.strip.preparation["outlet_volume_l"])
-    loaded = kg_h(fs.strip.unit.mscontactor.organic_inlet_state[0].flow_mol_comp)
-    crude_purge = kg_h(fs.carbonation.splitter.purge_state[0].flow_mol_comp)
-    aq, org, solid = "Liquid (aq)", "Liquid (org)", "Solid"
-    m3 = q / 1000  # m³/h per litre of raw brine
-    streams = {  # name: (phase, (°C, bar), m³/h, species kg/h, quality)
-        "S1 Raw brine": (aq, sx, m3, kg_h(case.feeds[0]), {}),
-        "S2 Raffinate": (aq, sx, V(fs.aqueous_volume) * m3, raffinate, {}),
-        "S3 Loaded organic": (org, sx, loaded_l * m3, loaded, {}),
-        "S4 Barren organic": (org, sx, barren_l * m3, kg_h(recycle.returned), {}),
-        "S5 Strip liquor": (aq, unset, strip_l * m3, strip_liquor, {}),
-        "S6 Cleaned liquor": (aq, unset, None, cleaned, {}),
-        "S7 MVR concentrate": (aq, unset, None, concentrate, {}),
-        "S8 Carbonation purge": (aq, crude_tp, None, crude_purge, {}),
-        "S9 Crude Li2CO3": (solid, crude_tp, None, {"Li₂CO₃(s)": crude_kg_h}, {}),
-        "S10 Bicarb filtrate": (aq, (V(cold.tc), V(cold.pc)), bicarb_m3_h, bicarb, {}),
-        "S11 Finishing purge": (aq, hot_tp, purge_m3_h, purge, {}),
-        "S12 Battery-grade Li2CO3": (solid, unset, None, product, quality),
-    }
-
-    li_mass = {"Li⁺": 1.0, "LiB2A": mw["Li⁺"] / mw["LiB2A"]}
-    li_mass["Li₂CO₃(s)"] = 2 * mw["Li⁺"] / mw["Li₂CO₃(s)"]
-    na_mass = {"Na⁺": 1.0, "NaA": mw["Na⁺"] / mw["NaA"]}
-    species_order = list(dict.fromkeys(_SPECIES_LABELS.values()))
-    tracked = [s for s in species_order if any(s in v[3] for v in streams.values())]
-    quality_rows = [
-        "Li₂CO₃ purity (wt%)",
-        *(f"{e} in product solids (ppm)" for e in ("Na", "K", "Cl", "Ca", "Mg")),
-    ]
+    result = _result(model, row)
+    streams = result.streams
+    d2 = result.route_id == D2_ROUTE_NAME
+    keys = list(_PFD_STREAMS) if d2 else list(streams)
+    if d2:
+        keys.extend(("raffinate_entrained_organic", "strip_entrained_organic"))
+    conditions = result.recipe.get("conditions", {})
     columns = {}
-    for name, (phase, (t_c, p_bar), m3_h, flows, extra) in streams.items():
-        li = sum(kg * li_mass.get(s, 0.0) for s, kg in flows.items())
-        na = sum(kg * na_mass.get(s, 0.0) for s, kg in flows.items())
-        liquid = phase != solid
+    for key in keys:
+        if key not in streams:
+            continue
+        stream = streams[key]
+        values = _stream_values(key, stream, result)
+        name = values["Stream"]
+        if d2 and key in ("raffinate_entrained_organic", "strip_entrained_organic"):
+            name = ("S2o " if key == "raffinate_entrained_organic" else "S5o ") + name
+        if d2 and key in _PFD_STREAMS:
+            name = _PFD_STREAMS[key] + (" " + name if key == "product" else "")
+        t, p = conditions.get(key, (None, None))
+        li, na = values["Li (kg/h)"], values["Na (kg/h)"]
         column = {
-            "Phase": phase,
-            "Temperature (°C)": t_c,
-            "Pressure (bar)": p_bar,
-            "Volumetric flow (m³/h)": m3_h,
-            "Total mass flow (kg/h)": sum(flows.values()),
+            "Phase": stream.phase,
+            "Temperature (°C)": t,
+            "Pressure (bar)": p,
+            "Volumetric flow (m³/h)": values["Volumetric flow (m³/h)"],
+            "Total mass flow (kg/h)": values["Total mass flow (kg/h)"],
             "Li flow (kg/h)": li,
-            "Li concentration (mg/L)": li / m3_h * 1000 if m3_h else None,
-            "Na/Li mass ratio (kg/kg)": na / li if liquid else None,
-            **{r: extra.get(r) for r in quality_rows},
-            **{f"{s} (kg/h)": flows.get(s) for s in tracked},
+            "Na flow (kg/h)": na,
+            "Li concentration (mg/L)": values["Li concentration (mg/L)"],
+            "Na/Li mass ratio (kg/kg)": (
+                na / li if li and na is not None and stream.phase != "solid" else None
+            ),
         }
-        columns[name] = {k: "—" if v is None else v for k, v in column.items()}
-    return pd.DataFrame(columns)
+        for species, mass in stream.kg_h.items():
+            label = _SPECIES_LABELS.get(species, species)
+            if species == "C" and key != "purge":
+                label = "C"
+            column[f"{label} (kg/h)"] = mass
+        if key == "product":
+            product = result.product
+            column["Li₂CO₃ purity (wt%)"] = product.purity_pct
+            column["Grade"] = values["Notes"]
+            for j, assay in product.mg_kg_lce.items():
+                column[f"{j} (mg/kg dry Li2CO3)"] = assay
+                column[f"{j} in product solids (ppm)"] = product.mg_kg_solids[j]
+        columns[name] = column
+    return pd.DataFrame(columns, dtype=object).fillna("—")
 
 
 def display_results(row, model=None):
-    """Print key product purity, lithium recovery, and degree-of-freedom metrics."""
-    if model is not None and hasattr(model, "brine_window"):
-        feed = model.brine_window
+    """Print product compliance on its governing basis and available process metrics."""
+    result = _result(model, row)
+    if result is not None:
         print(
-            f"Fresh brine:             {feed['name']} ({feed['fresh_li_mg_l']:.4g} mg/L Li)"
+            f"{result.scenario_id} | {result.site_name} | {result.route_id} | {result.disposition}"
         )
-    if row.get("design_range_extrapolated"):
-        print("Solvent design range:    Exploratory")
-    print(f"Product purity:          {row['purity_pct']:.3f} wt% Li2CO3")
-    print(f"Product sodium:          {row['Na_ppm']:.1f} ppm")
-    if "overall_pct" in row:
-        print(f"Overall Li recovery:     {row['overall_pct']:.2f} %")
-    print(f"Degrees of freedom:      {row['dof']}")
-    if model is not None:
-        for entry in stream_table(model, row):
-            print(
-                f"  {entry['Stream']:22s} | {entry['Total flow']:22s} | Li={entry['Li (kg/h)']:>7.2f} kg/h"
-            )
+        print(
+            _grade_text(result.product)
+            if result.product
+            else f"Product withheld: {result.product_reason}"
+        )
+        for entry in stream_table(result):
+            li = entry["Li (kg/h)"]
+            rate = "unavailable" if li is None else f"{li:.2f} kg/h"
+            print(f"  {entry['Stream']:22s} | {entry['Total flow']:22s} | Li={rate}")
+    else:
+        print(f"Product purity:          {row['purity_pct']:.3f} wt% Li2CO3")
+        print(
+            f"Product sodium:          {row['Na_ppm']!r} mg/kg dry solids (grade unknown)"
+        )
+    if isinstance(row, dict):
+        if "overall_pct" in row:
+            print(f"Overall Li recovery:     {row['overall_pct']:.2f} %")
+        if "dof" in row:
+            print(f"Degrees of freedom:      {row['dof']}")
 
 
 def display_costing(row, model=None):
-    """Print the delivered levelized cost of battery-grade lithium carbonate."""
-    if model is not None:
-        summary = costing_summary(model, row)
+    """Print each signed annual charge and the reconciled saleable cost, if available."""
+    result = _result(model, row)
+    if result is None:
+        print(f"Delivered cost:          {row['total_usd_t']:,.2f} USD/t Li2CO3")
+        return
+    summary = costing_summary(result)
+    if result.economics:
         print(
-            f"Total Plant Cost (TPC):  {summary['total_tpc_musd']:,.2f} MUSD_{model.economic_basis['reporting_year']}"
+            f"{result.scenario_id} | {result.route_id} | {result.economics.gate} | USD_{summary['basis']['reporting_year']}/y"
         )
-        print(f"Annualized CAPEX:        {summary['capex_usd_t']:,.2f} USD/t Li2CO3")
-        print(f"Fixed O&M (FOM):         {summary['fom_usd_t']:,.2f} USD/t Li2CO3")
-        print(f"Variable O&M (VOM):      {summary['vom_usd_t']:,.2f} USD/t Li2CO3")
-    print(f"Delivered cost:          {row['total_usd_t']:,.2f} USD/t Li2CO3")
+        for name, account in summary["accounts"].items():
+            amount = (
+                "unavailable"
+                if account.annual_usd is None
+                else f"{account.annual_usd:,.2f}"
+            )
+            print(f"{name}: {amount}")
+        if summary["total_usd_t"] is not None:
+            print(f"Annual cost: {summary['annual_usd']:,.2f} USD/y")
+            print(f"Saleable product: {summary['saleable_t_y']:,.2f} t/y")
+    if summary["total_usd_t"] is None:
+        print(f"Delivered cost withheld: {summary['withheld_reason']}")
+        if summary["hypothetical_usd_t"] is not None:
+            print(
+                f"Hypothetical production cost: {summary['hypothetical_usd_t']:,.2f} USD/t"
+            )
+    else:
+        print(f"Delivered cost:          {summary['total_usd_t']:,.2f} USD/t Li2CO3")
 
 
 @contextmanager

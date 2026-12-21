@@ -821,8 +821,8 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
     def ion_flows(state):
         return {e: state[s] for e, s in STRIP_LABELS.items()}
 
-    def aqueous_stream(amounts):
-        return SideStream("aqueous", hourly(amounts), units.mol / units.hr)
+    def aqueous_stream(amounts, volume_l_h):
+        return SideStream("aqueous", hourly(amounts), units.mol / units.hr, volume_l_h)
 
     liquor = LiquorState.from_port(
         translator.outlet,
@@ -962,15 +962,20 @@ def _connect_recovery(fs, recipe, assessment, raw_l_h, unit_prices):
                 name: SideStream("organic", hourly(amounts), units.mol / units.hr)
                 for name, amounts in losses.items()
             },
-            "raffinate": aqueous_stream(physical),
-            "scrub_waste": aqueous_stream(ion_flows(scrub.aqueous_out)),
-            "strip_to_acid_recovery": aqueous_stream(ion_flows(strip.aqueous_out)),
-            "recovered_hcl": aqueous_stream(ion_flows(recovered)),
+            "raffinate": aqueous_stream(physical, volume * raw_l_h),
+            "scrub_waste": aqueous_stream(
+                ion_flows(scrub.aqueous_out), contacts["scrub"][1] * 1000
+            ),
+            "strip_to_acid_recovery": aqueous_stream(
+                ion_flows(strip.aqueous_out), liquor.volume_m3_h * 1000
+            ),
+            "recovered_hcl": aqueous_stream(ion_flows(recovered), None),
             "regeneration_discharge": aqueous_stream(
                 {
                     "Li": strip.organic_out["lithium-carrier"],
                     "reaction_water": saponification,
-                }
+                },
+                contacts["regeneration"][1] * 1000,
             ),
         },
         duties={

@@ -20,8 +20,10 @@ from pyomo.core.expr.visitor import identify_variables
 from pyomo.environ import (
     ConcreteModel,
     Constraint,
+    Expression,
     Param,
     SolverFactory,
+    TransformationFactory,
     Var,
     assert_optimal_termination,
 )
@@ -60,19 +62,25 @@ from prommis.produced_water.extraction.adsorption_ledger import (
     Stream,
 )
 from prommis.produced_water.extraction.hbta_topo_route import HBTATOPORoute
-from prommis.produced_water.finishing.finishing import failed_checks, solve_model
+from prommis.produced_water.finishing.finishing import (
+    LCE_PER_LI,
+    failed_checks,
+    finishing_controls,
+    solve_model,
+)
 from prommis.produced_water.process import (
     cleanup_and_evaporation,
     costing,
     plant_duties,
     waters,
 )
-from prommis.produced_water.process.design import case_assumptions
+from prommis.produced_water.process.design import HCL_MOLAR_MASS_KG, case_assumptions
 from prommis.produced_water.process.feeds import D2Route
 from prommis.produced_water.process.preconcentration_screening import (
     CarbonateBasis,
     prepare_feed,
 )
+from prommis.produced_water.process.routes import Equipment, Purchase
 from prommis.produced_water.process.strip_and_carbonation import (
     check_carbonation_domain,
 )
@@ -254,6 +262,7 @@ def attach_case(
     model = ConcreteModel()
     model.fs = FlowsheetBlock(dynamic=False)
     model.recovery = route.build(model, feed, raw_l_h=raw_l_h)
+    model.ix_cycle = route.cycle
     settings = case_assumptions("base") | {"concentrate_li_mol_kg": target}
     cake = connect_liquor_to_carbonation(model.fs, model.recovery.liquor, settings)
     return model, cake, settings
@@ -275,6 +284,82 @@ def finish_material(model, cake):
     if failures:
         raise RuntimeError(f"Synthetic finishing acceptance failed: {failures}")
     return row, diagnostics
+
+
+def priced_chloride_case():
+    """Exploratory synthetic contract only. No field assay or commercial IX quote."""
+    model, cake, settings = attach_case()
+    solve_carbonation(model)
+    fs, recovery = model.fs, model.recovery
+    accounts = recovery.costing
+    rates = recovery.applicability.details["rates"]
+    acid = model.ix_cycle.stages[2].inlets["acid"].inventory
+    # Prepared dilute acid includes its solvent. The cycle water duty covers
+    # displacement and regeneration. Disposal is charged per cut volume.
+    prices = {"spent rinse treatment": 0.02, "prepared acid": 0.01, "sorbent": 1.0}
+    purchases = {
+        k: replace(v, price=prices[k] * costing.usd_per(u.kg))
+        for k, v in accounts.purchases.items()
+    }
+    acid_kg_h = rates["cycles_h"] * (
+        acid.water_kg + acid.amount("H") * HCL_MOLAR_MASS_KG
+    )
+    purchases["prepared acid"] = Purchase(
+        acid_kg_h * u.kg / u.hr, prices["prepared acid"] * costing.usd_per(u.kg)
+    )
+    for key in ("spent_brine", "regeneration_waste"):
+        purchases[key] = Purchase(
+            recovery.side_streams[key].volume_l_h / 1000 * u.m**3 / u.hr,
+            0.5 * costing.usd_per(u.m**3),
+            "waste",
+        )
+    # Water treatment tank and pump proxies at total bed volume and feed rate.
+    volume = accounts.working_volumes_m3["sorbent_beds"]
+    model.recovery = replace(
+        recovery,
+        costing=replace(
+            accounts,
+            purchases=purchases,
+            first_fill={
+                "sorbent": replace(
+                    accounts.first_fill["sorbent"], price_usd_kg=prices["sorbent"]
+                )
+            },
+            equipment={
+                "beds": Equipment("11.1", volume * u.m**3),
+                "feed_pump": Equipment("11.2", recovery.liquor.raw_l_h * u.L / u.hr),
+            },
+        ),
+    )
+    model.economic_basis = basis = costing.economic_basis(
+        dict(
+            capacity_m3_h=100,
+            operating_hours=8500,
+            reporting_year=2023,
+            unit_prices=prices,
+            concentration_equipment={"kind": "mvr"},
+        )
+    )
+    costing.attach_levelized(model, basis | settings, crude_dryer=False)
+    TransformationFactory("contrib.constraints_to_var_bounds").apply_to(
+        fs.plant_costing
+    )
+    fs.water_credit_usd_y = Expression(expr=model.plant_inputs["water_credit_usd_y"])
+    fs.crude_kg_h = Expression(expr=cake.dry_lce_kg_h)
+    feed = (
+        cake.dry_lce_kg_h
+        + cake.entrained_water_kg_h * cake.mother_mol_kg["Li"] * LCE_PER_LI
+    )
+    gate = (fs.plant_costing.annual_cost_usd_y - fs.water_credit_usd_y) / (
+        feed * basis["operating_hours"] / 1000
+    )
+    attach_finishing(model, cake=replace(cake, gate_usd_t=gate))
+    model.operating_controls = finishing_controls(fs)
+    row, _, diagnostics = solve_model(
+        model, solver_options={"max_iter": 250, "tol": 1e-9}
+    )
+    assert not failed_checks(row, diagnostics)
+    return model, row, diagnostics
 
 
 def material_record(model, cake):

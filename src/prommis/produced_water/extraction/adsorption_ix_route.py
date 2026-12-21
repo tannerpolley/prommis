@@ -564,6 +564,11 @@ class AdsorptionIXRoute:
                 {e: stream.inventory.amount(e) * factor for e in analytes}
                 | {"H2O": stream.inventory.water_kg * factor / WATER_MOLAR_MASS_KG},
                 mol_h,
+                volume_l_h=(
+                    None
+                    if stream.inventory.solution_l is None
+                    else stream.inventory.solution_l * factor
+                ),
             )
             for name, stream in self.cycle.outlets.items()
             if name != self.collected

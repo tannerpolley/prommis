@@ -273,6 +273,7 @@ class SideStream:
     phase: str
     components: Mapping[str, NumericValue | float]
     units: NumericValue
+    volume_l_h: NumericValue | float | None = None
 
 
 CAKE_GATE_BASIS = "USD_2023/t dry LCE entering finishing"
