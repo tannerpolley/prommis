@@ -31,6 +31,7 @@ from prommis.produced_water.process import plant_duties
 from prommis.produced_water.process import strip_and_carbonation as mother_liquor_return
 from prommis.produced_water.process import waters as brines
 from prommis.produced_water.process.costing import attach_levelized as attach
+from prommis.produced_water.process.costing import economic_basis
 from prommis.produced_water.process.routes import (
     MARS_HILL_CAKE_REPLAY,
     ReturnDestination,
@@ -58,6 +59,12 @@ def build_upstream(model, *, feed, recovery, square, objective_inputs):
 
     raw = feed.to_raw_feed() if isinstance(feed, brines.BrineFeed) else feed
     raw_l_h = recovery.liquor.raw_l_h
+    if hasattr(model, "economic_basis"):
+        objective_inputs = model.economic_basis
+    else:
+        objective_inputs = economic_basis(
+            {"capacity_m3_h": raw_l_h / 1000} | dict(objective_inputs or {})
+        )
     if not hasattr(model, "fs"):
         model.fs = FlowsheetBlock(dynamic=False)
     from prommis.produced_water.process import whole_process

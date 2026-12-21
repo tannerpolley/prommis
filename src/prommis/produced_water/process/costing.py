@@ -195,7 +195,9 @@ def complete_costing(plant, basis):
     if basis["capital_factor"] != 1:
         from pyomo.core.expr.visitor import replace_expressions
 
-        rhs = replace_expressions(plant.total_TPC_eq.body, {id(plant.total_TPC): 0.0})
+        rhs = replace_expressions(
+            plant.total_TPC_eq.body, {id(plant.total_TPC): 0.0 * plant.CEPCI_units}
+        )
         plant.total_TPC_eq.set_value(plant.total_TPC == -basis["capital_factor"] * rhs)
     annual = plant.base_currency / u.year
     plant.annual_cost_usd_y = Expression(

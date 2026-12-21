@@ -12,6 +12,7 @@ import os
 from types import SimpleNamespace
 
 import pyomo.environ as pe
+from pyomo.util.check_units import assert_units_consistent
 
 from idaes.core import FlowsheetBlock
 from idaes.core.util.diagnostics_tools.diagnostics_toolbox import DiagnosticsToolbox
@@ -1030,6 +1031,34 @@ def _check_annual_ledger(model, row):
 
 
 @pytest.mark.component
+@pytest.mark.parametrize("resolved", [False, True])
+def test_direct_upstream_economic_basis(resolved):
+    pytest.importorskip("epcsaft")
+    pytest.importorskip("epcsaft_pse")
+    from prommis.produced_water.finishing import unified_flowsheet
+    from prommis.produced_water.process.feeds import D2Route
+
+    model = pe.ConcreteModel()
+    feed = plant.BrineFeed.from_site()
+    route = D2Route(unit_prices={"NaOH": 0.57})
+    admission = route.admit(route.prepare_handoff(feed, 100_000))
+    model.recovery = route.build(model, admission)
+    inputs = {"energy_factor": 2, "unit_prices": {"Na2CO3": 0.3}}
+    if resolved:
+        model.economic_basis = inputs = costing.economic_basis(
+            inputs | {"capacity_m3_h": 100}
+        )
+    unified_flowsheet.build_upstream(
+        model, feed=feed, recovery=model.recovery, square=False, objective_inputs=inputs
+    )
+    basis = model.economic_basis
+    assert basis["capacity_m3_h"] == 100
+    assert basis["electricity_price_usd_kwh"] == pytest.approx(2 * 0.0851)
+    assert pe.value(basis["unit_prices"]["NaOH"]) == 0.57
+    assert pe.value(basis["unit_prices"]["Na2CO3"]) == 0.3
+
+
+@pytest.mark.component
 def test_square_scenario_economics():
     _require_finishing_engine()
     heat = costing.USEFUL_HEAT_USD_MJ
@@ -1062,6 +1091,8 @@ def test_square_scenario_economics():
         _check_annual_ledger(model, row)
         fs, data = model.fs, model.plant_inputs
         pc, fc = fs.plant_costing, fs.finishing_costing
+        assert_units_consistent(pc)
+        assert_units_consistent(fc)
         v, u = pe.value, pe.units
         hours = settings.get("operating_hours", 8500)
         electricity = settings.get("electricity_price_usd_kwh", 0.0851) * settings.get(
