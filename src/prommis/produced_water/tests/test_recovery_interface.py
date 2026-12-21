@@ -363,8 +363,9 @@ def test_route_composition_and_costs(builder, capacity):
         delivered = V(model.obj)
         plant.add_costing(model)
         summary = plant.costing_summary(model, {})
-        assert summary["buphen_vom_usd_t"] == summary["buphen_kg_per_t"] == 0
-        assert summary["total_usd_t"] == pytest.approx(1000 * delivered)
+        assert not {"buphen_vom_usd_t", "buphen_kg_per_t"}.intersection(summary)
+        assert summary["total_usd_t"] is None
+        assert summary["withheld_reason"] == "unreconciled annual accounts"
     model.fixture_hcl_kg_h.set_value(25)
     costing._initialize_plant_om(pc)
     assert annual(pc.variable_operating_costs[0, "HCl"]) == pytest.approx(
