@@ -55,7 +55,13 @@ CHARGE = {
     "water": 0,
 }
 PROCESS_PH = 5.77
-CURATED = {"MS2": "MS-2", "BR2": "BR-2", "MarsHill": "17258", "Westmoreland": "164"}
+CURATED = {
+    "MS2": "MS-2",
+    "BR2": "BR-2",
+    "MarsHill": "17258",
+    "Westmoreland": "164",
+    "Wolfcamp": "115557",
+}
 SOUTH_AR = "reference/smackover_sar_li/input/usgs_southAR/southAR_brines_2022.txt"
 PWGD = "reference/produced_water/usgs_pwgd_v3_site_extract.csv"
 ANALYTES = (
