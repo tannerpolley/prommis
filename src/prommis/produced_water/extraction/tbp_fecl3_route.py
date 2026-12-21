@@ -621,7 +621,7 @@ class TBPFeCl3Route:
         flows = train.ledgers
         _provenance(train, admission)
         liquor = _liquor(train, admission)
-        sides = _side_streams(flows)
+        sides = _side_streams(flows, recipe)
 
         def connect_return(
             purge=None, *, destination: ReturnDestination | None = None, fraction=0
@@ -641,6 +641,11 @@ class TBPFeCl3Route:
                 return model.carbonation_discharge
             amounts = sides["aqueous_bleed"].components
             split = split_return(fs, "tbp_wash_split", amounts, destination, fraction)
+            volume = sides["aqueous_bleed"].volume_l_h
+            if volume is not None:
+                r = fs.tbp_wash_split.fraction
+                split["returned"] = replace(split["returned"], volume_l_h=volume * r)
+                split["purged"] = replace(split["purged"], volume_l_h=volume * (1 - r))
             sides.update(wash_return=split["returned"], aqueous_bleed=split["purged"])
             return split
 
@@ -861,17 +866,18 @@ def _liquor(train, admission):
     )
 
 
-def _side_streams(flows):
+def _side_streams(flows, recipe):
     mol_h = pe.units.mol / pe.units.hr
     sides = {
         "organic_" + key: SideStream("organic", flows[key], mol_h)
         for key in ("purge", "entrainment", "loss", "recycle", "dissolution")
     }
-    for label, key in (
-        ("raffinate", "extraction_effluent"),
-        ("aqueous_bleed", "scrub_effluent"),
-        ("scrub_return", "scrub_return"),
-        ("regeneration_discharge", "regeneration_effluent"),
+    r = recipe.scrub_recycle_fraction
+    for label, key, section, fraction in (
+        ("raffinate", "extraction_effluent", "extraction", 1),
+        ("aqueous_bleed", "scrub_effluent", "scrub", 1 - r),
+        ("scrub_return", "scrub_return", "scrub", r),
+        ("regeneration_discharge", "regeneration_effluent", "regeneration", 1),
     ):
         sides[label] = SideStream(
             "aqueous",
@@ -881,6 +887,13 @@ def _side_streams(flows):
                 if e.endswith("_aq")
             },
             mol_h,
+            volume_l_h=(
+                recipe.organic_l_h
+                / recipe.sections[section].organic_to_aqueous
+                * fraction
+                if section in recipe.sections
+                else None
+            ),
         )
     sides["solids"] = SideStream("solid", flows["solids"], mol_h)
     return sides
